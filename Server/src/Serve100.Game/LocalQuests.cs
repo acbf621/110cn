@@ -1477,6 +1477,7 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
         if(command is LocalPastQuestsCommand past)return await LocalPastQuestsExecutor.ExecuteAsync(past,context,store,quests,token);
+        if(command is LocalQuestSkipByButtonCommand skipBtn)return await LocalPastQuestsExecutor.ExecuteSkipByButtonAsync(skipBtn,context,store,quests,token);
         if(command is LocalGmQuestChapterCommand chapter)return await LocalPastQuestsExecutor.ExecuteChapterAsync(chapter,context,store,quests,token);
         if(command is LocalImageCommunicationCommand imageComm)
         {

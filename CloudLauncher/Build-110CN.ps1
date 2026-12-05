@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string]$PvfPath = 'C:\Games\110CN\analysis-20261123\startup-recovery\pvf-candidates\20261125-festival2023-npcs\Script.pvf',
-    [string]$ClientProfilePath = 'C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json',
+    [string]$ClientProfilePath = '',
     [string]$ReconstructedDnfPath = 'C:\Games\110CN\analysis-20261123\startup-recovery\reconstructed-candidate-20261123-221604\DNF.exe',
     [string]$OutputDirectory = '',
     [string]$NuGetPackages = '',
@@ -11,6 +11,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if (!$ClientProfilePath) {
+    $ClientProfilePath = Join-Path $repoRoot 'Server/Data/Client110Profile.json'
+}
 if (!$OutputDirectory) {
     $OutputDirectory = Join-Path $repoRoot ('artifacts/CloudRelease110/' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }

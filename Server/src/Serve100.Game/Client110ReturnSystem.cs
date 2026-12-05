@@ -11,6 +11,7 @@ public enum Client110ReturnOperation
     ReportWindowOpened = 5,
     ReportChatCommand = 6,
     ReportPopup = 7,
+    ReportTutorial = 9,
     ReportMission = 10,
     ClaimDaily = 11,
     ClaimAccumulated = 12,
@@ -87,6 +88,7 @@ public static class Client110ReturnRules
     internal static bool CanReportNonRewardActivity(LocalAccountSnapshot account, Client110ReturnCommand request)
         => request.Operation is Client110ReturnOperation.ReportWindowOpened
                 or Client110ReturnOperation.ReportPopup
+                or Client110ReturnOperation.ReportTutorial
                 or Client110ReturnOperation.ReportMission
                 or Client110ReturnOperation.OpenPanel
             && account.Phase is LocalEntryPhase.TownLoading or LocalEntryPhase.TownReady
@@ -150,6 +152,8 @@ public static class Client110ReturnRules
                     || character.Level < popup.Level)
                     throw new InvalidDataException("Return operation is unavailable or has already been claimed");
                 next = next with { Progress = next.Progress.SetItem(popup.Id, popup.Count) };
+                break;
+            case Client110ReturnOperation.ReportTutorial when request.Target is >= 0 and < 512:
                 break;
             case Client110ReturnOperation.ReportMission when catalog.Missions.TryGetValue(reportedId, out var reported)
                 && (reported.Daily ? next.DailyProgress : next.Progress.GetValueOrDefault(reported.Id)) >= reported.Count:
@@ -235,7 +239,11 @@ public sealed class Client110ReturnExecutor(ILocalAssetsStore assets, IClient110
             previous = membership.State;
             if (!membership.Eligible || previous is not null && !previous.Active(now)
                 || !townInteraction && previous is null)
-                return Result(request.Operation == Client110ReturnOperation.Project, previous, "Return eligibility is inactive");
+            {
+                bool benign = request.Operation == Client110ReturnOperation.Project
+                    || (request.Operation == Client110ReturnOperation.ReportTutorial && request.Target is >= 0 and < 512);
+                return Result(benign, previous, benign ? null : "Return eligibility is inactive");
+            }
 
             var published = context.Snapshot.Get<LocalAssetsSnapshot>();
             var before = await assets.ReadAssetsAsync(account, published?.BelongsTo(account) == true ? published : null, token);

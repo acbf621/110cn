@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Serve100.Game;
 using Serve100.Infrastructure.Resources;
+using Serve100.Protocol;
 
 namespace Serve100.Tests;
 
@@ -19,6 +20,8 @@ public static class Client110MainlineQuestFixTests
         yield return ("110CN Self-targeting worldmap selector unlocks Q3201 Behemoth 100003313 without breaking 100-cap", SelfTargetingWorldMapSelectorUnlocksQ3201);
         yield return ("110CN Real PVF verifies Q3204 EXP, 100002711 48x override & Q3201 Gate4 admission", RealPvfExpOverridesAndBehemothQ3201);
         yield return ("110CN Non-blocking cinematic layer advances clear-map quest on base clear while blocking combat layer stays gated", NonBlockingCinematicLayerAdvancesClearMapQuest);
+        yield return ("110CN Seon boss base dummy must not prematurely settle when layered combat boss exists", SeonCombatLayerBlocksPrematureBaseSettlement);
+        yield return ("110CN Quest skip button C1726 codec, SkipEpicChapter & C1758 op9 tutorial report", QuestSkipButtonC1726AndReturnOp9);
     }
 
     private sealed class StubQuestCatalog(bool tolerateCrossVersion, params LocalQuestDefinition[] definitions) : ILocalQuestCatalog
@@ -840,6 +843,91 @@ public static class Client110MainlineQuestFixTests
         var combatRun = LocalDungeonState.Empty with { RunId = Guid.NewGuid(), Definition = combatDgn, Room = baseWithCombatLayer };
         var gated = LocalDungeonCombatRules.AdvanceRoom(character, assets, combatRun, baseWithCombatLayer, catalog);
         Check.Equal(1u, gated.Gameplay.Quests.Active[21057].Remaining[0]);
+        return Task.CompletedTask;
+    }
+
+    private static Task SeonCombatLayerBlocksPrematureBaseSettlement()
+    {
+        // 复现 100003344 (白云灯塔, Quest 21173): 底座 100009020 含过场 dummy Boss 75099(T3,B0,D1),
+        // 真 Boss 109016091(T3,B1,D0) 位于 layered 层 100009021。
+        var combatLayer = new LocalDungeonRoom(3, 0, 100009021,
+            [
+                new(109016062, 110, 0) { BlocksRoom = false },
+                new(109016091, 110, 3) { Dummy = false, BlocksRoom = true }
+            ], 0);
+        var baseRoom = new LocalDungeonRoom(3, 0, 100009020,
+            [
+                new(109015781, 110, 0) { BlocksRoom = true },
+                new(75099, 110, 3) { Dummy = true, BlocksRoom = false }
+            ], 0)
+        { CinematicLayer = combatLayer };
+        var dgn = new LocalDungeonDefinition(100003344u, 110, 0, 3, 0, baseRoom)
+        {
+            Rooms = [baseRoom],
+            QuestConnections = [21173],
+            Client110RelaxedStory = true
+        };
+        var runBase = LocalDungeonState.Empty with
+        {
+            RunId = Guid.NewGuid(),
+            Definition = dgn,
+            Room = baseRoom,
+            ActorFirst = 402,
+            InitializedRooms = [(3, 0)],
+            InCinematicLayer = false
+        };
+        ushort baseFirst = LocalDungeonNavigation.ActorBase(runBase);
+        var deadBase = ImmutableHashSet.Create(baseFirst, checked((ushort)(baseFirst + 1)));
+        // 底座清怪 + 75099 过场 dummy 死亡不得提前结算
+        Check.True(!LocalDungeonCombatRules.DungeonClearEvidence(runBase with { DeadActors = deadBase }, baseRoom, cinematic: false));
+
+        // 切入 layered 层击杀真 Boss 109016091 必须正常通关
+        var runLayer = runBase with
+        {
+            DeadActors = deadBase,
+            InCinematicLayer = true,
+            InitializedLayers = [(3, 0)],
+            ClearedRooms = [(3, 0)]
+        };
+        ushort layerFirst = LocalDungeonNavigation.ActorBase(runLayer with { Room = combatLayer });
+        var bossActor = checked((ushort)(layerFirst + 1));
+        Check.True(LocalDungeonCombatRules.DungeonClearEvidence(runLayer with { DeadActors = runLayer.DeadActors.Add(bossActor) }, combatLayer, cinematic: false));
+        return Task.CompletedTask;
+    }
+
+    private static Task QuestSkipButtonC1726AndReturnOp9()
+    {
+        byte[] raw = Convert.FromHexString("3B000000B3520000C252000000000000");
+        byte[] trimmed = Client110PacketCodec.TrimKnownC2SPadding(1, Client110QuestPackets.QuestSkipByButtonOpcode, raw);
+        Check.Equal(12, trimmed.Length);
+        var req = Client110QuestPackets.ReadQuestSkipByButton(trimmed);
+        Check.Equal(59u, req.GroupId);
+        Check.Equal(21171u, req.StartQuestId);
+        Check.Equal(21186u, req.EndQuestId);
+        Check.True(Client110QuestPackets.QuestSkipByButtonAck(true).SequenceEqual(new byte[] { 1 }));
+        Check.True(Client110QuestPackets.QuestSkipByButtonAck(false).SequenceEqual(new byte[] { 0, 0x55, 0x01 }));
+
+        string h = new('E', 64);
+        var defs = ImmutableArray.Create(
+            new LocalPastQuestDefinition(21171, 110, -1, -1, -1, true, 0, [], [], [], [], [], [], h),
+            new LocalPastQuestDefinition(21173, 110, -1, -1, -1, true, 0, [], [[21171]], [], [], [], [], h),
+            new LocalPastQuestDefinition(21186, 110, -1, -1, -1, true, 0, [], [[21173]], [], [], [], [], h));
+        var active = LocalQuestState.Empty with
+        {
+            Active = ImmutableDictionary<ushort, LocalActiveQuest>.Empty.Add(21173, new(h, [1], ImmutableHashSet<string>.Empty))
+        };
+        var ch = new LocalCharacter(7, 0, "缪斯", 16, 110, 0, 1,
+            new(ImmutableDictionary<string, long>.Empty), 38, 0, 100, 100, 0, 0, h, 0)
+        {
+            Gameplay = LocalGameplayProfile.Empty with { Initialized = true, Quests = active }
+        };
+        var skipped = LocalPastQuestsRules.SkipEpicChapter(ch, defs, 21171, 21186, default);
+        Check.True(skipped.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)21171) == 1);
+        Check.True(skipped.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)21173) == 1);
+        Check.True(skipped.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)21186) == 1);
+        Check.True(!skipped.Gameplay.Quests.Active.ContainsKey(21173));
+
+        Check.Equal(9, (int)Client110ReturnOperation.ReportTutorial);
         return Task.CompletedTask;
     }
 }

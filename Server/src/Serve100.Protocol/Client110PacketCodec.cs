@@ -399,6 +399,7 @@ public static class Client110PacketCodec
             1722 => 23,
             LocalAdventurePackets.SelectChallenge => 2,
             1724 => 3,
+            Client110QuestPackets.QuestSkipByButtonOpcode => Client110QuestPackets.QuestSkipByButtonBytes,
             1733 => 5,
             1734 => 9,
             1738 => Client110EquipmentBookPackets.FusionRequestBytes,

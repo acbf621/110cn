@@ -16,6 +16,7 @@ public interface ILocalPastQuestCatalog
     ImmutableArray<LocalPastQuestDefinition> PastQuests {get;}
 }
 public sealed record LocalPastQuestsCommand(bool Preview,uint Target=0) : SessionCommand;
+public sealed record LocalQuestSkipByButtonCommand(uint GroupId,uint StartQuestId,uint EndQuestId) : SessionCommand;
 public sealed record LocalGmQuestChapterCommand(string Account,ushort Character,string ChapterKey,Guid OperationId,string Reason) : SessionCommand;
 public sealed record Client110MainlineChapter(string Key,string Label,ushort StopAtQuestId,ushort NextStartQuestId,string Summary);
 
@@ -113,6 +114,72 @@ public static class LocalPastQuestsRules
         var nextCleared=flags.ToImmutable();
         var nextActive=current.Gameplay.Quests.Active.RemoveRange(removed);
         // 清理任何已出现在 Cleared 中但仍残留在 Active 的任务
+        foreach(ushort activeId in nextActive.Keys.ToArray())
+            if(nextCleared.GetValueOrDefault(activeId)!=0)nextActive=nextActive.Remove(activeId);
+        if(ReferenceEquals(nextCleared,character.Gameplay.Quests.Cleared)&&ReferenceEquals(nextActive,character.Gameplay.Quests.Active))
+            return character;
+        return current with {Gameplay=current.Gameplay with {Quests=current.Gameplay.Quests with {Cleared=nextCleared,Active=nextActive}}};
+    }
+
+    public static LocalCharacter SkipEpicChapter(LocalCharacter character,ImmutableArray<LocalPastQuestDefinition> definitions,
+        ushort startQuestId,ushort endQuestId,CancellationToken token)
+    {
+        if(!character.Gameplay.Initialized||character.Level<17)throw new InvalidDataException("Quest skip requires initialized gameplay and level17");
+        if(definitions.IsDefault||definitions.Length>=30000)throw new InvalidDataException("Past quest catalog is unavailable or exceeds native bounds");
+        var catalog=definitions.ToDictionary(q=>q.Id);
+        if(endQuestId is 0 or >=30000||!catalog.TryGetValue(endQuestId,out var endDef)||!endDef.Epic)
+            throw new InvalidDataException($"Target skip quest Q{endQuestId} is not a valid epic quest");
+        if(startQuestId!=0&&(!catalog.TryGetValue(startQuestId,out var startDef)||!startDef.Epic))
+            throw new InvalidDataException($"Start skip quest Q{startQuestId} is not a valid epic quest");
+
+        bool BranchMatches(LocalPastQuestDefinition q)=>(q.Job<0||q.Job==character.Job)
+            &&(q.Grow<0||q.Grow==(character.Gameplay.Progression.GrowType&15))
+            &&(q.Awakening<0||q.Awakening==(character.Gameplay.Progression.GrowType>>4))
+            &&(q.Targets.IsEmpty||q.Targets.Any(t=>t.Matches(character)))&&!q.NonTargets.Any(t=>t.Matches(character));
+
+        var current=character;
+        var flags=current.Gameplay.Quests.Cleared.ToBuilder();
+        if(character.Level>=100)
+        {
+            foreach(ushort prereqId in LocalQuestsRules.Client110Level100PrerequisiteQuests)
+                if(flags.GetValueOrDefault(prereqId)==0)flags[prereqId]=1;
+        }
+        var removed=new HashSet<ushort>();
+        var visited=new HashSet<ushort>();
+        void MarkAncestors(ushort id,byte requiredFlag)
+        {
+            token.ThrowIfCancellationRequested();
+            if(id is 0 or >=30000||!visited.Add(id))return;
+            if(catalog.TryGetValue(id,out var def)&&BranchMatches(def))
+            {
+                if(!def.Required.IsEmpty)
+                {
+                    var group=def.Required.FirstOrDefault(g=>g.All(r=>flags.GetValueOrDefault(r)!=0));
+                    if(group.IsDefault)group=def.Required[0];
+                    foreach(ushort reqId in group)MarkAncestors(reqId,1);
+                }
+                foreach(var ans in def.Answers)
+                    MarkAncestors(ans.Quest,checked((byte)(ans.Answer+1)));
+                foreach(ushort childId in def.Children)
+                    MarkAncestors(childId,1);
+            }
+            if(flags.GetValueOrDefault(id)==0)
+            {
+                flags[id]=requiredFlag==0?(byte)1:requiredFlag;
+                removed.Add(id);
+            }
+            else if(requiredFlag>1&&flags[id]!=requiredFlag)
+            {
+                flags[id]=requiredFlag;
+                removed.Add(id);
+            }
+            if(current.Gameplay.Quests.Active.ContainsKey(id))removed.Add(id);
+        }
+
+        if(startQuestId!=0)MarkAncestors(startQuestId,1);
+        MarkAncestors(endQuestId,1);
+        var nextCleared=flags.ToImmutable();
+        var nextActive=current.Gameplay.Quests.Active.RemoveRange(removed);
         foreach(ushort activeId in nextActive.Keys.ToArray())
             if(nextCleared.GetValueOrDefault(activeId)!=0)nextActive=nextActive.Remove(activeId);
         if(ReferenceEquals(nextCleared,character.Gameplay.Quests.Cleared)&&ReferenceEquals(nextActive,character.Gameplay.Quests.Active))
@@ -239,6 +306,36 @@ internal static class LocalPastQuestsExecutor
             catch{write.Dispose();throw;}
         }
         catch(LocalEntryLeaseException){return Reject(LocalGameplayStatus.LeaseLost,"Quest chapter lease lost");}
+        catch(LocalEntryPersistenceException ex){return Reject(LocalGameplayStatus.PersistenceFailure,ex.Phase);}
+        catch(InvalidDataException ex){return Reject(LocalGameplayStatus.Rejected,ex.Message);}
+    }
+
+    internal static async ValueTask<CommandEffect> ExecuteSkipByButtonAsync(LocalQuestSkipByButtonCommand command,CommandContext context,
+        ILocalAssetsStore store,ILocalQuestCatalog quests,CancellationToken token)
+    {
+        var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
+        var old=context.Snapshot.Get<LocalAssetsSnapshot>();
+        CommandEffect Reject(LocalGameplayStatus status,string reason)=>new("LocalQuestSkipByButton",new LocalGameplayOutcome(status,account,old,Reason:reason,Error:0x0155));
+        if(!LocalEntryRules.Owns(account,context.SessionId))return Reject(LocalGameplayStatus.LeaseLost,"Quest skip owner expired");
+        if(command.StartQuestId>=30000||command.EndQuestId is 0 or >=30000
+            ||!LocalAssetsRules.CanMove(account,context.Snapshot.Get<LocalDungeonState>(),context.Snapshot.Get<LocalTownRecovery>()))
+            return Reject(LocalGameplayStatus.Rejected,"Quest skip requires a ready town and valid epic target");
+        try
+        {
+            var before=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(before,account);
+            if(quests is not ILocalPastQuestCatalog catalog)throw new InvalidDataException("Past quest catalog is not prepared");
+            var selected=account.Selected!;
+            var character=LocalPastQuestsRules.SkipEpicChapter(selected,catalog.PastQuests,(ushort)command.StartQuestId,(ushort)command.EndQuestId,token);
+            if(ReferenceEquals(character,selected))
+                return new("LocalQuestSkipByButton",new LocalGameplayOutcome(LocalGameplayStatus.Unchanged,account,before,Apply:true));
+            var replay=LocalQuestAcceptReplay.For(account,context.Snapshot.Get<LocalQuestAcceptReplay>());
+            foreach(ushort id in selected.Gameplay.Quests.Active.Keys.Except(character.Gameplay.Quests.Active.Keys))replay=replay.Forget(id);
+            var write=await store.PrepareGameplayChangeAsync(account,before,character,before,token);
+            try{return new("LocalQuestSkipByButton",Prepared:new LocalGameplayPrepared(write,account,before,character,before,
+                (a,b)=>new LocalGameplayOutcome(LocalGameplayStatus.Completed,a,b,Apply:true){QuestReplay=replay}));}
+            catch{write.Dispose();throw;}
+        }
+        catch(LocalEntryLeaseException){return Reject(LocalGameplayStatus.LeaseLost,"Quest skip lease lost");}
         catch(LocalEntryPersistenceException ex){return Reject(LocalGameplayStatus.PersistenceFailure,ex.Phase);}
         catch(InvalidDataException ex){return Reject(LocalGameplayStatus.Rejected,ex.Message);}
     }

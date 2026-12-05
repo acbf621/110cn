@@ -15,7 +15,16 @@ public sealed class LocalPvfLotteryCatalog:ILocalLotteryCatalog
     public LocalPvfLotteryCatalog(PvfResourceProvider provider):this(new CommerceResourceTexts(provider)){}
     internal LocalPvfLotteryCatalog(CommerceResourceTexts resources)
     {_resources=resources;_ozmaFilms=new(resources);}
-    public LocalLotteryDefinition? FindLottery(uint template)=>_definitions.GetValueOrDefault(template);
+    public LocalLotteryDefinition? FindLottery(uint template)
+    {
+        if(_definitions.TryGetValue(template,out var found))return found;
+        if(_resources.BudgetPolicy.IsClient110)
+        {
+            Prepare([template]);
+            return _definitions.GetValueOrDefault(template);
+        }
+        return null;
+    }
     public IReadOnlyDictionary<uint,LocalLotteryDefinition> Definitions=>_definitions;
     public IReadOnlyDictionary<uint,string> Unavailable=>_unavailable;
     public IEnumerable<LocalItemTemplate> Templates=>_templates.Values;
@@ -93,12 +102,15 @@ public sealed class LocalPvfLotteryCatalog:ILocalLotteryCatalog
                     if(values.Length==0||values.Length%3!=0||values.Length>32768*3)
                         throw new InvalidDataException("Lottery triple table is malformed or exceeds its bound");
                     var entries=ImmutableArray.CreateBuilder<LocalGiftBoxRandomEntry>();ulong total=0;
+                    bool hasSmartDrop=isClient110&&script.Fields.Any(f=>f.Name=="smart drop group id");
                     for(int at=0;at<values.Length;at+=3)
                     {
                         uint rewardId=values[at],weight=values[at+1],count=values[at+2];
                         if(rewardId is 0 or uint.MaxValue||count==0||(!isClient110&&count!=1))
                             throw new InvalidDataException("Lottery wallet or multiple-quantity reward requires its separate result contract");
                         string? equipmentPath=_resources.TryResolve("equipment",rewardId);
+                        if(hasSmartDrop&&rewardId==490000001u&&equipmentPath is null&&_resources.TryResolve("stackable",rewardId) is null)
+                            continue;
                         string rewardPath=equipmentPath??_resources.Resolve("stackable",rewardId);
                         if(!dependencies.TryGetValue(rewardId,out var template)&&!templates.TryGetValue(rewardId,out template))
                         {

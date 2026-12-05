@@ -304,6 +304,14 @@ public static partial class LocalDungeonCombatRules
                 .Any(row=>row.m.Type==3&&row.m.BlocksRoom&&next.DeadActors.Contains(checked((ushort)(lotusFirst+row.i))));
         }
         if(LocalSkyTowerFinaleStory.Layer(next.Definition,room))return false;
+        // 110CN 剧情本（如白云灯塔 100003344、白云溪谷 100003347、索利达里斯 100003384 等）：
+        // 底座 Boss 房含过场 [cinematic][dummy][boss]（如 75099/109015750），而真正战斗怪/Boss
+        // 位于同坐标 layered 层（layer.Monsters.Any(m => m.BlocksRoom)）。在未切入 layered 层前
+        // (!next.InCinematicLayer)，底座清怪或过场 dummy 销毁绝不能提前判定通关进结算。
+        if(!next.InCinematicLayer&&next.Definition is {Client110RelaxedStory:true}
+            &&LocalWisdomStory.Layer(next.Definition,room)
+            &&room.CinematicLayer is {} combatLayer&&combatLayer.Monsters.Any(m=>m.BlocksRoom))
+            return false;
         // 智慧剧情(12176, dungeon 100000197) 的基础房清空不算通关：只有剧情层里
         // Type3 终端(107002770)被击杀才写入 DungeonCleared（上游 PR#166 语义）。
         if(next.Definition is {Id:100000197})

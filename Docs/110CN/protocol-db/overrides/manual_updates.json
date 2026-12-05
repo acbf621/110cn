@@ -1106,6 +1106,47 @@
         "0x3f8bcce",
         "0x3f5ee10"
       ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1726,
+      "name_cn": "任务栏跳过任务按钮",
+      "name_en": "ENUM_CMDPACKET_QUEST_SKIP_BY_BUTTON",
+      "domain": "quest_adventure",
+      "logical_len": "12",
+      "server_status": "implemented",
+      "server_handler": "Client110QuestsCommerceModule.QuestSkipByButtonHandler",
+      "wire_layout": "U32(groupId) + U32(startQuestId) + U32(endQuestId)（slot=4 Aes128Ecb 零填充至 16B，自动裁剪为 12B）",
+      "notes": "实盘帧: 3A0000002A530000AF52000000000000 (58,21290,21167) 与 3B000000B3520000C252000000000000 (59,21171,21186)。",
+      "verified_source": "DNF.exe RVA 0x3c38e50 + cloud frames.jsonl 2026-12-05 + Client110QuestPackets.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x3c38e50"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 1726,
+      "name_cn": "任务栏跳过任务按钮应答",
+      "name_en": "ENUM_CMDPACKET_QUEST_SKIP_BY_BUTTON",
+      "domain": "quest_adventure",
+      "logical_len": "1成功/3失败",
+      "server_status": "implemented",
+      "server_handler": "Client110QuestsCommerceModule.QuestSkipByButtonHandler",
+      "wire_layout": "成功 1B [0x01]（随后同步 N342/N561/N21）；失败 3B [0x00, U16(error)]（0x0155 触发原生提示）。",
+      "verified_source": "DNF.exe RVA 0x3c2b7b0 + Client110QuestPackets.cs",
+      "client_rvas": [
+        "0x3c2b7b0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1758,
+      "notes": "新增 op=9（DNF.exe 0x2454bb5 -> 0x1c1bf40，教程提示框完成上报，target<512，实盘 op=9 param=29），Client110ReturnOperation.ReportTutorial 静默放行并回 ACK1758(1)。",
+      "verified_source": "DNF.exe RVA 0x1c1bf40/0x2454bb5 + cloud frames.jsonl 2026-12-05 + Client110ReturnSystem.cs"
     }
   ],
   "functions": [
@@ -1786,9 +1827,9 @@
       "flow_id": "weiyang_110cn_settlement_and_party",
       "domain": "weiyang",
       "title": "110CN 云上未央进图、结算闭环、禁药词条与组队赏金全链路",
-      "sequence_summary": "1) 进图：C1782(op=2) -> N14(48清槽) + [有赏金时 N14(0)金币同步] + ACK1782 + N27(44B) + N1926(18B) + N5 + N2(Mode0/1) + 188B N14(3)穿戴恢复 + N28(41B) + N1584(4B, 含Buff145时=0否则=12) + N29(单人尾0xFF/组队尾slot 0..3) + N36 + N120。2) 击杀Boss：C39 不抢发 N31 -> 客户端发 C117 -> 服务端回唯一 N115(BossConfirmed) + N31(0B)。3) 结果板推进：客户端发 C46 -> N34 + N37 + 277B N35(WithoutCards) + 11B N36（不发多余 N31）-> C69 -> ACK69([1]) -> C70 -> ACK70(17B) + N261([5]) -> C72(action=1, option=2/3) -> ACK72 + N23(126/2) + N24 + N13。4) 组队未央：110CN 挂载 LocalGuildDungeonModule.Client110SharedCombatRoutes 拦截 39/40/41/43/46/69/70/71/72/117/1426 走 110CN 投影；C1891(17B) 校验非队长金币后按真实槽位全队广播 N2051(8B)，入场原子事务资金守恒转账。",
-      "pitfalls": "1) 全部656张110CN未央副本均为 RewardCard=0 且 ResultBoard=1，绝不能把 C69/C70 静音吞成 RetiredWindow，否则结果板永久卡在 State(0)。2) 严禁在 C39 或延迟结算 N34/N35 后重复发 N31，会循环触发 C46 重置结果板。3) 110CN 桥接必须挂载 LocalGuildDungeonModule.Client110SharedCombatRoutes，否则组队进未央后战斗/拾取/复活/结算包会直撞单人 GuardExecutor 全员被拒。4) Buff 145 (UsableStackable) 需同时下发 N1584(0) 并在 LocalPotionRules.Plan 拦截。",
-      "verified_source": "DNF.exe disassembly; Script.pvf 656 Weiyang scan; Client110HostWeiyangTests (140/140 PASS)",
+      "sequence_summary": "1) 进图：C1782(op=2) -> N14(48清槽) + [有赏金时 N14(0)金币同步] + ACK1782 + N27(44B) + N1926(18B) + N5 + N2(Mode0/1) + 188B N14(3)穿戴恢复 + N28(41B) + N1584(4B, 含Buff145时=0否则=12) + N29(单人尾0xFF/组队尾slot 0..3) + N36 + N120。2) 击杀Boss：C39 不抢发 N31 -> 客户端发 C117 -> 服务端回唯一 N115(BossConfirmed) + N31(0B)。3) 结果板推进：客户端发 C46 -> N34 + N37 + 277B N35(WithoutCards) + 11B N36（不发多余 N31）-> C69 -> ACK69([1]) -> C70 -> ACK70(17B) + N261([5]) -> C72(action=1, option=2/3) -> ACK72 + N23(126/2) + N24 + N13。4) 组队未央：110CN 挂载 LocalGuildDungeonModule.Client110SharedCombatRoutes 拦截 39/40/41/43/46/69/70/71/72/117/1426 走 110CN 投影；C1891(17B) 校验非队长金币后按真实槽位全队广播 N2051(8B)，入场原子事务资金守恒转账。 5) 通关 Boss 房无缝续刷：Boss 房通关(DungeonCleared=true)后无需先发 C72 回城，可直接向入口发 C1782(op=0) 预览与 C1782(op=2) 开启下一把未央（单人替换 Run、组队替换 Cohort 并重置结算状态）。",
+      "pitfalls": "1) 全部656张110CN未央副本均为 RewardCard=0 且 ResultBoard=1，绝不能把 C69/C70 静音吞成 RetiredWindow，否则结果板永久卡在 State(0)。2) 严禁在 C39 或延迟结算 N34/N35 后重复发 N31，会循环触发 C46 重置结果板。3) 110CN 桥接必须挂载 LocalGuildDungeonModule.Client110SharedCombatRoutes，否则组队进未央后战斗/拾取/复活/结算包会直撞单人 GuardExecutor 全员被拒。4) Buff 145 (UsableStackable) 需同时下发 N1584(0) 并在 LocalPotionRules.Plan 拦截。 5) 云服 run 68b25ffe 实证：未央通关 Boss 房放司南时 run.Phase 仍为 Ready，LocalWeiyangEntryScene.Require / LocalWeiyangEntryExecutor / LocalPartyDungeonCoordinator.Weiyang 必须显式放行 IsClearedWeiyangRun 且跳过旧局 Replayed 判定（防止新司南落入同槽 0 被误吞），未通关战斗中仍严格拒绝。",
+      "verified_source": "DNF.exe disassembly; Script.pvf 656 Weiyang scan; Client110HostWeiyangTests (140/140 PASS); 云服 run 68b25ffe 日志 + LocalWeiyangEntryScene.cs / LocalWeiyangEntryExecutor.cs / LocalPartyDungeonCoordinator.Weiyang.cs + WeiyangGroundRewardTests",
       "related_opcodes": [
         "1782",
         "1891",
@@ -1815,7 +1856,11 @@
         "0x3f5fb10",
         "0x3f57a10",
         "0x565fa80",
-        "0x3fbde30"
+        "0x3fbde30",
+        "0x1ba6790",
+        "0x1bb2460",
+        "0x1bb2700",
+        "0x1bb2870"
       ]
     },
     {

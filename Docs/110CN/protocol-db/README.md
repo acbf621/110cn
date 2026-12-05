@@ -1,6 +1,6 @@
 # 110CN 协议与函数知识库 (`dnf110_knowledge.db`)
 
-> 生成时间：`2026-12-05T13:44:54Z` | 构建耗时：`2.4s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
+> 生成时间：`2026-12-05T15:47:11Z` | 构建耗时：`5.12s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
 
 ## 1. 数据总览
 
@@ -10,8 +10,8 @@
 | **客户端函数 (`functions`)** | **673** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
 | **关键流程/避坑 (`flows`)** | **120** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
 | **DNF.exe 二进制直扫** | C2S 1297 / ACK 1147 / NOTI 1708 | 附官方枚举名表 CMD 2163 + NOTI 2475 |
-| **C2S 服务端对接状态** | implemented 387 / silent 24 / missing 906 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
-| **协议验证层级** | curated 680 / index_asset 114 / auto_binary 3385 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
+| **C2S 服务端对接状态** | implemented 388 / silent 24 / missing 905 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
+| **协议验证层级** | curated 682 / index_asset 114 / auto_binary 3383 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
 
 ## 2. 常用秒查与增量回写命令
 
@@ -47,7 +47,7 @@ python build_knowledge_db.py --no-cache
 | `uncategorized` | 1141 | 333 | 327 | 481 | 25 | 4 | 2 |
 | `dungeon_combat` | 731 | 220 | 160 | 351 | 38 | 3 | 98 |
 | `events_misc` | 359 | 69 | 73 | 217 | 5 | 2 | 7 |
-| `quest_adventure` | 274 | 109 | 98 | 67 | 26 | 2 | 60 |
+| `quest_adventure` | 274 | 109 | 98 | 67 | 27 | 2 | 62 |
 | `inventory_assets` | 262 | 91 | 90 | 81 | 32 | 0 | 25 |
 | `social_guild` | 182 | 60 | 78 | 44 | 19 | 0 | 30 |
 | `entry_system` | 148 | 41 | 45 | 62 | 2 | 0 | 5 |

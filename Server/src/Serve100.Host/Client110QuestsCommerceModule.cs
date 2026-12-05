@@ -162,6 +162,7 @@ public static class Client110QuestsCommerceModule
             [34] = questHandler,
             [1422] = pastQuestsHandler,
             [1449] = pastQuestsHandler,
+            [Client110QuestPackets.QuestSkipByButtonOpcode] = new QuestSkipByButtonHandler(quests, unlockSpecialChannelQuests),
             [Client110CommercePackets.BuyOpcode] = new NpcBuyHandler(),
             [Client110CommercePackets.MaterialBuyOpcode] = new NpcMaterialBuy742Handler(),
             [22] = new NpcSellHandler(),
@@ -857,6 +858,52 @@ public static class Client110QuestsCommerceModule
             }
 
             return new("Client110PastQuests" + outcome.Result, outcome.Reason);
+        }
+    }
+
+    private sealed class QuestSkipByButtonHandler(ILocalQuestCatalog quests, bool unlockSpecialChannelQuests = false) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            Client110QuestSkipByButtonRequest request;
+            try { request = Client110QuestPackets.ReadQuestSkipByButton(packet.Body); }
+            catch (ProtocolException ex)
+            {
+                await SendAckAsync(context, Client110QuestPackets.QuestSkipByButtonOpcode, packet.Sequence,
+                    Client110QuestPackets.QuestSkipByButtonAck(accepted: false), token);
+                return new("Client110QuestSkipRejected", ex.Message);
+            }
+
+            var result = await context.Session.SubmitAsync(
+                new LocalQuestSkipByButtonCommand(request.GroupId, request.StartQuestId, request.EndQuestId), token);
+            var outcome = result.Outcome as LocalGameplayOutcome
+                ?? throw new ProtocolException("Unexpected quest skip owner result");
+
+            await context.RecordResultAsync("Client110QuestSkip" + outcome.Result, JsonSerializer.Serialize(new
+            {
+                request.GroupId,
+                request.StartQuestId,
+                request.EndQuestId,
+                outcome.Reason,
+                Revision = outcome.Account.Selected?.Revision,
+                Cleared = outcome.Account.Selected?.Gameplay.Quests.Cleared.Count
+            }));
+
+            if (outcome.Result == LocalGameplayStatus.LeaseLost)
+                throw new ProtocolException("Quest skip account lease lost");
+
+            bool success = outcome.Result is LocalGameplayStatus.Unchanged or LocalGameplayStatus.Completed;
+            await SendAckAsync(context, Client110QuestPackets.QuestSkipByButtonOpcode, packet.Sequence,
+                Client110QuestPackets.QuestSkipByButtonAck(success, outcome.Error), token);
+            if (success && outcome.Account.Selected is { } character)
+            {
+                var assets = outcome.Assets ?? context.Session.Snapshot.Get<LocalAssetsSnapshot>();
+                await SendClearedQuestsAsync(context, packet.Sequence, character, quests, token, unlockSpecialChannelQuests);
+                await SendActiveQuestsAsync(context, packet.Sequence, character, quests, assets, token);
+                await SendAvailableQuestsAsync(context, packet.Sequence, character, quests, assets, token);
+            }
+
+            return new("Client110QuestSkip" + outcome.Result, outcome.Reason);
         }
     }
 

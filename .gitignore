@@ -66,6 +66,9 @@ Server/Data/*
 !Server/Data/README.md
 !Server/Data/resource-manifest.json
 !Server/Data/channel_info.etc
+!Server/Data/Client110Profile.json
+!Server/Data/110CN/
+!Server/Data/110CN/*
 !Server/Data/Pvf/
 Server/Data/Pvf/*
 !Server/Data/Pvf/sk.dat

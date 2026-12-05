@@ -12,6 +12,8 @@ public sealed record Client110QuestTriggerRequest(
     public bool HasExplicitTrigger => Trigger is not (0 or uint.MaxValue);
 }
 
+public readonly record struct Client110QuestSkipByButtonRequest(uint GroupId, uint StartQuestId, uint EndQuestId);
+
 /// <summary>
 /// Native 110CN quest protocol layouts verified against unpacked 110CN DNF.exe producers and consumers.
 /// Covers C33 (9B/10B), NOTI 561 (3 active lists), and NOTI 342 (sparse U32 cleared IDs up to 40000).
@@ -23,6 +25,24 @@ public static class Client110QuestPackets
     public const ushort OpenHiddenQuestOpcode = 876;
     public const ushort OpenHiddenQuestNoticeOpcode = 810;
     public const int OpenHiddenQuestBytes = 28;
+    public const ushort QuestSkipByButtonOpcode = 1726; // Native C1726 0x3c38e50 / ACK1726 0x3c2b7b0
+    public const int QuestSkipByButtonBytes = 12;
+
+    public static Client110QuestSkipByButtonRequest ReadQuestSkipByButton(ReadOnlySpan<byte> body)
+    {
+        if (body.Length != QuestSkipByButtonBytes
+            && (body.Length != 16 || body[QuestSkipByButtonBytes..].IndexOfAnyExcept((byte)0) >= 0))
+            throw new ProtocolException("110CN quest skip button request boundary mismatch");
+        return new(
+            BinaryPrimitives.ReadUInt32LittleEndian(body),
+            BinaryPrimitives.ReadUInt32LittleEndian(body[4..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(body[8..]));
+    }
+
+    // Native ACK 1726 consumer (0x3c2b7b0): dl != 0 returns immediately (1B [1]);
+    // dl == 0 reads U16 error (3B [0, err]); err == 0x155 displays native toast.
+    public static byte[] QuestSkipByButtonAck(bool accepted, ushort error = 0x0155)
+        => accepted ? [1] : new PacketWriter(3).U8(0).U16(error == 0 ? (ushort)0x0155 : error).Bytes();
 
     public static uint ReadOpenHiddenQuest(ReadOnlySpan<byte> body)
     {
