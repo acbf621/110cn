@@ -1,0 +1,253 @@
+using System.Buffers.Binary;
+
+namespace Serve100.Protocol;
+
+public sealed record Client110QuestTriggerRequest(
+    ushort QuestId,
+    uint Trigger,
+    byte Increment,
+    bool HasIncrement)
+{
+    // Native 0x3ebc530 passes 0 or 0xFFFFFFFF when no explicit trigger discriminator is active.
+    public bool HasExplicitTrigger => Trigger is not (0 or uint.MaxValue);
+}
+
+/// <summary>
+/// Native 110CN quest protocol layouts verified against unpacked 110CN DNF.exe producers and consumers.
+/// Covers C33 (9B/10B), NOTI 561 (3 active lists), and NOTI 342 (sparse U32 cleared IDs up to 40000).
+/// </summary>
+public static class Client110QuestPackets
+{
+    public const ushort AvailableQuestsOpcode = 21; // Native 0x3fcb330 (registered at 0x3ff91d4)
+    public const ushort TriggerOpcode = 33;
+    public const ushort OpenHiddenQuestOpcode = 876;
+    public const ushort OpenHiddenQuestNoticeOpcode = 810;
+    public const int OpenHiddenQuestBytes = 28;
+
+    public static uint ReadOpenHiddenQuest(ReadOnlySpan<byte> body)
+    {
+        if (body.Length != OpenHiddenQuestBytes
+            && (body.Length != 32 || body[OpenHiddenQuestBytes..].IndexOfAnyExcept((byte)0) >= 0))
+            throw new ProtocolException("110CN hidden quest request boundary mismatch");
+        return BinaryPrimitives.ReadUInt32LittleEndian(body);
+    }
+
+    public static byte[] OpenHiddenQuestAck(uint questId, bool accepted, ushort error = 0)
+    {
+        byte[] payload = new PacketWriter(4).U32(questId).Bytes();
+        return accepted ? Client110LegionPreBakalPackets.WrapClass1AckSuccess(payload)
+            : Client110LegionPreBakalPackets.WrapClass1AckFailure(error == 0 ? (ushort)18 : error, payload);
+    }
+
+    public static byte[] HiddenQuestOpened(uint questId) => new PacketWriter(8).U32(1).U32(questId).Bytes();
+    public const ushort ClearedQuestsOpcode = 342; // Native 0x3fd1a50 (registered at 0x3ff9e5a)
+    public const ushort ActiveQuestsOpcode = 561;  // Native 0x3fcb9a0 (registered at 0x3ff9fb3)
+    public const int MaxClearedQuestId = 40000;    // Native 0x9C40 flag array upper bound
+
+    /// <summary>
+    /// 110 级 7 大版本主线终章任务 ID（贵族机要/寂静城、机械七战神、伊斯大陆、机械崛起/巴卡尔、次元回廊、神界晴烟、幽暗岛）。
+    /// 不再向 N342 伪造注入这些主线终章，避免客户端误判主线已清造成任务栏与外传前后端分裂；
+    /// 改为通过真实主线推进、「完成过去任务」或 GM 主线章节定位写入真实 Cleared。
+    /// </summary>
+    public static readonly uint[] Client110MainlineEndpointQuestIds =
+    [
+        13488u, // Lv.109 贵族机要/寂静城主线终章
+        13734u, // Lv.110 机械七战神实验室主线终章
+        13763u, // Lv.110 失落之地：伊斯大陆主线终章
+        21019u, // Lv.110 机械崛起：开战 & 巴卡尔攻坚战主线终章
+        21092u, // Lv.110 大魔法师的次元回廊主线终章
+        21237u, // Lv.110 神界：晴烟 / 白云溪谷 / 索利达里斯主线终章
+        21284u  // Lv.110 幽暗岛主线终章
+    ];
+
+    /// <summary>
+    /// Native 110CN PVF etc/enterablespecialchannel.cos required quest IDs for legacy (Lv.100 and below)
+    /// raid/special channels and non-mainline unlock gates. 110 mainline endpoints are intentionally excluded
+    /// so N342 matches real character progression. This is a candidate list: Host applies
+    /// native entry levels and excludes town phase switches 6352/12312 from synthetic projection.
+    /// </summary>
+    public static readonly uint[] SpecialChannelUnlockQuestIds =
+    [
+        2903u,  // ch32 卢克攻坚战 (DNF.exe 0x1445d4203)
+        6352u,  // ch54 魔界大战
+        8672u,  // ch45 超时空漩涡
+        8718u,  // 云上未央（司南入场前置任务）
+        8721u,  // ch69 云上未央（未央幻境）
+        8751u,  // ch75 永恒大陆
+        8935u,  // ch50 普雷
+        12167u, // ch63 洞察之眼
+        12312u, // ch67/68 希洛克
+        12361u, // ch72 流放者山脉
+        12392u, // ch73 黑鸦之境
+        12422u, // ch76/78 奥兹玛
+        12829u, // ch23/25 安徒恩攻坚战 (DNF.exe 0x1445d41d3)
+        21245u, // ch88 代号：盖波加（外传，非主线）
+        21268u  // ch87
+    ];
+
+    public const int TriggerBaseBytes = 9;
+    public const int TriggerIncrementBytes = 10;
+    public const int QuestionAnswerBytes = 9;
+
+    // Native 0x3ebc5a4..0x3ebc5bf: ((trigger - 0x10) & 0xFFFFFFCF) == 0 && trigger != 0x30.
+    public static bool IsIncrementTrigger(uint trigger) => trigger is 0x10 or 0x20 or 0x40;
+
+    // Helper for Client110PacketCodec.TrimKnownC2SPadding (C33 uses Skipjack slot 5, BlockSize = 8).
+    public static int? TryTriggerRequestLength(ReadOnlySpan<byte> body)
+    {
+        if (body.Length < TriggerBaseBytes || BinaryPrimitives.ReadUInt16LittleEndian(body) != TriggerOpcode)
+            return null;
+
+        uint trigger = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(4, 4));
+        if (IsIncrementTrigger(trigger))
+            return body.Length >= TriggerIncrementBytes && body[9] == 0 ? TriggerIncrementBytes : null;
+
+        // trigger == 0 may carry either a 9B ordinary trigger (body[8] == 0) or a 9B question answer (body[8] == answer).
+        // Any other non-increment trigger writes a zero tail byte at offset 8 (0x3ebc5ce).
+        if (trigger != 0 && body[8] != 0)
+            return null;
+
+        return TriggerBaseBytes;
+    }
+
+    // Native C33 trigger producer (0x3ebc530):
+    // U16(33) + U16(questId) + U32(trigger) + [trigger in {0x10,0x20,0x40} ? U8(increment)] + U8(0).
+    public static Client110QuestTriggerRequest ReadTriggerRequest(ReadOnlySpan<byte> body)
+    {
+        if (body.Length is not (TriggerBaseBytes or TriggerIncrementBytes)
+            || BinaryPrimitives.ReadUInt16LittleEndian(body) != TriggerOpcode)
+            throw new ProtocolException("110CN quest trigger boundary mismatch");
+
+        ushort questId = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
+        uint trigger = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(4, 4));
+        if (IsIncrementTrigger(trigger))
+        {
+            if (body.Length != TriggerIncrementBytes)
+                throw new ProtocolException("110CN increment quest trigger requires 10 bytes");
+            if (body[9] != 0)
+                throw new ProtocolException("110CN quest trigger tail must be zero");
+            return new Client110QuestTriggerRequest(questId, trigger, body[8], HasIncrement: true);
+        }
+
+        if (body.Length != TriggerBaseBytes)
+            throw new ProtocolException("110CN ordinary quest trigger requires 9 bytes");
+        if (body[8] != 0)
+            throw new ProtocolException("110CN quest trigger tail must be zero");
+        return new Client110QuestTriggerRequest(questId, trigger, 0, HasIncrement: false);
+    }
+
+    // Native C33 question answer producer (0x3c5ef20): U16(33) + U16(questId) + U32(0) + U8(answer) = 9B.
+    public static LocalQuestAnswerDto ReadQuestionAnswer(ReadOnlySpan<byte> body)
+    {
+        if (body.Length != QuestionAnswerBytes
+            || BinaryPrimitives.ReadUInt16LittleEndian(body) != TriggerOpcode
+            || BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(4, 4)) != 0)
+            throw new ProtocolException("110CN quest question answer boundary mismatch");
+
+        ushort questId = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
+        return new LocalQuestAnswerDto(questId, body[8]);
+    }
+
+    // Native NOTI 561 consumer (0x3fcb9a0): three consecutive active quest lists.
+    // Ordinary single-list callers populate group 1 and append U32(0) + U32(0) for groups 2 and 3.
+    public static byte[] ActiveQuests(IReadOnlyList<(ushort QuestId, uint Remaining)> active)
+        => ActiveQuests(active, Array.Empty<(ushort QuestId, uint Remaining)>(), Array.Empty<(ushort QuestId, uint Remaining)>());
+
+    public static byte[] ActiveQuests(
+        IReadOnlyList<(ushort QuestId, uint Remaining)> primary,
+        IReadOnlyList<(ushort QuestId, uint Remaining)> secondary,
+        IReadOnlyList<(ushort QuestId, uint Remaining)> account)
+    {
+        ArgumentNullException.ThrowIfNull(primary);
+        ArgumentNullException.ThrowIfNull(secondary);
+        ArgumentNullException.ThrowIfNull(account);
+
+        var orderedPrimary = ValidateAndOrderActiveGroup(primary);
+        var orderedSecondary = ValidateAndOrderActiveGroup(secondary);
+        var orderedAccount = ValidateAndOrderActiveGroup(account);
+
+        int totalBytes = 12 + (orderedPrimary.Length + orderedSecondary.Length + orderedAccount.Length) * 6;
+        var writer = new PacketWriter(totalBytes);
+        WriteActiveGroup(writer, orderedPrimary);
+        WriteActiveGroup(writer, orderedSecondary);
+        WriteActiveGroup(writer, orderedAccount);
+        return writer.Bytes();
+    }
+
+    // Native NOTI 21 consumer (0x3fcb330, registered at 0x3ff91d4): U32(protoLen) + protobuf(field1=21, field2=level, field4=repeated questId).
+    public static byte[] AvailableQuests(byte level, IReadOnlyList<ushort> ids)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        if (level == 0 || ids.Count > MaxClearedQuestId)
+            throw new ProtocolException("Invalid 110CN available quest projection");
+
+        var seen = new HashSet<ushort>(ids.Count);
+        var ordered = new ushort[ids.Count];
+        for (int i = 0; i < ids.Count; i++)
+        {
+            ushort id = ids[i];
+            if (id == 0 || id >= MaxClearedQuestId || !seen.Add(id))
+                throw new ProtocolException("Invalid or duplicate 110CN available quest ID");
+            ordered[i] = id;
+        }
+        Array.Sort(ordered);
+
+        var proto = new LocalGameplayProto().UInt(1, AvailableQuestsOpcode).UInt(2, level);
+        for (int i = 0; i < ordered.Length; i++)
+            proto.UInt(4, ordered[i]);
+        byte[] body = proto.Bytes();
+        return new PacketWriter(body.Length + 4).U32((uint)body.Length).Raw(body).Bytes();
+    }
+
+    // Native NOTI 342 consumer (0x3fd1a50): sparse U32(count) + count * U32(questId), IDs strictly below 40000 (0x9C40).
+    public static byte[] ClearedQuests(IReadOnlyList<uint> clearedIds)
+    {
+        ArgumentNullException.ThrowIfNull(clearedIds);
+        if (clearedIds.Count > MaxClearedQuestId)
+            throw new ProtocolException("110CN cleared quest count exceeds native bounds");
+
+        var seen = new HashSet<uint>(clearedIds.Count);
+        var ordered = new uint[clearedIds.Count];
+        for (int i = 0; i < clearedIds.Count; i++)
+        {
+            uint id = clearedIds[i];
+            if (id == 0 || id >= MaxClearedQuestId || !seen.Add(id))
+                throw new ProtocolException("Invalid or duplicate 110CN cleared quest ID");
+            ordered[i] = id;
+        }
+        Array.Sort(ordered);
+
+        var writer = new PacketWriter(4 + ordered.Length * 4).U32((uint)ordered.Length);
+        for (int i = 0; i < ordered.Length; i++)
+            writer.U32(ordered[i]);
+        return writer.Bytes();
+    }
+
+    private static (ushort QuestId, uint Remaining)[] ValidateAndOrderActiveGroup(
+        IReadOnlyList<(ushort QuestId, uint Remaining)> group)
+    {
+        if (group.Count == 0)
+            return [];
+        if (group.Count > MaxClearedQuestId)
+            throw new ProtocolException("110CN active quest list exceeds native bounds");
+
+        var seen = new HashSet<ushort>(group.Count);
+        var ordered = new (ushort QuestId, uint Remaining)[group.Count];
+        for (int i = 0; i < group.Count; i++)
+        {
+            var entry = group[i];
+            if (entry.QuestId == 0 || entry.QuestId >= MaxClearedQuestId || !seen.Add(entry.QuestId))
+                throw new ProtocolException("Invalid or duplicate 110CN active quest ID");
+            ordered[i] = entry;
+        }
+        Array.Sort(ordered, static (a, b) => a.QuestId.CompareTo(b.QuestId));
+        return ordered;
+    }
+
+    private static void WriteActiveGroup(PacketWriter writer, (ushort QuestId, uint Remaining)[] group)
+    {
+        writer.U32((uint)group.Length);
+        for (int i = 0; i < group.Length; i++)
+            writer.U16(group[i].QuestId).U32(group[i].Remaining);
+    }
+}

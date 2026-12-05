@@ -1,0 +1,221 @@
+using System.Buffers.Binary;
+using System.Collections.Immutable;
+using Serve100.Game;
+using Serve100.Host;
+using Serve100.Protocol;
+
+namespace Serve100.Tests;
+
+internal static partial class LocalPartyDungeonCoordinatorTests
+{
+    private static async Task OrdinaryCombat(int members,bool departure=false,bool concurrent=false,ushort opcode=42,ushort last=0)
+    {
+        await using var f=await Fixture.Create(members);
+        if(departure)
+        {
+            string[] keys=["hp_max","mp_max","strength","vitality","intelligence","spirit","fire_resistance","water_resistance",
+                "dark_resistance","light_resistance","inventory_limit","hp_regen_speed","mp_regen_speed","move_speed","attack_speed",
+                "cast_speed","hit_recovery","jump_power","weight"];
+            foreach(var player in f.Players)await player.Change(c=>c with
+                {Stats=new(keys.ToImmutableDictionary(key=>key,key=>key is "hp_max" or "mp_max"?100L:1L))},f.Store);
+        }
+        var rooms=f.Catalog.Definition.Rooms.Select(r=>r with {Monsters=r.Monsters.Select(m=>m with {BlocksRoom=true}).ToImmutableArray()}).ToImmutableArray();
+        f.Catalog.Definition=f.Catalog.Definition with {ResourceHash=new('A',64),Start=rooms[0],Rooms=rooms};
+        var quests=new LocalGuildPartyDungeonTests.Quests();
+        ICommandExecutor Planner(ILocalAssetsStore assets,ILocalGuildDungeonStore guild)
+        {
+            ICommandExecutor executor=new LocalDungeonExecutor(f.Store,new Towns(),f.Catalog,new FoundationExecutor(),assets,quests,true);
+            executor=new LocalDungeonCombatExecutor(assets,quests,new LocalGuildPartyDungeonTests.Progression(),
+                new LocalGuildPartyDungeonTests.Experience(),executor,true,new LocalGuildPartyDungeonTests.Drops(),
+                enableServerQuestDropRolls:false,nativeDropOnly:true);
+            executor=new LocalDungeonPickupExecutor(assets,executor);
+            executor=new LocalRevivalExecutor(assets,executor);
+            return new LocalDungeonSettlementExecutor(f.Store,assets,executor);
+        }
+        var coordinator=new LocalPartyDungeonCoordinator(f.World,f.Store,f.Store,f.Store,new Towns(),f.Catalog,quests,
+            peerReady:_=>true,guildEventPlannerFactory:Planner);
+        async Task Call(LocalPartyIdentity who,SessionCommand command)
+        {
+            var result=await coordinator.ExecuteAsync(who,command);
+            Check.True(result.Accepted,result.Reason??result.Status);
+        }
+        await Call(f.Leader,new LocalDungeonSelectCommand(0));
+        Check.True(!(await coordinator.ExecuteAsync(f.Players[1].Identity,new LocalDungeonSelectionReturnCommand())).Accepted);
+        Check.True(!(await coordinator.ExecuteAsync(f.Players[1].Identity,new LocalDungeonReturnCommand())).Accepted);
+        await Call(f.Leader,new LocalDungeonEnterCommand(42,true,0));
+        Check.True(!(await coordinator.ExecuteAsync(f.Leader,new LocalDungeonSelectionReturnCommand())).Accepted);
+        foreach(var player in f.Players)await Call(player.Identity,new LocalDungeonLoadedCommand());
+        var run=coordinator.For(f.Leader)!.Run;
+        var follower=f.Players[1].Identity;
+        var death=LocalGuildPartyDungeonTests.Death(run.ActorFirst,follower.Character);
+        var sharedModule=new LocalGuildDungeonModule(coordinator,new LocalGuildPartyDungeonTests.Store(f.Store),new LocalGuildPartyDungeonTests.Catalog(),quests);
+        var handlers=sharedModule.Routes(LocalDungeonSettlementModule.Routes(LocalDungeonCombatModule.Routes([],quests))).ToDictionary(pair=>pair.Key.Opcode,pair=>pair.Value);
+        var frames=new List<WirePacket>();
+        var context=new RouteContext(follower.Session,(bytes,_)=>{frames.Add(PacketCodec.Decode(bytes,TransportKind.Game,PacketDirection.ServerToClient));return ValueTask.CompletedTask;},
+            (_,_)=>ValueTask.CompletedTask){ChannelId=follower.Channel};
+        async Task<WirePacket> Refuse(ushort opcode,byte[] body)
+        {
+            frames.Clear();int writes=f.Store.Commits;
+            var raw=PacketCodec.EncodeGame(PacketDirection.ClientToServer,1,opcode,77,body);
+            var result=await handlers[opcode].HandleAsync(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ClientToServer),context,default);
+            Check.Equal("LocalOrdinaryPartyRejected",result.Outcome);
+            Check.Equal(writes,f.Store.Commits);
+            Check.Equal(1,frames.Count);
+            Check.Equal((byte)1,frames[0].Class);Check.Equal(opcode,frames[0].Opcode);Check.Equal((ushort)77,frames[0].Sequence);
+            return frames[0];
+        }
+        var refusedDeath=await Refuse(39,LocalGuildPartyDungeonTests.Death(run.ActorFirst,65534).CompleteBody.ToArray());
+        Check.Equal(3,refusedDeath.Body.Length);Check.Equal((byte)0,refusedDeath.Body[0]);
+        Check.Equal(run.ActorFirst,BinaryPrimitives.ReadUInt16LittleEndian(refusedDeath.Body.AsSpan(1)));
+        var refusedCard=await Refuse(71,[1,1]);
+        byte[] emptyCard=new byte[35];for(int i=0;i<8;i++){emptyCard[3+i*4]=255;emptyCard[4+i*4]=255;}
+        Check.True(refusedCard.Body.AsSpan().SequenceEqual(emptyCard));
+        Check.True((await Refuse(72,[2,0,1])).Body.AsSpan().SequenceEqual(new byte[]{0,4,0,0}));
+        var original=f.Players[1].Session.Snapshot.Get<LocalDungeonState>()!;
+        foreach(var divergent in new[]{original.Definition! with {Difficulty=1},original.Definition! with {ResourceVariant=1},
+            original.Definition! with {ChallengeStage=1},original.Definition! with {ExperienceMultiplier=2}})
+        {
+            int before=f.Store.Commits;
+            await f.Players[1].Publish(original with {Definition=divergent});
+            Check.True(!(await coordinator.ExecuteAsync(follower,death)).Accepted);
+            Check.Equal(before,f.Store.Commits);
+        }
+        await f.Players[1].Publish(original);
+        Check.True(!(await coordinator.ExecuteAsync(follower,LocalGuildPartyDungeonTests.Death(run.ActorFirst,65534))).Accepted);
+        await Call(follower,death);
+        int commits=f.Store.Commits;
+        await Call(f.Leader,death);
+        Check.Equal(commits,f.Store.Commits);
+        Check.True(f.Players.All(p=>p.Session.Snapshot.Get<LocalDungeonState>()!.DeadActors.Contains(run.ActorFirst)));
+        uint ground=LocalDungeonDropRules.ObjectKey(run.ActorFirst,0);
+        byte[] pickup=new byte[20];BinaryPrimitives.WriteUInt32LittleEndian(pickup,ground);
+        await Call(follower,new LocalDungeonPickupCommand(ground,pickup.ToImmutableArray()));
+        Check.Equal(5L,f.Players[1].Session.Snapshot.Get<LocalAssetsSnapshot>()!.Gold);
+        Check.Equal(0L,f.Players[0].Session.Snapshot.Get<LocalAssetsSnapshot>()!.Gold);
+        var active=f.Players.ToList();
+        var captain=f.Leader;
+        bool disconnect=departure&&members==2;
+        await using var host=new LocalPartyDungeonHost(f.World,coordinator);
+        var parties=new LocalPartyModule(f.World,host);
+        var packets=active.ToDictionary(p=>p.Session.Id,_=>new List<WirePacket>());
+        RouteContext[] peers=[];
+        peers=active.Select(p=>new RouteContext(p.Session,(bytes,_)=>{
+            packets[p.Session.Id].Add(PacketCodec.Decode(bytes,TransportKind.Game,PacketDirection.ServerToClient));return ValueTask.CompletedTask;
+        },(_,_)=>ValueTask.CompletedTask)
+        {
+            ChannelId=p.Identity.Channel,OnlinePeers=()=>peers,TrySendBatch=(batch,current)=>
+            {
+                if(current())packets[p.Session.Id].AddRange(batch.Select(bytes=>PacketCodec.Decode(bytes,TransportKind.Game,PacketDirection.ServerToClient)));
+                return true;
+            }
+        }).ToArray();
+        if(disconnect)
+        {
+            await Call(captain,new LocalDungeonMoveCommand(1,0));
+            await Call(follower,new LocalDungeonLoadedCommand());
+        }
+        if(concurrent)
+        {
+            // Both capture the original roster before either can publish. The second must re-reserve the survivors.
+            var hold=await f.World.Owner.ReserveAsync();
+            var exits=new[]{active[0],active[^1]}.Select(player=>coordinator.ExecuteAsync(player.Identity,new LocalDungeonReturnCommand())).ToArray();
+            await hold.DisposeAsync();
+            var closed=await Task.WhenAll(exits);
+            Check.True(closed.All(r=>r.Status=="MemberDeparted"));
+            active.RemoveAt(active.Count-1);active.RemoveAt(0);captain=active[0].Identity;
+            Check.Equal(2,coordinator.For(captain)!.Roster.Members.Length);
+            Check.True(coordinator.For(captain)!.Roster==f.World.For(captain));
+        }
+        else if(departure)
+        {
+            var leaving=disconnect?active[0]:active[^1];
+            var originalId=leaving.Identity;
+            var source=peers.Single(p=>p.Session==leaving.Session);
+            if(disconnect){leaving.Session.Cancel();await parties.ClosedAsync(source,default);}
+            else
+            {
+                if(opcode==14)
+                {
+                    var invalid=PacketCodec.EncodeGame(PacketDirection.ClientToServer,1,14,91,[0]);
+                    foreach(var peer in new[]{source,peers[0]})
+                    {
+                        var denied=await parties.HandleAsync(PacketCodec.Decode(invalid,TransportKind.Game,PacketDirection.ClientToServer),null,peer,default);
+                        Check.Equal("LocalPartyDungeonRejected",denied.Outcome);
+                    }
+                    source=peers[0];
+                }
+                byte leaveSlot=coordinator.For(follower)!.Roster.Members.Single(m=>m.Identity==originalId).Slot;
+                var raw=PacketCodec.EncodeGame(PacketDirection.ClientToServer,1,opcode,92,opcode switch {13=>new byte[4],14=>[leaveSlot],_=>[]});
+                var reply=await parties.HandleAsync(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ClientToServer),null,source,default);
+                Check.Equal("LocalPartyDungeonMemberDeparted",reply.Outcome);
+                if(opcode is 13 or 14)
+                    Check.True(packets[source.Session.Id].Any(p=>p.Class==1&&p.Opcode==opcode&&p.Sequence==92&&p.Body.SequenceEqual(new byte[]{1})));
+                Check.Equal(LocalDungeonPhase.Idle,leaving.Session.Snapshot.Get<LocalDungeonState>()!.Phase);
+            }
+            active.Remove(leaving);
+            captain=active[0].Identity;
+            var cohort=coordinator.For(captain)!;
+            Check.Equal(captain.Session.Id,cohort.Roster.Leader);
+            Check.Equal(members-1,cohort.Roster.Members.Length);
+            Check.Equal((byte)members,cohort.Run.PartyMemberCount);
+            Check.True(!cohort.Run.PartyCombatMembers.Contains(originalId.Character));
+            Check.True(coordinator.ForSession(leaving.Session.Id) is null);
+            foreach(var player in active)
+            {
+                var received=packets[player.Session.Id];
+                Check.True(received.Any(p=>p.Class==0&&p.Opcode==26));
+                if(disconnect)
+                {
+                    Check.True(received.Any(p=>p.Class==0&&p.Opcode==30));
+                    Check.True(!received.Any(p=>p.Class==1&&p.Opcode==37));
+                }
+            }
+            Check.Equal(LocalDungeonPhase.Ready,cohort.Run.Phase);
+        }
+        if(!disconnect)
+        {
+            await Call(captain,new LocalDungeonMoveCommand(1,0));
+            foreach(var player in active)await Call(player.Identity,new LocalDungeonLoadedCommand());
+        }
+        run=coordinator.For(captain)!.Run;
+        ushort boss=LocalDungeonNavigation.ActorBase(run);
+        await Call(follower,LocalGuildPartyDungeonTests.Death(boss,follower.Character));
+        Check.True(active.All(p=>p.Session.Snapshot.Get<LocalDungeonState>()!.DungeonCleared));
+        byte[] confirmation=new byte[39];BinaryPrimitives.WriteUInt16LittleEndian(confirmation,follower.Character);
+        BinaryPrimitives.WriteUInt16LittleEndian(confirmation.AsSpan(2),boss);
+        await Call(follower,new LocalDungeonBossConfirmationCommand(boss,follower.Character,confirmation.ToImmutableArray()));
+        byte[] resultBody=new byte[42];resultBody[10]=5;
+        await Call(follower,new LocalDungeonPlayResultCommand(5,resultBody.ToImmutableArray()));
+        commits=f.Store.Commits;
+        await Call(captain,new LocalDungeonPlayResultCommand(5,resultBody.ToImmutableArray()));
+        Check.Equal(commits,f.Store.Commits);
+        foreach(var player in active)
+        {
+            byte slot=coordinator.For(player.Identity)!.Roster.Members.Single(m=>m.Identity==player.Identity).Slot;
+            await Call(player.Identity,new LocalDungeonCardLayoutCommand());
+            await Call(player.Identity,new LocalDungeonFreeCardCommand(slot,false,[0,slot]));
+            int claimed=f.Store.Commits;
+            await Call(player.Identity,new LocalDungeonFreeCardCommand(slot,false,[0,slot]));
+            Check.Equal(claimed,f.Store.Commits);
+        }
+        if(last!=0)
+        {
+            Check.Equal(1,active.Count);
+            var source=peers.Single(p=>p.Session==captain.Session);
+            packets[captain.Session.Id].Clear();
+            var raw=PacketCodec.EncodeGame(PacketDirection.ClientToServer,1,last,93,last==13?new byte[4]:[]);
+            var reply=await parties.HandleAsync(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ClientToServer),null,source,default);
+            Check.Equal(last==13?"LocalPartyDungeonMemberDeparted":"LocalPartyDungeonClosed",reply.Outcome);
+            if(last==13)
+            {
+                Check.True(f.World.For(captain) is null);
+                Check.True(packets[captain.Session.Id].Any(p=>p.Class==1&&p.Opcode==13&&p.Sequence==93));
+                Check.True(packets[captain.Session.Id].Any(p=>p.Class==0&&p.Opcode==9));
+            }
+            else Check.Equal(1,f.World.For(captain)!.Members.Length);
+        }
+        else await Call(captain,new LocalDungeonSettlementExitCommand(1,2,[1,2]));
+        Check.True(coordinator.For(captain) is null);
+        Check.True(active.All(p=>p.Session.Snapshot.Get<LocalDungeonState>()!.Phase==LocalDungeonPhase.Idle));
+    }
+}

@@ -1,0 +1,99 @@
+using System.Text.Json.Serialization;
+using System.Text.Json;
+
+namespace Serve100.Game;
+
+public sealed record LocalOperationHopeQuota(byte Daily,byte Weekly,DayOfWeek ResetDay);
+public sealed record LocalOperationHopeUsage(long Day,long Week,byte DailyUsed,byte WeeklyUsed,Guid LastRun);
+public readonly record struct LocalOperationHopeRemaining(byte Daily,byte Weekly);
+
+public sealed partial record LocalGameplayProfile
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public LocalOperationHopeUsage? OperationHopeEntries {get;init;}
+}
+
+public static class LocalOperationHopeAdmission
+{
+    public const int Gate=LocalOperationHopeLayout.Gate;
+    public const string CountExhaustedNotice="代号：希望的当日或本周入场次数已用完。";
+    public const uint Dungeon=LocalOperationHopeLayout.Dungeon;
+    public static bool IsPartyRun(LocalDungeonState? run)=>run is {Gate:Gate,Definition:{Id:Dungeon,OperationHope:not null,OperationHopeQuota:not null}}
+        &&HasCombatRoster(run);
+
+    public static bool IsWisdomPartyRun(LocalDungeonState? run)=>run is {Gate:LocalWisdomRules.Gate,
+        Definition:{Id:LocalWisdomRules.Dungeon,Difficulty:0 or 1,WisdomReward:not null}}&&HasCombatRoster(run);
+
+    public static bool IsWeiyangPartyRun(LocalDungeonState? run)=>run is {Gate:246,WeiyangEntry:{} entry,Definition:{} definition}
+        &&entry.RunPlan.RunId==run.RunId&&entry.RunPlan.Definition.Id==definition.Id&&HasCombatRoster(run)
+        &&entry.Party is {} party&&LocalWeiyangPartyProof.Matches(party,party,run,run.CharacterId);
+
+    public static bool IsOrdinaryPartyRun(LocalDungeonState? run)=>run is {Definition:{} definition,GuildParty:null,WeiyangEntry:null,
+        ExileEntry:null,BlackPurgatoryEntry:null,EvildomWarProof:null,EvildomChallengeProof:null}
+        &&run.Gate is not (Gate or LocalStormLaneRules.Gate or LocalWisdomRules.Gate or LocalGuildDungeonRules.Gate)
+        &&OrdinaryPartyDefinition(definition,run.PartyMemberCount)&&HasCombatRoster(run,allowDepartures:true);
+
+    internal static bool OrdinaryPartyDefinition(LocalDungeonDefinition definition,int members)
+        =>members is >=2 and <=4&&definition.MaximumPartyMembers>=members&&OrdinaryDungeonDefinition(definition);
+
+    internal static bool OrdinaryDungeonDefinition(LocalDungeonDefinition definition)
+        =>definition.UsesOrdinaryRewards
+        &&definition.QuestConnections.IsEmpty&&definition.Tournament is null&&definition.RubyFloor is null&&definition.RubyResources is null
+        &&!definition.Abaddon&&definition.Watcher is null&&definition.WatcherReward is null&&!definition.TowerOfGrief
+        &&!definition.HellDungeon&&definition.WisdomReward is null&&definition.OperationHope is null&&definition.OperationHopeQuota is null
+        &&definition.EvildomChallenge is null&&definition.EvildomClearCondition is null;
+
+    internal static bool SameOrdinaryDefinition(LocalDungeonDefinition? left,LocalDungeonDefinition? right)
+        =>left is not null&&right is not null&&(ReferenceEquals(left,right)||JsonSerializer.Serialize(left)==JsonSerializer.Serialize(right));
+
+    public static bool IsSharedCombatRun(LocalDungeonState? run)=>IsPartyRun(run)||IsWisdomPartyRun(run)||IsWeiyangPartyRun(run)||IsOrdinaryPartyRun(run)
+        ||run is {Gate:LocalStormLaneRules.Gate,Definition:{} dungeon}&&LocalStormLaneRules.Supported(dungeon.Id)&&HasCombatRoster(run);
+
+    private static bool HasCombatRoster(LocalDungeonState run,bool allowDepartures=false)=>run.SharedPartyGeneration!=Guid.Empty&&run.RunId!=Guid.Empty&&run.PartyMemberCount is >=2 and <=4
+        &&!run.PartyCombatMembers.IsDefaultOrEmpty&&run.PartyCombatMembers.Length<=run.PartyMemberCount
+        &&(allowDepartures||run.PartyCombatMembers.Length==run.PartyMemberCount)
+        &&!run.PartyCombatSlots.IsDefault&&run.PartyCombatSlots.Length==run.PartyCombatMembers.Length
+        &&run.PartyCombatSlots.All(slot=>slot<4)&&run.PartyCombatSlots.Distinct().Count()==run.PartyCombatMembers.Length
+        &&run.PartyCombatMembers.Contains(run.CharacterId)
+        &&run.PartyCombatMembers.All(id=>id is >0 and <ushort.MaxValue)
+        &&run.PartyCombatMembers.Distinct().Count()==run.PartyCombatMembers.Length;
+
+    public static byte CardMember(LocalDungeonState run)=>IsSharedCombatRun(run)
+        ?run.PartyCombatSlots[run.PartyCombatMembers.IndexOf(run.CharacterId)]:(byte)0;
+
+    private static LocalOperationHopeUsage Current(LocalGameplayProfile profile,LocalOperationHopeQuota quota,DateTimeOffset now)
+    {
+        if(quota.Daily==0||quota.Weekly==0||!Enum.IsDefined(quota.ResetDay))
+            throw new InvalidDataException("Invalid Operation Hope entry limits");
+        long day=LocalCashPurchaseLimits.DayStart(now);
+        var local=DateTimeOffset.FromUnixTimeSeconds(day).ToOffset(TimeSpan.FromHours(8));
+        long week=local.AddDays(-((7+(int)local.DayOfWeek-(int)quota.ResetDay)%7)).ToUnixTimeSeconds();
+        var previous=profile.OperationHopeEntries;
+        if(previous is null)return new(day,week,0,0,Guid.Empty);
+        if(previous.LastRun==Guid.Empty||previous.Week>previous.Day||previous.DailyUsed>previous.WeeklyUsed)
+            throw new InvalidDataException("Invalid saved Operation Hope entry counts");
+        // A wall-clock correction cannot reopen an earlier day or week.
+        day=Math.Max(day,previous.Day);
+        week=Math.Max(week,previous.Week);
+        return new(day,week,previous.Day==day?previous.DailyUsed:(byte)0,
+            previous.Week==week?previous.WeeklyUsed:(byte)0,previous.LastRun);
+    }
+
+    public static LocalOperationHopeRemaining Remaining(LocalGameplayProfile profile,LocalOperationHopeQuota quota,DateTimeOffset now)
+    {
+        var current=Current(profile,quota,now);
+        return new((byte)Math.Max(0,quota.Daily-current.DailyUsed),(byte)Math.Max(0,quota.Weekly-current.WeeklyUsed));
+    }
+
+    public static LocalGameplayProfile Enter(LocalGameplayProfile profile,LocalOperationHopeQuota quota,Guid runId,DateTimeOffset now)
+        =>TryEnter(profile,quota,runId,now)??throw new InvalidDataException(CountExhaustedNotice);
+
+    internal static LocalGameplayProfile? TryEnter(LocalGameplayProfile profile,LocalOperationHopeQuota quota,Guid runId,DateTimeOffset now)
+    {
+        var current=Current(profile,quota,now);
+        if(runId==Guid.Empty||current.LastRun==runId)throw new InvalidDataException("Operation Hope admission requires a new run");
+        if(current.DailyUsed>=quota.Daily||current.WeeklyUsed>=quota.Weekly)return null;
+        return profile with {OperationHopeEntries=current with {LastRun=runId,DailyUsed=checked((byte)(current.DailyUsed+1)),
+            WeeklyUsed=checked((byte)(current.WeeklyUsed+1))}};
+    }
+}
