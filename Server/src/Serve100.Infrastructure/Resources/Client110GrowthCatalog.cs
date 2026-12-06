@@ -951,12 +951,24 @@ public sealed partial class Client110GrowthCatalog : ILocalClient110GrowthCatalo
         bool isSeon110 = false,
         int monsterId = 0,
         Func<ulong, ulong>? random = null)
+        => RollDungeonOptionLevel(dungeonId, difficulty, isSeon110, monsterId, rarityCode: 4, arbitratorBalancePity: false, random);
+
+    public int? RollDungeonOptionLevel(
+        int dungeonId,
+        byte difficulty,
+        bool isSeon110,
+        int monsterId,
+        int rarityCode,
+        bool arbitratorBalancePity,
+        Func<ulong, ulong>? random = null)
     {
         var tables = _optionDropTables.Value;
         if (tables.Designs.IsEmpty)
             return null;
 
-        if (monsterId > 0 && tables.MonsterGroups.TryGetValue(monsterId, out var monsterRule))
+        int normalizedRarity = rarityCode is 4 or 6 ? rarityCode : 4;
+
+        if (normalizedRarity == 4 && monsterId > 0 && tables.MonsterGroups.TryGetValue(monsterId, out var monsterRule))
         {
             if (RollOptionLevel(new LocalClient110OptionLevelRule(monsterRule.GroupId, 4, monsterRule.ColumnIndex), isSeon110, random) is { } monsterLv)
                 return monsterLv;
@@ -966,13 +978,24 @@ public sealed partial class Client110GrowthCatalog : ILocalClient110GrowthCatalo
             return null;
 
         ImmutableArray<ImmutableArray<(int Level, ulong Weight)>> columns = default;
-        if (isSeon110 && tables.Designs.TryGetValue((gid, 4, 110), out var seonCols))
+        if (isSeon110 && tables.Designs.TryGetValue((gid, normalizedRarity, 110), out var seonCols))
             columns = seonCols;
-        else if (tables.Designs.TryGetValue((gid, 4, 0), out var baseCols))
+        else if (tables.Designs.TryGetValue((gid, normalizedRarity, 0), out var baseCols))
             columns = baseCols;
 
         if (columns.IsDefaultOrEmpty)
             return null;
+
+        // 均衡仲裁者 (gid=22, epic)：PVF randomoptiondropvalue.etc 3 列含义为
+        // col 0 = 70~73 级 (各 166666)，col 1 = 74~75 级 (各 166666)，col 2 = 普通掉落 65~75 级 (各 90909)。
+        // 天平蓄满 (arbitratorBalancePity) 合并 col 0 + col 1 精准产出 70~75 级；普通局使用 col 2 产出 65~75 级。
+        if (gid == 22 && normalizedRarity == 4 && columns.Length >= 3)
+        {
+            if (arbitratorBalancePity)
+                return RollMergedColumns(columns[0], columns[1], random);
+            if (!columns[2].IsDefaultOrEmpty)
+                return RollOptionLevel(new LocalClient110OptionLevelRule(gid, 4, 2), isSeon110, random);
+        }
 
         int col = Math.Clamp((int)difficulty, 0, columns.Length - 1);
         if (columns[col].IsDefaultOrEmpty)
@@ -990,7 +1013,51 @@ public sealed partial class Client110GrowthCatalog : ILocalClient110GrowthCatalo
                 return null;
         }
 
-        return RollOptionLevel(new LocalClient110OptionLevelRule(gid, 4, col), isSeon110, random);
+        return RollOptionLevel(new LocalClient110OptionLevelRule(gid, normalizedRarity, col), isSeon110, random);
+    }
+
+    private static int? RollMergedColumns(
+        ImmutableArray<(int Level, ulong Weight)> first,
+        ImmutableArray<(int Level, ulong Weight)> second,
+        Func<ulong, ulong>? random)
+    {
+        ulong total = 0;
+        if (!first.IsDefaultOrEmpty)
+        {
+            foreach (var (_, weight) in first)
+                total = checked(total + weight);
+        }
+        if (!second.IsDefaultOrEmpty)
+        {
+            foreach (var (_, weight) in second)
+                total = checked(total + weight);
+        }
+        if (total == 0)
+            return null;
+
+        ulong pick = random is not null
+            ? random(total) % total
+            : (ulong)Random.Shared.NextInt64(0, (long)Math.Min(total, (ulong)long.MaxValue));
+
+        if (!first.IsDefaultOrEmpty)
+        {
+            foreach (var (level, weight) in first)
+            {
+                if (pick < weight)
+                    return level;
+                pick -= weight;
+            }
+        }
+        if (!second.IsDefaultOrEmpty)
+        {
+            foreach (var (level, weight) in second)
+            {
+                if (pick < weight)
+                    return level;
+                pick -= weight;
+            }
+        }
+        return !second.IsDefaultOrEmpty ? second[^1].Level : first[^1].Level;
     }
 
     private static bool TryResolveFallbackDungeonGroup(int dungeonId, out int groupId)

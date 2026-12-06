@@ -618,7 +618,8 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
             if(bossDrop is not null){rewards=rewards.AddRange(bossDrop.Rewards);dropHash=bossDrop.Hash;}
         }
         ImmutableArray<LocalDungeonGroundDrop> ground;
-        try{ground=removal&&!pillarReward?ImmutableArray<LocalDungeonGroundDrop>.Empty:LocalDungeonDropRules.Freeze(run,room,actor,character.Id,rewards,_time.GetUtcNow(),growth110:growth110,monsterId:(int)monster.Code);}
+        bool arbitratorPity=LocalDungeonCombatRules.IsArbitratorDropDummy(run.Definition,monster)&&LocalArbitratorGaugeRules.IsFull(character.Gameplay);
+        try{ground=removal&&!pillarReward?ImmutableArray<LocalDungeonGroundDrop>.Empty:LocalDungeonDropRules.Freeze(run,room,actor,character.Id,rewards,_time.GetUtcNow(),growth110:growth110,monsterId:(int)monster.Code,arbitratorBalancePity:arbitratorPity);}
         catch(InvalidDataException error){return Result(LocalDungeonCombatStatus.Rejected,actor,error.Message);}
         var nextRun=run with {DeadActors=run.DeadActors.Add(actor),PendingBossCleanup=run.PendingBossCleanup.Remove(actor),
             NativeSummon=summoned is null?run.NativeSummon:new(summoned.AuthorizationKey,summoned.Actor),

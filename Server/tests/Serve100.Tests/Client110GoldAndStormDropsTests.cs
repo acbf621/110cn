@@ -10,15 +10,17 @@ internal static class Client110GoldAndStormDropsTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
-        yield return ("110CN normal dungeons, Storm Castle and Storm's Wrath scale ground and card gold strictly 3x without affecting level 100 or Storm Lane",
-            Client110GoldMultiplier3xAsync);
+        yield return ("110CN normal dungeons (4x), Storm Castle Normal (20x) and Adventure (25x) scale ground and card gold without affecting level 100 or Storm Lane",
+            Client110TieredGoldMultiplierAsync);
         yield return ("110CN Storm Castle Normal/Adventure drop exact PVF-displayed materials and pet artifacts without 105 epics or Dark Eye Batteries",
             StormCastleDropsMatchDisplayAsync);
         yield return ("110CN Storm's Wrath Weekly/Normal drop PVF-displayed reinforcement/refining/growth materials alongside 105 epics and batteries",
             StormWrathDropsMatchDisplayAsync);
         yield return ("110CN Storm Lane drops both Iolite and Time's Guide Stone while preserving legacy 100 Iolite-only compatibility",
             StormLaneGuideStoneCompatibilityAsync);
-        yield return ("110CN real PVF verifies Storm Castle/Wrath clear-reward restoration, 3x gold, 39 pet artifacts and Storm Lane Guide Stone",
+        yield return ("110CN Arbitrator 100003305 pillar aligns with PVF groups 20300/20301/4/3, N1774 hell grade and excludes legacy fixed armors",
+            ArbitratorDropsAndHellGradeSyncAsync);
+        yield return ("110CN real PVF verifies Storm Castle/Wrath clear-reward restoration, tiered gold (4x/20x/25x), 39 pet artifacts, Storm Lane Guide Stone and Arbitrator pools/option levels",
             RealPvfEndToEndVerificationAsync);
     }
 
@@ -67,48 +69,52 @@ internal static class Client110GoldAndStormDropsTests
             StormCastleRareArtifacts: [PetArtifactTemplate(100950226u, 27), PetArtifactTemplate(100960227u, 28)],
             StormCastleUniqueArtifacts: [PetArtifactTemplate(100950236u, 27), PetArtifactTemplate(400970033u, 29)]);
 
-    private static Task Client110GoldMultiplier3xAsync()
+    private static Task Client110TieredGoldMultiplierAsync()
     {
-        Check.Equal(3u, LocalClient110GoldRewards.GoldMultiplier);
+        Check.Equal(4u, LocalClient110GoldRewards.NormalGoldMultiplier);
+        Check.Equal(20u, LocalClient110GoldRewards.StormCastleNormalGoldMultiplier);
+        Check.Equal(25u, LocalClient110GoldRewards.StormCastleAdventureGoldMultiplier);
 
         var boss = new LocalDungeonMonster(900001u, 110, 3, true);
         var room = new LocalDungeonRoom(0, 0, 100001u, [boss]);
 
-        uint[] boosted =
+        (uint Id, uint ExpectedMultiplier)[] boosted =
         [
-            100002950u, 100002951u, 100002965u, 100002969u, 100002962u, 400001565u, // 110 白图
-            100003306u, 100003311u,                                                 // 神界白图
-            400002192u, 400002193u,                                                 // 风暴幽城
-            100003221u, 100003220u, 100003294u, 100003295u, 100003296u, 100003297u  // 风暴逆鳞
+            (100002950u, 4u), (100002951u, 4u), (100002965u, 4u), (100002969u, 4u), (100002962u, 4u), (400001565u, 4u), // 110 白图
+            (100003306u, 4u), (100003311u, 4u),                                                                           // 神界白图
+            (400002192u, 20u), (400002193u, 25u),                                                                         // 风暴幽城普通/冒险
+            (100003221u, 4u), (100003220u, 4u), (100003294u, 4u), (100003295u, 4u), (100003296u, 4u), (100003297u, 4u)   // 风暴逆鳞
         ];
         uint[] unaffected = [3u, 100000003u, 100000139u, 100002627u, 100003305u, 100003312u];
 
-        foreach (uint id in boosted)
+        foreach (var (id, expected) in boosted)
         {
             Check.True(LocalClient110GoldRewards.Supported(id), $"Expected 110 gold boost for {id}");
+            Check.Equal(expected, LocalClient110GoldRewards.MultiplierFor(id));
             Check.True(!LocalStormLaneRules.Supported(id), $"110 gold boost must be disjoint from Storm Lane for {id}");
 
             var run = MakeRun(id, 0, room);
             var ground = ImmutableArray.Create(new LocalDungeonDropReward(1234u), new LocalDungeonDropReward(0, StackTemplate(10327281u)));
             var scaledGround = LocalClient110GoldRewards.GoldRewards(run, ground);
-            Check.Equal(3702u, scaledGround[0].Gold);
+            Check.Equal(1234u * expected, scaledGround[0].Gold);
             Check.Equal(0u, scaledGround[1].Gold);
 
             var free = new LocalDungeonCardRewardPlan(LocalDungeonCardRewardCatalog.Policy, Hash, 10_000u, []);
             var scaledFree = LocalClient110GoldRewards.Apply(run, free)!;
-            Check.Equal(30_000u, scaledFree.Gold);
+            Check.Equal(10_000u * expected, scaledFree.Gold);
             Check.True(scaledFree.ResourceHash != free.ResourceHash);
             LocalDungeonSettlementRules.ValidateFreePlan(scaledFree);
 
             var paid = new LocalDungeonPaidCardRewardPlan(LocalDungeonCardRewardCatalog.Policy, Hash, 5_000u, 20_000u, []);
             var scaledPaid = LocalClient110GoldRewards.Apply(run, paid)!;
-            Check.Equal(60_000u, scaledPaid.Gold);
+            Check.Equal(20_000u * expected, scaledPaid.Gold);
             LocalDungeonSettlementRules.ValidatePaidPlan(scaledPaid);
         }
 
         foreach (uint id in unaffected)
         {
             Check.True(!LocalClient110GoldRewards.Supported(id), $"Unexpected 110 gold boost for {id}");
+            Check.Equal(1u, LocalClient110GoldRewards.MultiplierFor(id));
             var run = MakeRun(id, 0, room);
             var ground = ImmutableArray.Create(new LocalDungeonDropReward(1234u));
             Check.Equal(1234u, LocalClient110GoldRewards.GoldRewards(run, ground)[0].Gold);
@@ -353,7 +359,7 @@ internal static class Client110GoldAndStormDropsTests
         Check.True(!wrathWk.DisableClearReward, "Storm's Wrath Weekly must allow clear reward cards");
         Check.True(wrathNm.DisableClearReward, "Storm's Wrath Normal keeps PVF [disable clear reward]");
 
-        // 验证真实 PVF 下风暴幽城翻牌金币可通过 LocalDungeonCardRewardCatalog + ×3 放大
+        // 验证真实 PVF 下风暴幽城冒险翻牌金币可通过 LocalDungeonCardRewardCatalog + ×25 放大，普通通过 ×20 放大
         var cardCatalog = new LocalDungeonCardRewardCatalog(provider, items);
         cardCatalog.Prepare();
         var castleRun = LocalDungeonState.Empty with
@@ -368,7 +374,17 @@ internal static class Client110GoldAndStormDropsTests
         };
         var baseCard = cardCatalog.Plan(castleRun, 35u, 4);
         var boostedCard = LocalClient110GoldRewards.Apply(castleRun, baseCard)!;
-        Check.True(baseCard.Gold > 0 && boostedCard.Gold == baseCard.Gold * 3u);
+        Check.True(baseCard.Gold > 0 && boostedCard.Gold == baseCard.Gold * LocalClient110GoldRewards.StormCastleAdventureGoldMultiplier);
+
+        var castleNmRun = castleRun with
+        {
+            Definition = castleNm,
+            Room = castleNm.Rooms.Single(r => r.X == castleNm.BossX && r.Y == castleNm.BossY),
+            Visited = [.. castleNm.Rooms.Select(r => (r.X, r.Y))]
+        };
+        var baseNmCard = cardCatalog.Plan(castleNmRun, 35u, 4);
+        var boostedNmCard = LocalClient110GoldRewards.Apply(castleNmRun, baseNmCard)!;
+        Check.True(baseNmCard.Gold > 0 && boostedNmCard.Gold == baseNmCard.Gold * LocalClient110GoldRewards.StormCastleNormalGoldMultiplier);
 
         // 验证真实 PVF 下风暴航路同时产出堇青石 + 时间引导石
         var stormLaneRoom = new LocalDungeonRoom(0, 0, 100000218u, [new(109010261u, 135, 3, true)]);
@@ -390,6 +406,195 @@ internal static class Client110GoldAndStormDropsTests
         Check.Equal(2, laneBossDrops.Length);
         Check.True(laneBossDrops.Any(d => d.Template?.TemplateId == LocalStormLaneMaterialDropCatalog.Iolite));
         Check.True(laneBossDrops.Any(d => d.Template?.TemplateId == LocalStormLaneMaterialDropCatalog.GuideStone));
+
+        // 验证真实 PVF 下均衡仲裁者 (100003305) GROUP 20300/20301/4/3 池、词条等级 65~75 (普通) / 70~75 (满天平) 与传说 41~70 级
+        Check.Equal(55, epicCatalog.ArbitratorCustomEpicCount);
+        Check.Equal(134, epicCatalog.ArbitratorWeaponEpicCount);
+        Check.Equal(70, epicCatalog.ArbitratorLegendCount);
+        Check.Equal(756, epicCatalog.ArbitratorUniqueCount);
+
+        var growth = new Client110GrowthCatalog(provider, items);
+        var normalLevels = new HashSet<int>();
+        var pityLevels = new HashSet<int>();
+        var legendLevels = new HashSet<int>();
+        for (int i = 0; i < 600; i++)
+        {
+            ulong idx = (ulong)i;
+            int? nLv = growth.RollDungeonOptionLevel(100003305, 0, isSeon110: false, monsterId: 109016039, rarityCode: 4, arbitratorBalancePity: false, random: bound => (idx * (bound / 600UL + 1UL) + 13UL) % bound);
+            int? pLv = growth.RollDungeonOptionLevel(100003305, 0, isSeon110: false, monsterId: 109016039, rarityCode: 4, arbitratorBalancePity: true, random: bound => (idx * (bound / 600UL + 1UL) + 13UL) % bound);
+            int? lLv = growth.RollDungeonOptionLevel(100003305, 0, isSeon110: false, monsterId: 109016039, rarityCode: 6, arbitratorBalancePity: false, random: bound => (idx * (bound / 600UL + 1UL) + 7UL) % bound);
+            Check.True(nLv is >= 65 and <= 75, $"Normal Arbitrator epic option level out of range: {nLv}");
+            Check.True(pLv is >= 70 and <= 75, $"Pity Arbitrator epic option level out of range: {pLv}");
+            Check.True(lLv is >= 41 and <= 70, $"Arbitrator legendary option level out of range: {lLv}");
+            normalLevels.Add(nLv!.Value);
+            pityLevels.Add(pLv!.Value);
+            legendLevels.Add(lLv!.Value);
+        }
+        Check.True(normalLevels.Contains(65) && normalLevels.Contains(74) && normalLevels.Contains(75),
+            "Normal Arbitrator epic option levels must span full 65..75 range");
+        Check.True(pityLevels.SetEquals([70, 71, 72, 73, 74, 75]),
+            "Full-gauge Arbitrator epic option levels must span exact 70..75 range");
+        Check.True(legendLevels.Min() >= 41 && legendLevels.Max() <= 70 && legendLevels.Count >= 10,
+            "Arbitrator legendary option levels must use PVF group 22 legendary table");
+
+        var arbPillar = new LocalDungeonMonster(LocalDungeonCombatRules.ArbitratorDropDummyCode, 70, 3, true) { HellPhase = 2 };
+        var arbRoom = new LocalDungeonRoom(0, 0, 100008765u, [arbPillar]);
+        var arbRun = MakeRun(LocalDungeonCombatRules.ArbitratorDungeonId, 0, arbRoom, disableClear: true);
+        var realSeen = new HashSet<uint>();
+        for (uint s = 1; s <= 120; s++)
+        {
+            bool pity = s % 15 == 0;
+            var drops = epicCatalog.Roll(arbRun with { Seed = s, RunId = Guid.NewGuid() }, 402, arbPillar, false, arbitratorBalancePity: pity);
+            Check.True(drops.Length is > 0 and <= LocalDungeonDropRules.MaximumDropsPerDeath);
+            var frozen = LocalDungeonDropRules.Freeze(arbRun with { Seed = s, RunId = Guid.NewGuid() }, arbRoom, 402, 1001, drops, growth110: growth, monsterId: (int)arbPillar.Code, arbitratorBalancePity: pity);
+            foreach (var g in frozen)
+            {
+                if (g.Reward.Template is { } tpl)
+                {
+                    realSeen.Add(tpl.TemplateId);
+                    if (g.Reward.Epic110Options is { } opt)
+                    {
+                        int lv = growth.LevelForExp(opt.OptionExp, isSeon110: tpl.MinimumLevel >= 110);
+                        int? rar = growth.InspectEquipmentRarity(tpl.TemplateId);
+                        if (rar == 4)
+                            Check.True(pity ? lv is >= 70 and <= 75 : lv is >= 65 and <= 75, $"Frozen Arbitrator epic level mismatch: {lv} (pity={pity})");
+                        else if (rar == 6)
+                            Check.True(lv is >= 41 and <= 70, $"Frozen Arbitrator legend level mismatch: {lv}");
+                    }
+                }
+            }
+        }
+        Check.True(realSeen.Contains(LocalClient110EpicDropCatalog.DimMistTemplateId));
+        Check.True(realSeen.Contains(LocalClient110EpicDropCatalog.MistCoreTemplateId));
+        Check.True(realSeen.Contains(LocalClient110EpicDropCatalog.CondensedMistCoreTemplateId));
+        Check.True(realSeen.Contains(LocalClient110EpicDropCatalog.GoldenBerylTemplateId));
+        Check.True(realSeen.Contains(LocalClient110EpicDropCatalog.WarpedDimensionCubeTemplateId));
+
+        return Task.CompletedTask;
+    }
+
+    private static Task ArbitratorDropsAndHellGradeSyncAsync()
+    {
+        var oldFixedArmor = EpicTemplate(100050001u); // 旧版 105 固定防具（绝不可在均衡仲裁者掉落）
+        var arbCustom = EpicTemplate(100061036u);     // 深潜迷航胸甲（GROUP 20300 自定义）
+        var arbWeapon = EpicTemplate(104000813u);     // 吞噬本源武器（GROUP 20300 武器池桩）
+        var arbLegend = new LocalItemTemplate(100080940u, LocalItemKind.Equipment, 9, 64, 13, 1u, 35, 105, ushort.MaxValue, Hash) { InitialSealed = true, PvfGiftItem = true };
+        var arbUnique = new LocalItemTemplate(100070921u, LocalItemKind.Equipment, 9, 64, 13, 1u, 35, 100, ushort.MaxValue, Hash);
+
+        var dimMist = StackTemplate(LocalClient110EpicDropCatalog.DimMistTemplateId, gift: true);
+        var mistCore = StackTemplate(LocalClient110EpicDropCatalog.MistCoreTemplateId);
+        var condensedMistCore = StackTemplate(LocalClient110EpicDropCatalog.CondensedMistCoreTemplateId, gift: true);
+        var goldenBeryl = StackTemplate(LocalClient110EpicDropCatalog.GoldenBerylTemplateId, gift: true);
+        var warpedCube = StackTemplate(LocalClient110EpicDropCatalog.WarpedDimensionCubeTemplateId);
+        var mutatedCube = StackTemplate(LocalClient110EpicDropCatalog.MutatedDimensionCubeTemplateId);
+        var clearCrystal = StackTemplate(LocalClient110EpicDropCatalog.ClearMistCrystal1LockTemplateId);
+        var mistCoreBox400 = StackTemplate(LocalClient110EpicDropCatalog.MistCoreBox400TemplateId, gift: true);
+        var cardBook = StackTemplate(LocalClient110EpicDropCatalog.WhiteSeaLegendCardBookTemplateId, gift: true);
+        var mistTicket = StackTemplate(LocalClient110EpicDropCatalog.MistGearTicketStartId, gift: true);
+
+        var storm = new LocalClient110EpicDropCatalog.StormDropTemplates(
+            GoldenBeryl: goldenBeryl,
+            CondensedMistCore: condensedMistCore);
+        var arb = new LocalClient110EpicDropCatalog.ArbitratorDropTemplates(
+            WarpedDimensionCube: warpedCube,
+            MutatedDimensionCube: mutatedCube,
+            ClearMistCrystal1Lock: clearCrystal,
+            MistCoreBox400: mistCoreBox400,
+            WhiteSeaLegendCardBook: cardBook,
+            CustomEpics: [arbCustom],
+            WeaponEpics: [arbWeapon],
+            Legends: [arbLegend],
+            Uniques: [arbUnique]);
+
+        var catalog = LocalClient110EpicDropCatalog.Parse(
+            fixedEpics: [oldFixedArmor],
+            customEpics: [arbCustom],
+            mistGearTickets: [mistTicket],
+            dimMist: dimMist,
+            mistCore: mistCore,
+            storm: storm,
+            arbitrator: arb);
+
+        var pillar = new LocalDungeonMonster(LocalDungeonCombatRules.ArbitratorDropDummyCode, 70, 3, true) { HellPhase = 2 };
+        var room = new LocalDungeonRoom(0, 0, 100008765u, [pillar]);
+        var baseRun = MakeRun(LocalDungeonCombatRules.ArbitratorDungeonId, 0, room, disableClear: true);
+
+        int rCount = 0, srCount = 0, ssrCount = 0;
+        int customDrops = 0, weaponDrops = 0;
+        var seenIds = new HashSet<uint>();
+
+        for (uint seed = 1; seed <= 1000; seed++)
+        {
+            var run = baseRun with { Seed = seed, RunId = Guid.NewGuid() };
+            var plan = LocalArbitratorGaugeRules.PlanPillarOutcome(seed, arbitratorPity: false);
+            var drops = catalog.Roll(run, 402, pillar, false, arbitratorBalancePity: false);
+            Check.True(drops.Length <= LocalDungeonDropRules.MaximumDropsPerDeath);
+            foreach (var d in drops)
+            {
+                LocalDungeonDropRules.ValidateReward(d);
+                if (d.Template is { } t)
+                {
+                    seenIds.Add(t.TemplateId);
+                    Check.True(t.TemplateId != oldFixedArmor.TemplateId, "Arbitrator pillar must never drop legacy 105 fixed armor");
+                }
+            }
+
+            // 稀薄迷雾必掉 6~9
+            var dim = drops.Single(d => d.Template?.TemplateId == dimMist.TemplateId);
+            Check.True(dim.StackCount is >= 6 and <= 9);
+
+            int epicCount = drops.Count(d => d.Template?.TemplateId == arbCustom.TemplateId || d.Template?.TemplateId == arbWeapon.TemplateId);
+            int customCount = drops.Count(d => d.Template?.TemplateId == arbCustom.TemplateId);
+            customDrops += customCount;
+            weaponDrops += drops.Count(d => d.Template?.TemplateId == arbWeapon.TemplateId);
+
+            // 光效与实际出货 100% 同步
+            if (plan.HellGrade == 0)
+            {
+                rCount++;
+                Check.Equal(0, epicCount);
+            }
+            else if (plan.HellGrade == 3)
+            {
+                srCount++;
+                Check.Equal(1, epicCount);
+            }
+            else
+            {
+                Check.Equal((byte)6, plan.HellGrade);
+                ssrCount++;
+                Check.True(customCount >= 1, "Ordinary SSR must guarantee at least 1 custom epic");
+                bool hasHighBonus = drops.Any(d => d.Template?.TemplateId is
+                    LocalClient110EpicDropCatalog.ClearMistCrystal1LockTemplateId
+                    or LocalClient110EpicDropCatalog.MistCoreBox400TemplateId
+                    or LocalClient110EpicDropCatalog.WhiteSeaLegendCardBookTemplateId
+                    or LocalClient110EpicDropCatalog.MistGearTicketStartId);
+                Check.True(epicCount >= 2 || hasHighBonus, "Ordinary SSR must guarantee either double epic or high-value bonus");
+            }
+        }
+
+        // 统计分布合理且全套 GROUP 20301/4/3 均可命中
+        Check.True(rCount > 180 && srCount > 500 && ssrCount > 100, $"Unexpected R/SR/SSR counts: {rCount}/{srCount}/{ssrCount}");
+        Check.True(customDrops > weaponDrops * 3, $"Custom epics must dominate over weapons: custom={customDrops}, weapon={weaponDrops}");
+        foreach (uint expectedId in new uint[]
+        {
+            arbCustom.TemplateId, arbWeapon.TemplateId, arbLegend.TemplateId, arbUnique.TemplateId,
+            dimMist.TemplateId, mistCore.TemplateId, condensedMistCore.TemplateId, goldenBeryl.TemplateId,
+            warpedCube.TemplateId, mutatedCube.TemplateId, clearCrystal.TemplateId,
+            mistCoreBox400.TemplateId, cardBook.TemplateId, mistTicket.TemplateId
+        })
+        {
+            Check.True(seenIds.Contains(expectedId), $"Arbitrator 1000-run sample never hit template {expectedId}");
+        }
+
+        // 天平蓄满（>=100）：任何 seed 恒为 SSR(6) 且必保底至少 1 件自定义史诗
+        for (uint seed = 1; seed <= 50; seed++)
+        {
+            Check.Equal((byte)6, LocalArbitratorGaugeRules.HellGrade(seed, arbitratorPity: true));
+            var pityDrops = catalog.Roll(baseRun with { Seed = seed, RunId = Guid.NewGuid() }, 402, pillar, false, arbitratorBalancePity: true);
+            Check.Equal(arbCustom.TemplateId, pityDrops[^1].Template?.TemplateId);
+            Check.True(pityDrops.Length <= LocalDungeonDropRules.MaximumDropsPerDeath);
+        }
 
         return Task.CompletedTask;
     }

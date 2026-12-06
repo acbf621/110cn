@@ -283,4 +283,115 @@ internal static partial class MySqlReceiptJsonTests
         sql.CommandText="DROP TABLE local_character_receipt_archives";await sql.ExecuteNonQueryAsync(token);
         await Check.ThrowsAsync<InvalidDataException>(Upgrade);
     }
+
+    private static async Task SlowSqlOptimizationRules()
+    {
+        // 1. AiScriptIndex=0 的普通怪死亡回执可正常回收，非 0 脚本怪严格保留
+        string run = $"dungeon-death:{Guid.NewGuid():N}:0:1:0:";
+        string baseSource = JsonSerializer.Serialize(new { Source = LocalDungeonCombatRules.Source, Version = LocalDungeonCombatRules.Version });
+        string ordinaryResult = "{\"RoomCleared\":false,\"DungeonCleared\":false,\"FirstHunt\":{\"Kind\":0}}";
+        var zeroAi = new LocalRewardReceipt(run + "401", baseSource[..^1] + ",\"AiScriptIndex\":0}", ordinaryResult, 10);
+        var nullAi = new LocalRewardReceipt(run + "402", baseSource[..^1] + ",\"AiScriptIndex\":null}", ordinaryResult, 11);
+        var nonZeroAi = new LocalRewardReceipt(run + "403", baseSource[..^1] + ",\"AiScriptIndex\":2}", ordinaryResult, 12);
+        var deathMap = new[] { zeroAi, nullAi, nonZeroAi }.ToImmutableDictionary(r => r.Key);
+        var retired = MySqlStateStore.SelectRetiredReceiptKeys(deathMap, [], CancellationToken.None);
+        Check.True(retired.SetEquals([zeroAi.Key, nullAi.Key]), "AiScriptIndex=0/null must be retired while AiScriptIndex!=0 stays protected");
+
+        // 2. 碎片小块合并（120 个 ~2KB 保留块 + 10 个废弃块 -> 合并为少数 ~64KB 大块且保留全部键值与未知字段）
+        var rawBlocks = new List<(int AppendNo, byte[] Raw)>();
+        var valuesBuilder = ImmutableDictionary.CreateBuilder<string, LocalRewardReceipt>(StringComparer.Ordinal);
+        string pad = new string('X', 1800);
+        int seq = 0;
+        for (int i = 0; i < 120; i++)
+        {
+            string k = $"keep:settlement:{i}";
+            var r = new LocalRewardReceipt(k, pad, "ok", i + 1);
+            valuesBuilder.Add(k, r);
+            byte[] doc = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object>
+            {
+                [k] = new { Key = k, Input = pad, Result = "ok", Revision = i + 1, FutureField = $"保留-{i}" }
+            });
+            rawBlocks.Add((++seq, doc));
+        }
+        var removableSet = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < 10; i++)
+        {
+            string k = $"dungeon-pickup:0123456789abcdef0123456789abcdef:0:1:0:{500 + i}";
+            var r = new LocalRewardReceipt(k, "in", "picked", 200 + i);
+            valuesBuilder.Add(k, r);
+            removableSet.Add(k);
+            byte[] doc = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, LocalRewardReceipt> { [k] = r });
+            rawBlocks.Add((++seq, doc));
+        }
+
+        var gen = ImmutableArray.Create(new byte[32]);
+        var plan = await MySqlStateStore.BuildPreparedCompactionAsync(
+            7, gen, valuesBuilder.ToImmutable(), rawBlocks, removableSet, mergeFragments: true, CancellationToken.None);
+        Check.True(plan is not null);
+        Check.Equal(10, plan!.RemovedKeyCount);
+        Check.True(plan.ArchiveChunks.Count >= 1, "Retired blocks must still produce GZip archive chunks");
+        Check.True(plan.RebuiltTailBlocks is not null && plan.RebuiltTailBlocks.Count <= 10,
+            $"120 small 2KB blocks must compact into <=10 ~64KB blocks, got {plan.RebuiltTailBlocks?.Count}");
+
+        // 核对合并后块中的全部 120 个键及未知 FutureField 完整无损
+        var mergedKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (byte[] block in plan.RebuiltTailBlocks!)
+        {
+            using var parsed = JsonDocument.Parse(block);
+            foreach (var prop in parsed.RootElement.EnumerateObject())
+            {
+                Check.True(mergedKeys.Add(prop.Name));
+                Check.True(prop.Value.TryGetProperty("FutureField", out var ff) && ff.GetString()!.StartsWith("保留-", StringComparison.Ordinal));
+            }
+        }
+        Check.Equal(120, mergedKeys.Count);
+
+        // 3. 前缀复用验证：已合并的大块（>=48KB）再次运行时直接跳过不重写，且无收益时不触发写事务
+        var alreadyCompacted = new List<(int AppendNo, byte[] Raw)>();
+        for (int i = 0; i < plan.RebuiltTailBlocks.Count; i++)
+            alreadyCompacted.Add((i + 1, plan.RebuiltTailBlocks[i]));
+        var noWork = await MySqlStateStore.BuildPreparedCompactionAsync(
+            7, gen, plan.ExpectedRetained, alreadyCompacted, [], mergeFragments: true, CancellationToken.None);
+        Check.True(noWork is null, "Already compacted history with no retired keys must return null and skip write tx");
+
+        // 在大块末尾追加 40 个碎片小块 -> 验证前面的大块进入 UnchangedPrefixCount 被复用
+        var withTailFragments = new List<(int AppendNo, byte[] Raw)>(alreadyCompacted);
+        var valuesWithTail = plan.ExpectedRetained.ToBuilder();
+        int largePrefixExpected = alreadyCompacted.TakeWhile(b => b.Raw.Length >= 48 * 1024).Count();
+        Check.True(largePrefixExpected >= 1, "Compacted history must contain >=48KB reusable prefix blocks");
+        for (int i = 0; i < 40; i++)
+        {
+            string k = $"keep:tail:{i}";
+            valuesWithTail.Add(k, new LocalRewardReceipt(k, "small", "ok", 500 + i));
+            byte[] doc = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, LocalRewardReceipt> { [k] = valuesWithTail[k] });
+            withTailFragments.Add((withTailFragments.Count + 1, doc));
+        }
+        var tailPlan = await MySqlStateStore.BuildPreparedCompactionAsync(
+            7, gen, valuesWithTail.ToImmutable(), withTailFragments, [], mergeFragments: true, CancellationToken.None);
+        Check.True(tailPlan is not null);
+        Check.Equal(largePrefixExpected, tailPlan!.UnchangedPrefixCount);
+        Check.True(tailPlan.RebuiltTailBlocks is not null && tailPlan.RebuiltTailBlocks.Count <= 4);
+
+        // 4. 副本拾取热路径零临时表 JSON 解析验证（跳过大字段并精确读取 4 标量 + inventory_limit）
+        var sampleCheckpoint = new LocalDungeonCheckpoint("test-policy", "{\"Dungeon\":100003305}", 4200u);
+        var sampleGameplay = LocalGameplayProfile.Empty with
+        {
+            Initialized = true,
+            GoldExpansion = 12,
+            Progression = LocalGameplayProfile.Empty.Progression with { Hp = 78900 },
+            DungeonCheckpoint = sampleCheckpoint
+        };
+        byte[] gpBytes = JsonSerializer.SerializeToUtf8Bytes(sampleGameplay);
+        var parsedGp = MySqlStateStore.ParsePickupGameplayFields(gpBytes, readCheckpoint: true);
+        Check.True(parsedGp.Initialized);
+        Check.Equal(78900UL, parsedGp.Hp);
+        Check.Equal(12L, parsedGp.GoldExpansion);
+        Check.Equal(sampleCheckpoint, parsedGp.Checkpoint);
+
+        byte[] statsBytes = JsonSerializer.SerializeToUtf8Bytes(new LocalCharacterStats(
+            ImmutableDictionary<string, long>.Empty.Add("hp_max", 99999).Add("inventory_limit", 775600)));
+        Check.Equal(775600L, MySqlStateStore.ParsePickupInventoryLimit(statsBytes));
+
+        Check.Throws<InvalidDataException>(() => MySqlStateStore.ParsePickupGameplayFields("{bad-json"u8, readCheckpoint: false));
+    }
 }

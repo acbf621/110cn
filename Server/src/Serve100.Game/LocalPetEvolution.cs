@@ -57,7 +57,8 @@ public static class LocalPetEvolutionRules
 
     public static LocalItemAsset? FindEquipmentTarget(LocalAssetsSnapshot assets, LocalPetEvolutionDefinition definition, LocalPetEvolutionCommand request)
     {
-        var items = LocalItemRules.All(assets).Where(x => x.Location == 0 && x.Template.Kind != LocalItemKind.Stackable
+        var items = LocalItemRules.All(assets).Where(x => x.Location == 0
+            && (x.Template.Kind != LocalItemKind.Stackable || definition.EquipmentInputs.Contains(x.Template.TemplateId))
             && !x.Attributes.DisjointRestricted && !x.Attributes.BanTransportStone && !x.Attributes.EpicExchangeInstance).ToArray();
         if (request.Argument0 == 0 && request.Argument1 <= ushort.MaxValue)
         {
@@ -86,8 +87,8 @@ public static class LocalPetEvolutionRules
         var definition = catalog.GetEvolution(source.Template.TemplateId)
             ?? throw new InvalidDataException("Pet evolution source is unavailable");
         if (source.Template.Kind != LocalItemKind.Stackable || source.Template.ResourceHash != definition.Source.ResourceHash
-            || source.Attributes.Locked || source.Attributes.ExpiresAt is { } exp && exp <= now
-            || source.Template.ResourceExpiration is { } resExp && resExp <= now
+            || source.Attributes.Locked || LocalFixedExpirationPolicy.IsExpired(source, now)
+            || LocalFixedExpirationPolicy.EffectiveResourceExpiration(source.Template) is { } resExp && resExp <= now
             || character.Level < source.Template.MinimumLevel || !LocalItemRules.PermitsJob(source.Template.UsableJobs, character.Job))
             throw new InvalidDataException("Pet evolution source identity or qualification changed");
         if (definition.IsEquipmentConverter)
@@ -96,7 +97,7 @@ public static class LocalPetEvolutionRules
                 ?? throw new InvalidDataException("Equipment converter target is absent or ineligible");
             if(request.ExpectedTargetTemplate is {} expected && (request.Argument0!=0||equipTarget.Template.TemplateId!=expected))
                 throw new InvalidDataException("Equipment transformation target identity changed");
-            if (equipTarget.Attributes.Locked || equipTarget.Attributes.ExpiresAt is { } eqExp && eqExp <= now)
+            if (equipTarget.Attributes.Locked || LocalFixedExpirationPolicy.IsExpired(equipTarget, now))
                 throw new InvalidDataException("Equipment converter target is locked or expired");
             var candidates = definition.EquipmentOutputs.Where(x => x.TemplateId != equipTarget.Template.TemplateId && x.Weight > 0).ToArray();
             if (candidates.Length == 0) throw new InvalidDataException("Equipment converter output pool is empty");
@@ -109,10 +110,14 @@ public static class LocalPetEvolutionRules
             var outTemplate = catalog.GetEquipmentTemplate(chosenId)
                 ?? throw new InvalidDataException("Equipment converter output template is unavailable");
             uint qSeed = (uint)((seed / 97u) % 999999990u) + 1u;
+            var grant = outTemplate.Kind == LocalItemKind.Stackable
+                ? LocalGiftBoxRules.Grant(outTemplate, 1, DateTimeOffset.FromUnixTimeSeconds(now))
+                : new LocalAssetGrant(outTemplate, 1, new(qSeed, outTemplate.MaximumDurability));
             var eqAssets = LocalAssetMutations.PlanChange(account, before,
                 [new(source.InstanceId, 1, source), new(equipTarget.InstanceId, 1, equipTarget)],
-                [new(outTemplate, 1, new(qSeed, outTemplate.MaximumDurability))], new());
-            var resultSlot=LocalItemRules.All(eqAssets).Single(row=>row.InstanceId==Guid.Empty&&row.Template.TemplateId==chosenId).Slot;
+                [grant], new());
+            var resultSlot = (LocalItemRules.All(eqAssets).FirstOrDefault(row => row.InstanceId == Guid.Empty && row.Template.TemplateId == chosenId)
+                ?? LocalItemRules.All(eqAssets).First(row => row.Location == 0 && row.Template.TemplateId == chosenId)).Slot;
             return new(request, now, character, eqAssets, catalog, 0, resultSlot, townScene);
         }
         var state = character.Gameplay.SpecialAssets;
@@ -122,8 +127,8 @@ public static class LocalPetEvolutionRules
         if(request.ExpectedTargetTemplate is {} expectedPet && (request.Argument0!=target.Location||target.Template.TemplateId!=expectedPet))
             throw new InvalidDataException("Pet transformation target identity changed");
         if (target.Template.Kind != LocalSpecialItemKind.Pet || target.Pet is not { } detail || target.InstanceId == Guid.Empty
-            || target.Attributes.Locked || target.Attributes.ExpiresAt is { } targetExp && targetExp <= now
-            || target.Template.ResourceExpiration is { } targetResExp && targetResExp <= now
+            || target.Attributes.Locked || LocalFixedExpirationPolicy.IsExpired(target, now)
+            || LocalFixedExpirationPolicy.EffectiveResourceExpiration(target.Template) is { } targetResExp && targetResExp <= now
             || !definition.Replacements.TryGetValue(target.Template.TemplateId, out uint outputId))
             throw new InvalidDataException("Pet evolution target is not listed by this item");
         var inputDef = catalog.GetTarget(target.Template.TemplateId)

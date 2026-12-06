@@ -42,8 +42,8 @@ public static class LocalBattlePassExperienceItemRules
             ??throw new InvalidDataException("Battle Pass experience item source slot is empty");
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,template)||source.InstanceId==Guid.Empty||source.Count==0
             ||source.Attributes.Locked||!LocalItemQuickSlots.OpenInventory(source,before)||!LocalItemRules.OrdinaryNew(source)
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000
-            ||template.ResourceExpiration is {} end&&end<=now/1000)
+            ||LocalFixedExpirationPolicy.IsExpired(source,now/1000)
+            ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(template) is {} end&&end<=now/1000)
             throw new InvalidDataException("Battle Pass experience item source is locked expired or differs from its frozen resource");
         season.Schedule.RequireActive(DateTimeOffset.FromUnixTimeMilliseconds(now));
         var state=LocalBattlePassMissionRules.AddExperience(before.Premium.BattlePass,season,definition.Amount);

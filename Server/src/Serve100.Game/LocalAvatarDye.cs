@@ -38,8 +38,7 @@ public static class LocalAvatarDyeRules
         var definition=catalog.GetDye(source.Template.TemplateId)??throw new InvalidDataException("Dye resource is unavailable");
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||source.Template.FirstBagSlot!=65||!LocalItemQuickSlots.OpenInventory(source,before)
             ||source.Count==0||source.InstanceId==Guid.Empty||source.Attributes.Locked||!LocalItemRules.OrdinaryNew(source)
-            ||!source.Detail.IsEmpty||source.Attributes.ExpiresAt is {} end&&end<=now
-            ||source.Template.ResourceExpiration is {} resourceEnd&&resourceEnd<=now
+            ||!source.Detail.IsEmpty||LocalFixedExpirationPolicy.IsExpired(source,now)
             ||definition.Color is <0 or >47||definition.Grade>3
             ||character.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,character.Job))
             throw new InvalidDataException("Dye source identity or qualification changed");
@@ -48,7 +47,7 @@ public static class LocalAvatarDyeRules
             ??throw new InvalidDataException("Dye target is not in the avatar bag");
         var rule=catalog.GetTarget(target.Template.TemplateId)??throw new InvalidDataException("Avatar dye qualification is unavailable");
         if(target.Template.Kind!=LocalSpecialItemKind.Avatar||target.Avatar is not {} detail||target.Attributes.Locked
-            ||target.Attributes.ExpiresAt is {} expiry&&expiry<=now||rule.TemplateId!=target.Template.TemplateId
+            ||LocalFixedExpirationPolicy.IsExpired(target,now)||rule.TemplateId!=target.Template.TemplateId
             ||rule.ResourceHash!=target.Template.ResourceHash||!rule.Enabled||detail.Option!=0
             ||detail.Colors.Length is not (0 or 4)
             ||detail.Colors.Length==4&&BinaryPrimitives.ReadInt16LittleEndian(detail.Colors.AsSpan(2,2))!=0

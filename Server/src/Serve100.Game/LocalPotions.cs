@@ -385,8 +385,8 @@ public static class LocalPotionRules
             ||source.Template.RelativeLifetimeSeconds!=0||source.Template.ResourceExpiration is not null
             ||source.Template.AccountAfterFirstTrade||source.Template.InitialSealed))
             throw new InvalidDataException("Native Oculus stat potion source has a different acquisition policy");
-        long? sourceExpiry=arbitrator?LocalFixedExpirationPolicy.EffectiveExpiry(source):source.Attributes.ExpiresAt;
-        long? resourceExpiry=arbitrator?LocalFixedExpirationPolicy.EffectiveResourceExpiration(source.Template):source.Template.ResourceExpiration;
+        long? sourceExpiry=LocalFixedExpirationPolicy.EffectiveExpiry(source);
+        long? resourceExpiry=LocalFixedExpirationPolicy.EffectiveResourceExpiration(source.Template);
         if(source.Template.TemplateId!=use.TemplateId||source.Template.Kind!=LocalItemKind.Stackable
             ||source.Template.ResourceHash!=definition.ResourceHash||source.InstanceId==Guid.Empty||source.Count==0
             ||!LocalItemQuickSlots.OpenInventory(source,before)||source.Template.FirstBagSlot!=65
@@ -403,7 +403,7 @@ public static class LocalPotionRules
         if(definition.AcquisitionTemplate is {} acquired
             &&(source.Template.ResourceExpiration!=acquired.ResourceExpiration||source.Template.RelativeLifetimeSeconds!=acquired.RelativeLifetimeSeconds
                 ||source.Template.DailyDeletion!=acquired.DailyDeletion||!LocalItemRules.SameAcquisitionWeekday(source.Template,acquired)
-                ||(acquired.ResourceExpiration is not null||acquired.RelativeLifetimeSeconds!=0||acquired.DailyDeletion||acquired.WeeklyDeletionDay is not null)
+                ||(LocalFixedExpirationPolicy.EffectiveResourceExpiration(acquired) is not null||acquired.RelativeLifetimeSeconds!=0||acquired.DailyDeletion||acquired.WeeklyDeletionDay is not null)
                     &&source.Attributes.ExpiresAt is null))
             throw new InvalidDataException("Potion source lacks its frozen acquisition lifetime");
         if(prion&&!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.AcquisitionTemplate!))

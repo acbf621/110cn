@@ -41,7 +41,7 @@ public sealed class LocalWeiyangEntryExecutor(ILocalAssetsStore store,ILocalTown
             // Native compassBase removal sends1; the enter confirmation callback sends2.
             if(entry.Operation==1)return Result(LocalWeiyangDungeonStatus.Cancelled);
             if(entry.Operation==2&&run.Current(account)&&run.Phase is LocalDungeonPhase.Loading or LocalDungeonPhase.Ready
-                &&run.WeiyangEntry is {} previous)
+                &&run.WeiyangEntry is {} previous&&!LocalWeiyangEntryScene.IsClearedWeiyangRun(account,run))
             {
                 var committed=LocalWeiyangEntryRules.RequireCommitted(account,before,run);
                 return committed.Body==Convert.ToHexString(entry.Body.AsSpan())&&previous.Compass.Slot==entry.CompassSlot

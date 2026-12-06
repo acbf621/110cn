@@ -66,13 +66,13 @@ internal sealed class CommerceResourceTexts
         catch(IOException ex) when(ex.InnerException is FileNotFoundException){return null;}
     }
     internal string NpcVisibilityText(string path)=>_provider?.ReadNpcVisibilityText(path).Replace("\r","")??Text(path);
-    internal T Cached<T>(string category,string key,Func<T> factory) where T:class
-        =>_provider is null?factory():_provider.Cached(category,key,factory);
+    internal T Cached<T>(string category,string key,Func<T> factory,bool replaceCategory=false) where T:class
+        =>_provider is null?factory():_provider.Cached(category,key,factory,replaceCategory);
     internal static string KeyHash(IEnumerable<uint> ids)=>PvfResourceProvider.KeyHash(ids);
     public string Hash(string path)
     {
         if(_provider is null)return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Text(path))));
-        try{return _provider.Probe(path).Sha256;}
+        try{return _provider.ReadRawSha256Cached(path);}
         catch(InvalidDataException ex){throw new IOException("PVF commerce resource hash could not be loaded: "+path,ex);}
     }
     public IReadOnlyList<LocalItemRequirementToken> WeaponRequirementTokens(string path)

@@ -36,8 +36,7 @@ public static class LocalAvatarDrillRules
         var definition=catalog.GetDrill(source.Template.TemplateId)??throw new InvalidDataException("Drill resource is unavailable");
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||source.Template.FirstBagSlot!=65||!LocalItemQuickSlots.OpenInventory(source,before)
             ||source.Count==0||source.InstanceId==Guid.Empty||source.Attributes.Locked||!LocalItemRules.OrdinaryNew(source)
-            ||!source.Detail.IsEmpty||source.Attributes.ExpiresAt is {} end&&end<=now
-            ||source.Template.ResourceExpiration is {} resourceEnd&&resourceEnd<=now
+            ||!source.Detail.IsEmpty||LocalFixedExpirationPolicy.IsExpired(source,now)
             ||definition.NativeRestriction!=2
             ||character.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,character.Job))
             throw new InvalidDataException("Drill source identity or qualification changed");
@@ -46,7 +45,7 @@ public static class LocalAvatarDrillRules
             ??throw new InvalidDataException("Drill target is not in the avatar bag");
         var rule=catalog.GetTarget(target.Template.TemplateId)??throw new InvalidDataException("Avatar drill qualification is unavailable");
         if(target.Template.Kind!=LocalSpecialItemKind.Avatar||target.Avatar is not {} detail||target.Attributes.Locked
-            ||target.Attributes.ExpiresAt is {} expiry&&expiry<=now||request.AvatarTemplate!=target.Template.TemplateId
+            ||LocalFixedExpirationPolicy.IsExpired(target,now)||request.AvatarTemplate!=target.Template.TemplateId
             ||rule.Template.ResourceHash!=target.Template.ResourceHash||rule.Template.WornSlot!=target.Template.WornSlot
             ||rule.Grade!=3||target.Template.WornSlot>7
             ||rule.Template.InitialAvatarSocketCount is <1 or >5)

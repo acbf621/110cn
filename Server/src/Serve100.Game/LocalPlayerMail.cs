@@ -15,6 +15,7 @@ public enum LocalMailAttachmentRule { Unsupported,Free,Account,Sealed,TradeLimit
 public sealed record LocalPlayerMailAttachmentPolicy(uint TemplateId,string ResourceHash,LocalMailAttachmentRule Rule,bool LifetimeRestricted=false)
 {
     public ImmutableArray<byte> TradeEnchantLevels {get;init;}=[];
+    public bool TradeOnlyAuction {get;init;}
 }
 public interface ILocalPlayerMailPolicy : ILocalAssetCarryPolicy
 {
@@ -137,7 +138,7 @@ public static class LocalPlayerMailRules
                 || row.Template.Kind!=LocalItemKind.Stackable && input.Count!=1)
                 throw Reject(LocalPlayerMailError.InvalidAttachment,"Player mail source differs from the complete held instance");
             if(row.Attributes.Locked)throw Reject(LocalPlayerMailError.ItemLocked,"Player mail source is locked");
-            if(row.Attributes.ExpiresAt is {} end && end<=now)
+            if(LocalFixedExpirationPolicy.IsExpired(row,now))
                 throw Reject(LocalPlayerMailError.ExpiredItem,"Expired assets cannot be mailed");
             var escrowSource=row;
             if(policy.AllowClient110ExtendedMail && LocalWeiyangAssetRules.IsWeiyang(row.Template))
@@ -176,8 +177,12 @@ public static class LocalPlayerMailRules
                 var definition=policy.Attachment(input.TemplateId);
                 if(definition is null || definition.TemplateId!=row.Template.TemplateId || definition.ResourceHash!=row.Template.ResourceHash)
                     throw Reject(LocalPlayerMailError.InvalidAttachment,"Player mail template policy is unavailable or changed");
-                if(definition.LifetimeRestricted && row.Attributes.ExpiresAt is null)
+                if(!LocalFixedExpirationPolicy.DisableAllItemExpirations && definition.LifetimeRestricted && row.Attributes.ExpiresAt is null)
                     throw Reject(LocalPlayerMailError.LimitedPeriod,"Timed attachment has no complete frozen expiration");
+                if(definition.TradeOnlyAuction && crossAccount)
+                    throw Reject(LocalPlayerMailError.NotTradable,"Auction-only trade items cannot be mailed across accounts");
+                long? effectiveExpiry=LocalFixedExpirationPolicy.EffectiveExpiry(row);
+                bool effectiveLifetimeRestricted=!LocalFixedExpirationPolicy.DisableAllItemExpirations && definition.LifetimeRestricted;
                 // A completed one-time trade now belongs to this account. Moving its
                 // exact escrow to a sibling character neither grants nor spends a trade.
                 bool accountAfterTrade=!crossAccount && definition.Rule==LocalMailAttachmentRule.TradeLimit
@@ -185,15 +190,14 @@ public static class LocalPlayerMailRules
                     && row.Attributes.TradeState is {Completed:1,Limit:1,AccountAfterTrade:true}
                     && policy.TradeTemplate(input.TemplateId) is {} verified && verified.TradePolicy==row.Template.TradePolicy
                     && LocalItemRules.SameBoxSourceTemplate(row.Template,verified) && LocalItemRules.OrdinaryCore(row)
-                    && (row.Attributes.ExpiresAt is null && !definition.LifetimeRestricted && verified.ResourceExpiration is null
-                        && verified.RelativeLifetimeSeconds==0 && !verified.DailyDeletion && verified.WeeklyDeletionDay is null
-                        && !verified.FatigueTimeMonthlyDeletion || LocalItemTradeRules.SupportedDeadline(row,now));
+                    && (effectiveExpiry is null && !effectiveLifetimeRestricted && !LocalFixedExpirationPolicy.HasActiveLifetimeRestriction(verified)
+                        || LocalItemTradeRules.SupportedDeadline(row,now));
                 bool client110FiniteTrade=false;
                 if(policy.AllowClient110ExtendedMail && definition.Rule==LocalMailAttachmentRule.TradeLimit && !accountAfterTrade
                     && row.Detail.IsEmpty && row.Attributes.Binding==0 && row.Attributes.Amalgamation is null
                     && policy.TradeTemplate(input.TemplateId) is {TradePolicy: {} verifiedPolicy} verifiedFinite
                     && (row.Template.TradePolicy is null || row.Template.TradePolicy==verifiedPolicy)
-                    && LocalItemRules.SameBoxSourceTemplate(row.Template,verifiedFinite))
+                    && LocalItemRules.SameBoxSourceTemplate(row.Template.TradePolicy is null ? row.Template with {TradePolicy=verifiedPolicy} : row.Template, verifiedFinite))
                 {
                     try {LocalItemTradeRules.ValidateState(row);}
                     catch(InvalidDataException){throw Reject(LocalPlayerMailError.NotTradable,"Player mail cannot prove this instance's attachment permission");}
@@ -201,9 +205,8 @@ public static class LocalPlayerMailRules
                     byte level=row.Attributes.EnchantUpgradeCount;
                     if(level!=0 && row.Raw119.Length==119 && row.Raw119[18]==level && definition.TradeEnchantLevels is {IsDefaultOrEmpty:false} levels && levels.Contains(level))
                         baseCore=row with {Attributes=row.Attributes with {EnchantUpgradeCount=0},Raw119=row.Raw119.SetItem(18,0)};
-                    bool deadlineOk=row.Attributes.ExpiresAt is null && !definition.LifetimeRestricted && verifiedFinite.ResourceExpiration is null
-                        && verifiedFinite.RelativeLifetimeSeconds==0 && !verifiedFinite.DailyDeletion && verifiedFinite.WeeklyDeletionDay is null
-                        && !verifiedFinite.FatigueTimeMonthlyDeletion || LocalItemTradeRules.SupportedDeadline(baseCore,now);
+                    bool deadlineOk=effectiveExpiry is null && !effectiveLifetimeRestricted && !LocalFixedExpirationPolicy.HasActiveLifetimeRestriction(verifiedFinite)
+                        || LocalItemTradeRules.SupportedDeadline(baseCore,now);
                     int completed=row.Attributes.TradeState?.Completed ?? 0;
                     if(LocalItemRules.OrdinaryCore(baseCore) && deadlineOk && completed<verifiedPolicy.Limit)
                     {
@@ -257,7 +260,7 @@ public static class LocalPlayerMailRules
                     throw Reject(LocalPlayerMailError.AccountBound,"Account-bound attachments cannot cross account ownership");
             }
             // Splits keep the full frozen core and allocate their new identity only inside the shared transaction.
-            var escrow=escrowSource with {InstanceId=input.Count==row.Count?row.InstanceId:Guid.Empty,Count=input.Count};
+            var escrow=LocalInventorySortRules.WithoutBagSortLock(escrowSource) with {InstanceId=input.Count==row.Count?row.InstanceId:Guid.Empty,Count=input.Count};
             attachments.Add(new(LocalMailboxRules.StableId($"mail:{recipient.Id}:{key}:attachment:{attachments.Count}"),escrow));
             rows.Remove(row);if(input.Count<row.Count)rows.Add(row with {Count=row.Count-input.Count});
         }
@@ -285,7 +288,7 @@ public static class LocalPlayerMailRules
             ||row.Attributes.MagicSeal is not null||row.Attributes.Mythology is not null||row.Attributes.TitleEnchant is not null
             ||row.Attributes.Selection is not null||row.Raw119.AsSpan(60,9).IndexOfAnyExcept((byte)0)>=0
             ||System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Raw119.AsSpan(56,4))!=(row.Attributes.ExpiresAt??0)
-            ||row.Template.ResourceExpiration is {} end&&(row.Attributes.ExpiresAt is null||row.Attributes.ExpiresAt>end))return false;
+            ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(row.Template) is {} end&&(row.Attributes.ExpiresAt is null||row.Attributes.ExpiresAt>end))return false;
         if(row.Attributes.Epic110Options is {} epic110 && (epic110.TransferredMask & ~0x3F)!=0)
             return false;
         // Reuse the ordinary crafting core check without changing the real deadline.

@@ -65,25 +65,29 @@ public sealed partial class LocalEquipmentCraftCatalog : ILocalEquipmentSelectio
         CachedSelectionBatch ParsePending()
         {
             var found=new List<LocalEquipmentSelectionDefinition>();
-            foreach(var (id,path) in pending)
+            LocalEquipmentSelectionDefinition? ParseOne((uint Id,string Path) row)
             {
+                var (id,path)=row;
                 string text=_resources.Text(path);
                 if(!text.Contains("[change ability type]",StringComparison.OrdinalIgnoreCase)
-                    &&!text.Contains("[import ability script]",StringComparison.OrdinalIgnoreCase))continue;
+                    &&!text.Contains("[import ability script]",StringComparison.OrdinalIgnoreCase))return null;
                 var script=CraftScript(text);
-                if(!script.Fields.Any(field=>field.Name is "change ability type" or "import ability script"))continue;
-                try
-                {
-                    var definition=ReadSelection(id,path,script);
-                    if(_selectionDefinitions.Count+found.Count>=100000)throw new InvalidDataException("Equipment selection catalog exceeds its definition budget");
-                    found.Add(definition);
-                }
-                catch(InvalidDataException) { } // Invalid item metadata never grants selection permission; I/O failures still propagate.
+                if(!script.Fields.Any(field=>field.Name is "change ability type" or "import ability script"))return null;
+                try{return ReadSelection(id,path,script);}
+                catch(InvalidDataException){return null;}
             }
+            void Merge(LocalEquipmentSelectionDefinition? definition)
+            {
+                if(definition is null)return;
+                if(_selectionDefinitions.Count+found.Count>=100000)throw new InvalidDataException("Equipment selection catalog exceeds its definition budget");
+                found.Add(definition);
+            }
+            if(pending.Count>128)ResourcePreparationBatch.Run(pending,ParseOne,Merge);
+            else foreach(var row in pending)Merge(ParseOne(row));
             return new(found.ToArray());
         }
         var batch=pending.Count>1
-            ?_resources.Cached("craft-selection-batch-v1",CommerceResourceTexts.KeyHash(pending.Select(row=>row.Id)),ParsePending)
+            ?_resources.Cached("craft-selection-batch-v1",CommerceResourceTexts.KeyHash(pending.Select(row=>row.Id)),ParsePending,replaceCategory:pending.Count>=4096)
             :ParsePending();
         if(batch.Definitions.Length>0)
         {

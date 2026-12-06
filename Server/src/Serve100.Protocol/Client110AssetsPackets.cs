@@ -256,7 +256,7 @@ public static class Client110AssetsPackets
             .U8(item.Slot)
             .U32(item.TemplateId)
             .Block(item.AvatarColors)
-            .U8(item.Slot == 12 ? unchecked((byte)(item.Reinforcement << 1)) : (byte)0)
+            .U8(Client110EntryPackets.EncodeMode0ReinforcementFlags(item))
             .U8(0)                      // 110CN extra1 (0x144301804)
             .U8(0)                      // 110CN extra2 (0x144301810)
             .Raw(new byte[10])          // 110CN visualExtra10 (0x144301896 x10)

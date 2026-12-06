@@ -63,8 +63,9 @@ public sealed partial class LocalEquipmentCraftCatalog
             var foundTickets=new List<CachedTicketRecord>();
             var foundPortables=new List<LocalEquipmentPortableDefinition>();
             var foundProtections=new List<LocalEquipmentProtectionDefinition>();
-            foreach(var (id,path) in pending)
+            (CachedTicketRecord? Ticket,LocalEquipmentPortableDefinition? Portable,LocalEquipmentProtectionDefinition? Protection) ParseOne((uint Id,string Path) row)
             {
+                var (id,path)=row;
                 try
                 {
                     string text=_resources.Text(path);
@@ -76,23 +77,29 @@ public sealed partial class LocalEquipmentCraftCatalog
                         &&!text.Contains("[new portable ",StringComparison.OrdinalIgnoreCase)
                         &&!text.Contains("[enchant random]",StringComparison.OrdinalIgnoreCase)
                         &&!text.Contains("protect equipment",StringComparison.OrdinalIgnoreCase))
-                        continue;
+                        return default;
                     var ticket=ParseTicket(id,path,text);
                     ticket=ticket is null?RegisteredBook(id,path,text)??RegisteredPurify(id,path,text)
                         :ticket.Kind==LocalEquipmentTicketKind.Book?AttachRegistration(ticket):ticket;
                     var portable=ParsePortable(id,path,text);
                     var protection=ParseProtection(id,path,text);
                     if(ticket is not null && portable is not null)throw new InvalidDataException("Stackable item mixes portable and fixed equipment actions");
-                    if(ticket is not null)foundTickets.Add(ToCachedTicket(TargetLevelLimits(ticket,text)));
-                    if(portable is not null)foundPortables.Add(portable);
-                    if(protection is not null)foundProtections.Add(protection);
+                    return (ticket is not null?ToCachedTicket(TargetLevelLimits(ticket,text)):null,portable,protection);
                 }
-                catch(InvalidDataException){/* A malformed ticket cannot authorize item use. */}
+                catch(InvalidDataException){return default;}
             }
+            void Merge((CachedTicketRecord? Ticket,LocalEquipmentPortableDefinition? Portable,LocalEquipmentProtectionDefinition? Protection) item)
+            {
+                if(item.Ticket is not null)foundTickets.Add(item.Ticket);
+                if(item.Portable is not null)foundPortables.Add(item.Portable);
+                if(item.Protection is not null)foundProtections.Add(item.Protection);
+            }
+            if(pending.Count>128)ResourcePreparationBatch.Run(pending,ParseOne,Merge);
+            else foreach(var row in pending)Merge(ParseOne(row));
             return new(foundTickets.ToArray(),foundPortables.ToArray(),foundProtections.ToArray());
         }
         var batch=pending.Count>1
-            ?_resources.Cached(_resources.BudgetPolicy.IsClient110?"craft-ticket-batch-110-v4":"craft-ticket-batch-v1",CommerceResourceTexts.KeyHash(pending.Select(row=>row.Id)),ParsePending)
+            ?_resources.Cached(_resources.BudgetPolicy.IsClient110?"craft-ticket-batch-110-v4":"craft-ticket-batch-v1",CommerceResourceTexts.KeyHash(pending.Select(row=>row.Id)),ParsePending,replaceCategory:pending.Count>=4096)
             :ParsePending();
         if(batch.Tickets.Length>0)
         {

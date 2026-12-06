@@ -45,10 +45,10 @@ public static class LocalInventoryDiscardPackets
     // AF044 ACK18 ->33A49B0: protobuf field1=list, field2 entries of
     // slot/count/action, field3=result. The consumer deletes count units,
     // not an absolute remaining quantity. A complete N13 follows this ACK.
-    public static byte[] Accepted(IReadOnlyList<LocalDiscardRow> rows)
+    public static byte[] Accepted(IReadOnlyList<LocalDiscardRow> rows,uint list=0)
     {
         if(rows.Count is <1 or >64 || rows.Any(r=>r.Action!=1 || r.Count==0))throw new ProtocolException("Invalid committed discard projection");
-        return AcceptedRows(rows);
+        return AcceptedRows(rows,list);
     }
     // IRDCharacter::useSkill uses the same RETURN consumer with operation2.
     // Keep ordinary discard's whitelist independent of this committed cost path.
@@ -84,9 +84,10 @@ public static class LocalInventoryDiscardPackets
         if(!valid)throw new ProtocolException("Invalid committed equipment material cost projection");
         return AcceptedRows(rows);
     }
-    private static byte[] AcceptedRows(IReadOnlyList<LocalDiscardRow> rows)
+    private static byte[] AcceptedRows(IReadOnlyList<LocalDiscardRow> rows,uint list=0)
     {
-        var message=new List<byte>{8,0};
+        var message=new List<byte>{8};
+        Write(message,list);
         foreach(var row in rows)
         {
             var entry=new List<byte>{8};Write(entry,row.Slot);entry.Add(16);Write(entry,row.Count);entry.Add(24);Write(entry,row.Action);
@@ -96,7 +97,15 @@ public static class LocalInventoryDiscardPackets
         BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(1),(uint)message.Count);message.CopyTo(result,5);return result;
     }
     // The native consumer parses protobuf even when the common flag is zero.
-    public static byte[] Rejected()=>[0,0,0,4,0,0,0,8,0,24,0];
+    public static byte[] Rejected(uint list=0)
+    {
+        if(list==0)return [0,0,0,4,0,0,0,8,0,24,0];
+        var message=new List<byte>{8};Write(message,list);message.AddRange([24,0]);
+        var result=new byte[7+message.Count];
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(3),(uint)message.Count);
+        message.CopyTo(result,7);
+        return result;
+    }
     private static uint Varint(ReadOnlySpan<byte> bytes,ref int offset)
     {
         uint value=0;

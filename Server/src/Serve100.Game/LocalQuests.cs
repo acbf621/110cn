@@ -1231,10 +1231,12 @@ public static partial class LocalQuestsRules
     }
     public static LocalQuestCompletionReceipt? ChildCompletion(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition child)
         =>ReadChildCompletion(c,assets,child);
-    private static bool MatchesClearMapRoom(LocalDungeonDefinition definition,LocalDungeonRoom room,uint mapId)
+    internal static bool MatchesClearMapRoom(LocalDungeonDefinition definition,LocalDungeonRoom room,uint mapId)
         =>LocalDungeonCombatRules.RoomMaps(room).Contains(mapId)
             ||(room.CinematicLayer is {} layer&&layer.MapId==mapId
-                &&!LocalAventusStory.Layer(definition,room)&&!LocalWisdomStory.Layer(definition,room)&&!LocalWeiyangStory.Layer(definition,room)
+                &&!LocalAventusStory.Layer(definition,room)
+                &&(!LocalWisdomStory.Layer(definition,room)||layer.Monsters.All(monster=>!monster.BlocksRoom))
+                &&!LocalWeiyangStory.Layer(definition,room)
                 &&!LocalStormLaneStory.Layer(definition,room)&&!LocalSkyTowerOpeningStory.Layer(definition,room)&&!LocalSkyTowerFinaleStory.Layer(definition,room)
                 &&LocalDungeonNavigation.SkyTowerCombatLayer(definition,room) is null)
             ||!room.ExtraCinematicLayers.IsDefaultOrEmpty&&room.ExtraCinematicLayers.Any(extra=>extra.MapId==mapId);

@@ -44,9 +44,8 @@ internal sealed partial class TownRouteCatalog
                     continue;
                 requiredQuest = quest;
             }
-            // The captured guide action is a kind-5 warp from the Seria room.
-            // Channel-opening actions and variants without independent conditions have no separate route here.
-            warps.Add(new(town, area, 5, level, requiredQuest, x, y, 0, 0));
+            // 110CN 地下城内容引导「移动」按钮支持从任意合法城镇（含赛丽亚房间、赫顿玛尔等）直飞目标城镇。
+            warps.Add(new(town, area, 5, level, requiredQuest, x, y, 0, 0) { AnySourceTown = true });
         }
 
         return [.. warps];

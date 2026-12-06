@@ -643,7 +643,10 @@ public static partial class LocalEquipmentCraftRules
                     throw new InvalidDataException("Equipment target cannot receive this amplification book");
                 newType=BookType(ticket,command,source,rewardSeed);
                 newLevel=action==2?BookLevel(ticket,draw):source.Attributes.Reinforcement;
-                newAmpValue=0;
+                ushort bookInitialAmp=catalog.InitialAmplificationValue(definition);
+                newAmpValue=source.Attributes.AmplificationValue>0
+                    ? source.Attributes.AmplificationValue
+                    : bookInitialAmp;
                 break;
             case LocalEquipmentTicketKind.Purify:
                 if(!definition.CanAmplify || definition.MinimumLevel<ticket.BookMinimumLevel
@@ -678,7 +681,7 @@ public static partial class LocalEquipmentCraftRules
         var attributes=ticket.Kind switch
         {
             LocalEquipmentTicketKind.Forge=>source.Attributes with {Forge=newLevel},
-            LocalEquipmentTicketKind.Book=>source.Attributes with {Reinforcement=newLevel,AmplificationType=newType,AmplificationValue=0},
+            LocalEquipmentTicketKind.Book=>source.Attributes with {Reinforcement=newLevel,AmplificationType=newType,AmplificationValue=newAmpValue},
             LocalEquipmentTicketKind.Purify=>source.Attributes with {Reinforcement=newLevel,AmplificationType=newType,AmplificationValue=newAmpValue,InitialAmplification=clearInitialAmplification?false:source.Attributes.InitialAmplification},
             LocalEquipmentTicketKind.PurifyClear=>source.Attributes with {Reinforcement=0,AmplificationType=0,AmplificationValue=0,InitialAmplification=false},
             _=>source.Attributes with {Reinforcement=newLevel,AmplificationType=newType}
@@ -688,7 +691,7 @@ public static partial class LocalEquipmentCraftRules
         var result=new LocalEquipmentCraftResult(succeeded,old,newLevel,checked((byte)(succeeded?0:1)),
             checked((short)ticketRow.Slot),remaining,ticketRow.Template.TemplateId)
         {
-            AmplificationValue=ticket.Kind is LocalEquipmentTicketKind.Purify or LocalEquipmentTicketKind.PurifyClear?newAmpValue:(ushort)0
+            AmplificationValue=ticket.Kind is LocalEquipmentTicketKind.Book or LocalEquipmentTicketKind.Purify or LocalEquipmentTicketKind.PurifyClear?newAmpValue:(ushort)0
         };
         var quote=new LocalEquipmentCraftQuote(0,ticketRow.Template.TemplateId,consumed,0,1,0,ImmutableDictionary<uint,uint>.Empty)
             {ResourceHash=ticket.ResourceHash};

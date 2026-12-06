@@ -36,6 +36,7 @@ public sealed class TcpServer : IAsyncDisposable
     private readonly LocalPartyTcpRelayServer? _tcpRelay;
     private readonly LocalPartyWorld? _partyWorld;
     private readonly Client110BakalRaidModule.Client110BakalRaidCoordinator? _bakalRaid;
+    private readonly TimeProvider _clock;
     private IPEndPoint? _advertisedRelay;
     private readonly string _runId;
     private readonly CancellationTokenSource _stop = new();
@@ -122,6 +123,7 @@ public sealed class TcpServer : IAsyncDisposable
     public int GameChannelPort(int channelId)=>_gameChannelPorts.TryGetValue(channelId,out int port)
         ?port:throw new InvalidOperationException("Game channel is not listening: "+channelId);
     public bool IsNativePartyTcpRegistered(uint key,Guid session)=>_tcpRelay?.IsRegistered(key,session.ToString("N"))==true;
+    internal static int CoalesceTownMoveFramesForTest(List<byte[]> rawFrames)=>Connection.CoalesceTownMoveFramesForTest(rawFrames);
     public int ActiveConnections => _connections.Count;
     public int ClosingConnections => _connections.Values.Count(c=>c.IsClosing);
     public int WaitingForConnectionSlot => Volatile.Read(ref _waitingForSlot);
@@ -142,9 +144,10 @@ public sealed class TcpServer : IAsyncDisposable
         LocalBlackExileModule? raids=null,LocalEvildomWarHost? evildomWar=null,LocalEvildomChallengeHost? evildomChallenge=null,ILocalSkillCatalog? skillCatalog=null,
         LocalExpertJobShopModule? expertShops=null,LocalAdventureDirectory? adventureDirectory=null,LocalAradConquestService? aradConquest=null,
         Client110DirectAdmission? client110DirectAdmission=null,
-        Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null)
+        Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null,
+        TimeProvider? clock=null)
     {
-        options.Validate(); _options=options; _routes=routes;_diagnostics=diagnostics;_log=log;
+        options.Validate(); _options=options; _routes=routes;_diagnostics=diagnostics;_log=log;_clock=clock??TimeProvider.System;
         if(nativeChannelInformation && options.AdditionalGameChannels.Keys.Any(id=>!LocalChannelCatalog.IsTownChannel(id)
             &&id is not (LocalChannelCatalog.FreeDuelId or LocalChannelCatalog.RankedDuelId or LocalChannelCatalog.OculusId or LocalChannelCatalog.SirocoGuideId or LocalChannelCatalog.OzmaGuideId)
             &&Serve100.Game.LocalSpecialChannelRules.Find(id) is null))
@@ -395,6 +398,9 @@ public sealed class TcpServer : IAsyncDisposable
         private sealed record ConquestClose(DateTimeOffset Utc,long Stamp);
         private volatile ConquestClose? _conquestClose;
         private long? _nextConquestTick;
+        private (string Account,long Epoch,ushort Character,long DayKey)? _observedDailyFatigue;
+        private long? _nextDailyFatigueRetryStamp;
+        private long _outboundPendingBytes;
         private readonly TaskCompletionSource _cancelCompleted=new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Exception? _cancelSecondary;
         private byte[] _dispatchRaw=[];
@@ -1165,7 +1171,7 @@ public sealed class TcpServer : IAsyncDisposable
         {
             while(true)
             {
-                var now=DateTimeOffset.UtcNow;
+                var now=_server._clock.GetUtcNow();
                 long stamp=System.Diagnostics.Stopwatch.GetTimestamp();
                 var account=_session.Snapshot.Get<LocalAccountSnapshot>();
                 if(_server._aradConquest is {} conquest&&LocalAradConquestService.Active(account)&&Context().AradOnlineSince.HasValue)
@@ -1179,6 +1185,48 @@ public sealed class TcpServer : IAsyncDisposable
                     }
                 }
                 else _nextConquestTick=null;
+                TimeSpan? dailyResetDelay=null;
+                if(_kind==TransportKind.Game&&account?.Selected is {Gameplay.Initialized:true} activeChar
+                    &&LocalEntryRules.Owns(account,_session.Id))
+                {
+                    long today=LocalProgressionRules.DayKey(now);
+                    if(_observedDailyFatigue is not {} obs||obs.Account!=account.Account||obs.Epoch!=account.Epoch||obs.Character!=activeChar.Id)
+                    {
+                        _observedDailyFatigue=(account.Account,account.Epoch,activeChar.Id,today);
+                        _nextDailyFatigueRetryStamp=null;
+                    }
+                    else if(today>obs.DayKey)
+                    {
+                        if(_nextDailyFatigueRetryStamp is null||stamp>=_nextDailyFatigueRetryStamp.Value)
+                        {
+                            bool done=await LocalFatigueItemModule.TryAutoRefreshOnlineDailyFatigueAsync(Context(),now,_closed.Token);
+                            if(done)
+                            {
+                                _observedDailyFatigue=obs with {DayKey=today};
+                                _nextDailyFatigueRetryStamp=null;
+                            }
+                            else
+                            {
+                                _nextDailyFatigueRetryStamp=stamp+5*System.Diagnostics.Stopwatch.Frequency;
+                            }
+                        }
+                    }
+                    if(_nextDailyFatigueRetryStamp is {} retryStamp)
+                    {
+                        var retryDue=System.Diagnostics.Stopwatch.GetElapsedTime(stamp,retryStamp);
+                        dailyResetDelay=retryDue>TimeSpan.Zero?retryDue:TimeSpan.FromMilliseconds(50);
+                    }
+                    else
+                    {
+                        var untilReset=LocalProgressionRules.TimeUntilNextDailyReset(now);
+                        dailyResetDelay=untilReset>TimeSpan.FromHours(1)?TimeSpan.FromHours(1):untilReset;
+                    }
+                }
+                else
+                {
+                    _observedDailyFatigue=null;
+                    _nextDailyFatigueRetryStamp=null;
+                }
                 var delay=_appearance.Remaining;
                 if(delay<=TimeSpan.Zero){_appearance.Flush(Context());continue;}
                 if(_nextConquestTick is {} tick)
@@ -1186,12 +1234,39 @@ public sealed class TcpServer : IAsyncDisposable
                     var due=System.Diagnostics.Stopwatch.GetElapsedTime(stamp,tick);
                     if(delay==null||due<delay)delay=due;
                 }
+                if(dailyResetDelay is {} resetDue&&(delay==null||resetDue<delay))
+                    delay=resetDue;
                 if(delay==null)return await _received.Reader.WaitToReadAsync(_closed.Token);
                 if(_received.Reader.TryPeek(out _))return true;
                 using var quiet=CancellationTokenSource.CreateLinkedTokenSource(_closed.Token);
                 quiet.CancelAfter(delay.Value);
                 try{return await _received.Reader.WaitToReadAsync(quiet.Token);}
                 catch(OperationCanceledException) when(!_closed.IsCancellationRequested){}
+            }
+        }
+        private bool TryReserveOutboundBytes(long bytes,bool allowSingleOversized=false)
+        {
+            if(bytes<=0)return true;
+            long limit=_server._options.MaxOutboundPendingBytes;
+            while(true)
+            {
+                long current=Volatile.Read(ref _outboundPendingBytes);
+                long next=current+bytes;
+                if(next>limit&&!(allowSingleOversized&&current==0))
+                    return false;
+                if(Interlocked.CompareExchange(ref _outboundPendingBytes,next,current)==current)
+                    return true;
+            }
+        }
+        private void ReleaseOutboundBytes(long bytes)
+        {
+            if(bytes<=0)return;
+            while(true)
+            {
+                long current=Volatile.Read(ref _outboundPendingBytes);
+                long next=Math.Max(0,current-bytes);
+                if(Interlocked.CompareExchange(ref _outboundPendingBytes,next,current)==current)
+                    return;
             }
         }
         private bool TryQueueBatch(IReadOnlyList<byte[]> frames,Func<bool> guard)
@@ -1214,10 +1289,16 @@ public sealed class TcpServer : IAsyncDisposable
                 bytes+=raw.Length;
                 if(bytes>_server._options.MaximumFrameBytes)throw new ProtocolException("Required projection exceeds its bounded batch byte capacity");
                 var correlation=new Correlation(Guid.NewGuid().ToString("N"),null,null,null,null);
-                batch[index]=new((byte[])raw.Clone(),correlation,state,guard,index==count-1?sent:null);
+                // 广播帧在构造后只读共享，免去对每个同屏接收者逐一 Clone 的 GC 分配。
+                batch[index]=new(raw,correlation,state,guard,index==count-1?sent:null);
+            }
+            if(!TryReserveOutboundBytes(bytes))
+            {
+                Cancel();return false;
             }
             // One queue entry owns the complete, byte-bounded native sequence.
             if(_outbound.Writer.TryWrite(new([],batch[0].Correlation,state,Batch:batch)))return true;
+            ReleaseOutboundBytes(bytes);
             Cancel();return false;
         }
         private ValueTask QueueSendAsync(byte[] raw,CancellationToken token)=>QueueSendCoreAsync(raw,null,null,token);
@@ -1233,18 +1314,29 @@ public sealed class TcpServer : IAsyncDisposable
             var request=_requestCorrelation.Value;
             var correlation=new Correlation(Guid.NewGuid().ToString("N"),request?.TraceId,request?.RequestClass,request?.RequestOpcode,request?.RequestSequence,request?.BeforeState);
             var state=DiagnosticSessionState.Project(_session.Snapshot);
+            bool reserved=false;
             try
             {
                 PacketCodec.Validate(raw,_kind,PacketDirection.ServerToClient,_server._options.MaximumFrameBytes);
                 if(!_session.Snapshot.Active) throw new OperationCanceledException("Session closed");
+                if(!TryReserveOutboundBytes(raw.Length,allowSingleOversized:true))
+                {
+                    Cancel();
+                    throw new IOException("Outbound byte budget exceeded");
+                }
+                reserved=true;
                 using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,_closed.Token);
                 await _outbound.Writer.WriteAsync(new((byte[])raw.Clone(),correlation,state,Guard:guard,Receipt:receipt,
                     SendToken:receipt is null?default:token),linked.Token);
+                reserved=false;
                 if(request!=null)Interlocked.Increment(ref _dispatchQueuedPackets);
                 await Trace(raw,"SendEnqueued",direction:PacketDirection.ServerToClient,correlation:correlation,state:state);
             }
             catch(Exception ex)
-            {receipt?.TrySetException(ex);await Trace(raw,"SendEnqueueFailed",ex.ToString(),PacketDirection.ServerToClient,correlation:correlation,exception:ex,state:state);throw;}
+            {
+                if(reserved)ReleaseOutboundBytes(raw.Length);
+                receipt?.TrySetException(ex);await Trace(raw,"SendEnqueueFailed",ex.ToString(),PacketDirection.ServerToClient,correlation:correlation,exception:ex,state:state);throw;
+            }
         }
         private async Task SendAsync()
         {
@@ -1261,19 +1353,25 @@ public sealed class TcpServer : IAsyncDisposable
                     {
                         if(envelope.Batch is {} batch)
                         {
+                            long batchBytes=0;
                             for(int i=0;i<batch.Length;i++)
                             {
                                 pending.Add(batch[i]);
+                                batchBytes+=batch[i].Raw.Length;
                                 queuedBytes+=batch[i].Raw.Length;
                             }
+                            ReleaseOutboundBytes(batchBytes);
                         }
                         else
                         {
                             pending.Add(envelope);
                             queuedBytes+=envelope.Raw.Length;
+                            ReleaseOutboundBytes(envelope.Raw.Length);
                         }
                     }
                     if(pending.Count==0)continue;
+                    if(pending.Count>1&&_kind==TransportKind.Game)
+                        CoalesceTownMoveFrames(pending);
                     if(pending.Count==1)
                     {
                         if(!await SendFrameAsync(pending[0]))return;
@@ -1286,7 +1384,76 @@ public sealed class TcpServer : IAsyncDisposable
             }
             catch(Exception ex) when(IsClosing && ex is OperationCanceledException or SocketException or ObjectDisposedException) { }
             catch(SocketException ex) { await TraceSocketEnd([],ex,PacketDirection.ServerToClient); }
-            finally { Cancel(); }
+            finally
+            {
+                Interlocked.Exchange(ref _outboundPendingBytes,0);
+                Cancel();
+            }
+        }
+        internal static int CoalesceTownMoveFramesForTest(List<byte[]> rawFrames)
+        {
+            var list=new List<FrameEnvelope>(rawFrames.Count);
+            foreach(var raw in rawFrames)
+                list.Add(new(raw,new("t",null,null,null,null),null));
+            int removed=CoalesceTownMoveFrames(list);
+            rawFrames.Clear();
+            for(int i=0;i<list.Count;i++)rawFrames.Add(list[i].Raw);
+            return removed;
+        }
+        private static int CoalesceTownMoveFrames(List<FrameEnvelope> pending)
+        {
+            if(pending.Count<2)return 0;
+            // 游戏协议 NOTI 22（远端城镇移动）：16B 头（[0]==0, [1..3]==22）+ 至少 2B actorId（[16..18]）。
+            // 同批次内对同一远端 actorId 连续未发出的纯位置通知只保留最新一帧，减少慢连接拥堵。
+            Dictionary<ushort,int>? lastIndexByActor=null;
+            bool[]? dropped=null;
+            int removed=0;
+            for(int i=0;i<pending.Count;i++)
+            {
+                var frame=pending[i];
+                if(frame.Receipt is not null||frame.OnSent is not null||frame.SendToken.CanBeCanceled)
+                    continue;
+                var raw=frame.Raw;
+                if(raw.Length<18||raw[0]!=0||System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(1,2))!=LocalEntryPackets.PositionOpcode)
+                    continue;
+                ushort actorId=System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(16,2));
+                lastIndexByActor??=new Dictionary<ushort,int>(4);
+                if(lastIndexByActor.TryGetValue(actorId,out int prior))
+                {
+                    dropped??=new bool[pending.Count];
+                    dropped[prior]=true;
+                    removed++;
+                }
+                lastIndexByActor[actorId]=i;
+            }
+            if(removed==0)return 0;
+            int write=0;
+            for(int i=0;i<pending.Count;i++)
+                if(!dropped![i])pending[write++]=pending[i];
+            pending.RemoveRange(write,pending.Count-write);
+            return removed;
+        }
+        private async ValueTask<int> WriteSocketWithTimeoutAsync(ReadOnlyMemory<byte> slice)
+        {
+            int timeoutMs=_server._options.SendWriteTimeoutMilliseconds;
+            if(timeoutMs<=0)
+            {
+                if(_stream is null)return await _socket.SendAsync(slice,SocketFlags.None,_closed.Token);
+                await _stream.WriteAsync(slice,_closed.Token);
+                return slice.Length;
+            }
+            using var writeTimeout=CancellationTokenSource.CreateLinkedTokenSource(_closed.Token);
+            writeTimeout.CancelAfter(timeoutMs);
+            try
+            {
+                if(_stream is null)return await _socket.SendAsync(slice,SocketFlags.None,writeTimeout.Token);
+                await _stream.WriteAsync(slice,writeTimeout.Token);
+                return slice.Length;
+            }
+            catch(OperationCanceledException) when(!_closed.IsCancellationRequested&&writeTimeout.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Outbound socket write timed out after {timeoutMs}ms");
+            }
         }
         private async Task<bool> SendCoalescedFramesAsync(List<FrameEnvelope> frames,int maxChunkBytes)
         {
@@ -1386,9 +1553,7 @@ public sealed class TcpServer : IAsyncDisposable
                         }
                         return false;
                     }
-                    int count;
-                    if(_stream is null)count=await _socket.SendAsync(combined.AsMemory(sent),SocketFlags.None,_closed.Token);
-                    else {await _stream.WriteAsync(combined.AsMemory(sent),_closed.Token);count=combined.Length-sent;}
+                    int count=await WriteSocketWithTimeoutAsync(combined.AsMemory(sent));
                     if(count==0)throw new IOException("Socket stopped sending");
                     sent+=count;
                 }
@@ -1471,9 +1636,7 @@ public sealed class TcpServer : IAsyncDisposable
                             frame.Correlation,state:frame.State);
                         return false;
                     }
-                    int count;
-                    if(_stream is null)count=await _socket.SendAsync(wire.AsMemory(sent),SocketFlags.None,_closed.Token);
-                    else {await _stream.WriteAsync(wire.AsMemory(sent),_closed.Token);count=wire.Length-sent;}
+                    int count=await WriteSocketWithTimeoutAsync(wire.AsMemory(sent));
                     if(count==0)throw new IOException("Socket stopped sending");sent+=count;
                 }
                 await Trace(raw,"Sent",direction:PacketDirection.ServerToClient,payload:payload,correlation:frame.Correlation,state:frame.State);

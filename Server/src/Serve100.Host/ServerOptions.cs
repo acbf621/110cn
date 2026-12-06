@@ -37,6 +37,8 @@ public sealed class ServerOptions
     public int MaximumFrameBytes { get; set; } = WireRules.MaximumFrameBytes;
     public int ReceiveQueueCapacity { get; set; } = 16;
     public int SendQueueCapacity { get; set; } = 256;
+    public int MaxOutboundPendingBytes { get; set; } = 2 * 1024 * 1024;
+    public int SendWriteTimeoutMilliseconds { get; set; } = 15000;
     public int SessionQueueCapacity { get; set; } = 16;
     public string NativeP2pAddress {get;set;}="127.0.0.1";
     public bool NativeP2pEnabled {get;set;}
@@ -131,7 +133,9 @@ public sealed class ServerOptions
         if (MaximumConnections is < 1 or > 128 || ReceiveChunkBytes is < 1 or > 65536
             || MaximumFrameBytes is < 16 or > WireRules.MaximumFrameBytes
             || Client110CompressThresholdBytes is < 0 or > WireRules.MaximumFrameBytes
-            || ReceiveQueueCapacity is < 1 or > 1024 || SendQueueCapacity is < 1 or > 1024 || SessionQueueCapacity is < 1 or > 1024)
+            || ReceiveQueueCapacity is < 1 or > 1024 || SendQueueCapacity is < 1 or > 1024 || SessionQueueCapacity is < 1 or > 1024
+            || MaxOutboundPendingBytes is < 1024 or > 64 * 1024 * 1024
+            || SendWriteTimeoutMilliseconds is < 0 or > 60000)
             throw new InvalidOperationException("Invalid bounded transport capacity");
     }
 }

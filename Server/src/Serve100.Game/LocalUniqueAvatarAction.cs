@@ -11,8 +11,7 @@ public sealed record LocalUniqueAvatarActionState(Guid Owner,long Epoch,int Char
     public bool Current(LocalAccountSnapshot account,long now)=>account.OwnerGuid==Owner&&account.Epoch==Epoch
         &&LocalChannelTownScene.ReadyTownOrClient110Lobby(account,TownScene)&&account.Selected is {} c&&c.Id==Character
         &&(TownScene is not null?TownScene.Position.Town==Town&&TownScene.Position.Area==Area:c.Town==Town&&c.Area==Area)
-        &&c.Gameplay.Progression.Hp>0&&Parts.Length==8&&Parts.All(p=>(p.Attributes.ExpiresAt is not {} end||end>now)
-            &&(p.Template.ResourceExpiration is not {} expiry||expiry>now)&&c.Level>=p.Template.MinimumLevel
+        &&c.Gameplay.Progression.Hp>0&&Parts.Length==8&&Parts.All(p=>!LocalFixedExpirationPolicy.IsExpired(p,now)&&c.Level>=p.Template.MinimumLevel
             &&LocalItemRules.PermitsJob(p.Template.UsableJobs,c.Job))
         &&Parts.All(p=>c.Gameplay.SpecialAssets.Items.Any(x=>LocalSpecialAssetsRules.Same(p,x)));
 }
@@ -38,7 +37,7 @@ public static class LocalUniqueAvatarActionRules
                 ??throw new InvalidDataException("Unique avatar action requires all eight worn parts");
             var part=catalog.Part(row.Template.TemplateId)??throw new InvalidDataException("Worn avatar has no supported effect resource");
             if(row.Template.Kind!=LocalSpecialItemKind.Avatar||row.InstanceId==Guid.Empty||row.Template.ResourceHash!=part.Hash||part.Slot!=slot
-                ||part.Kind>31||row.Attributes.ExpiresAt is {} end&&end<=now||row.Template.ResourceExpiration is {} expiry&&expiry<=now
+                ||part.Kind>31||LocalFixedExpirationPolicy.IsExpired(row,now)
                 ||c.Level<row.Template.MinimumLevel||!LocalItemRules.PermitsJob(row.Template.UsableJobs,c.Job)
                 ||set is not null&&(part.Kind!=set.Kind||part.Set!=set.Set))
                 throw new InvalidDataException("Unique avatar effect parts, qualification or expiration differ");

@@ -16,7 +16,7 @@ public sealed class LocalPlayerMailPolicy : ILocalPlayerMailPolicy
     private ImmutableDictionary<uint,LocalPlayerMailAttachmentPolicy> _attachments=ImmutableDictionary<uint,LocalPlayerMailAttachmentPolicy>.Empty;
     private ImmutableDictionary<uint,LocalItemTemplate> _tradeTemplates=ImmutableDictionary<uint,LocalItemTemplate>.Empty;
     private sealed record MailItemWeight(long Value);
-    private sealed record MailItemMetadata(long Weight,string ResourceHash,LocalMailAttachmentRule Rule,bool LifetimeRestricted);
+    private sealed record MailItemMetadata(long Weight,string ResourceHash,LocalMailAttachmentRule Rule,bool LifetimeRestricted,bool TradeOnlyAuction=false);
     public LocalPlayerMailPolicy(PvfResourceProvider resources,ILocalItemTemplates templates,ILocalWeiyangAssetCatalog? weiyang=null)
         :this(new CommerceResourceTexts(resources),templates) { _weiyang=weiyang; }
     private LocalPlayerMailPolicy(CommerceResourceTexts resources,ILocalItemTemplates templates)
@@ -66,7 +66,10 @@ public sealed class LocalPlayerMailPolicy : ILocalPlayerMailPolicy
             if(metadata.ResourceHash!=template.ResourceHash)
                 throw new InvalidDataException("Mail attachment and ordinary template resource identities differ");
             var trade=ExtendedTradeTemplate(resource,template);
-            var attachment=new LocalPlayerMailAttachmentPolicy(id,metadata.ResourceHash,metadata.Rule,metadata.LifetimeRestricted);
+            var attachment=new LocalPlayerMailAttachmentPolicy(id,metadata.ResourceHash,metadata.Rule,metadata.LifetimeRestricted)
+            {
+                TradeOnlyAuction=metadata.TradeOnlyAuction
+            };
             if(trade?.TradePolicy is not null)
                 attachment=attachment with {TradeEnchantLevels=owner.ReadTradeEnchantLevels(resource,trade)};
             return new(id,metadata.Weight,attachment,trade);
@@ -156,7 +159,8 @@ public sealed class LocalPlayerMailPolicy : ILocalPlayerMailPolicy
             ?@"(?im)^\[(?:usable period|period|expire time|lifetime|equipment duration|daily delete item|weekly delete item|monthly delete item)\][ \t]*$"
             :@"(?im)^\[(?:expiration date|usable period|period|expire time|lifetime|equipment duration|daily delete item|weekly delete item|monthly delete item)\][ \t]*$";
         bool timed=Regex.IsMatch(text,timedPattern,RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));
-        return new(weight,hash,rule,timed);
+        bool tradeOnlyAuction=script.Fields.Any(field=>field.Name=="trade only auction"&&field.Value.Length==0);
+        return new(weight,hash,rule,timed,tradeOnlyAuction);
     }
     public long GoldCarryLimit(byte level)=>_gold.TryGetValue(level,out long value)?value:throw new InvalidDataException("Asset gold limit requires a prepared actual level 0..100");
     public long ItemWeight(uint templateId)

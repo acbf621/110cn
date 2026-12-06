@@ -18,17 +18,24 @@ public sealed partial class LocalEquipmentCraftCatalog
             _resources.Text("etc/epicpieceinfo.etc"),isClient110);
         string cacheNamespace=isClient110?"craft-destruction-110-v3":"craft-destruction-v2";
         var next=_destructionDefinitions.ToBuilder();
+        var pending=new List<(uint Id,LocalEquipmentCraftEquipmentDefinition Equipment,string Path)>();
         foreach(uint id in ids.Distinct())
         {
             if(next.ContainsKey(id) || !_equipment.TryGetValue(id,out var equipment))continue;
-            string path=_resources.Resolve("equipment",id);
-            // v2 excludes epic-piece wallet rewards; 110CN v3 lifts the target cap to 110 so 105/110 gear does not reuse cached refusals.
-            var prepared=_resources.Cached(cacheNamespace,id.ToString(CultureInfo.InvariantCulture)+"|"+path,
-                ()=>ReadDestruction(rules,equipment,path));
-            if(prepared.Supported)
-                next.Add(id,new(equipment,rules.CubeId,prepared.CubeCount,rules.Rows[equipment.Rarity],prepared.SuppressSoul,
-                    prepared.Fixed,rules.EpicPieceItems));
+            pending.Add((id,equipment,_resources.Resolve("equipment",id)));
         }
+        if(pending.Count==0)return;
+        (uint Id,LocalEquipmentCraftEquipmentDefinition Equipment,DestructionPreparation Prepared) LoadOne((uint Id,LocalEquipmentCraftEquipmentDefinition Equipment,string Path) row)
+            =>(row.Id,row.Equipment,_resources.Cached(cacheNamespace,row.Id.ToString(CultureInfo.InvariantCulture)+"|"+row.Path,
+                ()=>ReadDestruction(rules,row.Equipment,row.Path)));
+        void Merge((uint Id,LocalEquipmentCraftEquipmentDefinition Equipment,DestructionPreparation Prepared) row)
+        {
+            if(row.Prepared.Supported)
+                next.Add(row.Id,new(row.Equipment,rules.CubeId,row.Prepared.CubeCount,rules.Rows[row.Equipment.Rarity],row.Prepared.SuppressSoul,
+                    row.Prepared.Fixed,rules.EpicPieceItems));
+        }
+        if(pending.Count>128)ResourcePreparationBatch.Run(pending,LoadOne,Merge);
+        else foreach(var row in pending)Merge(LoadOne(row));
         _destructionDefinitions=next.ToImmutable();
     }
 

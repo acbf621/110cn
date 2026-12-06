@@ -11,7 +11,7 @@ public static class LocalInventoryExpiryRules
     {
         long nowSeconds=now.ToUnixTimeSeconds();
         return LocalItemRules.All(before).Any(row=>row.Location is 0 or 2 or 3 or 12
-            && row.Attributes.ExpiresAt is {} end && end>0 && end<=nowSeconds
+            && LocalFixedExpirationPolicy.EffectiveExpiry(row) is {} end && end>0 && end<=nowSeconds
             && (row.Attributes.CompoundEmblemDeadline
                 || row.Template.RentalWeapon
                 || (row.Template.DailyDeletion || row.Template.WeeklyDeletionDay is not null)
@@ -36,7 +36,7 @@ public static class LocalInventoryExpiryRules
             return received.Contains(row.InstanceId);
         }
         var expired=LocalItemRules.All(before).Where(row=>row.Location is 0 or 2 or 3 or 12
-            && row.Attributes.ExpiresAt is {} end && end>0 && end<=now.ToUnixTimeSeconds() && Retire(row,end)
+            && LocalFixedExpirationPolicy.EffectiveExpiry(row) is {} end && end>0 && end<=now.ToUnixTimeSeconds() && Retire(row,end)
             && ((row.Template.RentalWeapon?rentals?.Template(row.Template.TemplateId):null)??templates.Get(row.Template.TemplateId)) is {} prepared
             && LocalFatigueItemRules.SameSource(row.Template,row.Attributes.CompoundEmblemDeadline?prepared with {PvfGiftItem=row.Template.PvfGiftItem}:prepared,
                 (templates as ILocalFatigueItemCatalog)?.GetFatigueItem(row.Template.TemplateId))).ToArray();

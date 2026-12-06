@@ -10,13 +10,23 @@ internal sealed partial class MySqlStateStore : ILocalEntryStore
 {
     public async Task InitializeLocalEntryAsync(CancellationToken token)
     {
-        using var write = await _lease.BeginWriteAsync(token);
-        var state = await MySqlSchemaMigrations.ReadStateAsync(write.Connection, write.Transaction, "", token);
-        if (state is null || !state.Modules.Split(',').Contains("local-entry", StringComparer.Ordinal))
-            throw new InvalidOperationException("The MySQL schema has not enabled the local-entry module.");
-        await LockLocalAccountAsync(write, LocalAccountSnapshot.LocalAccount, token);
-        _ = await ReadLocalSnapshot(write.Connection, write.Transaction, token, LocalAccountSnapshot.LocalAccount);
-        _ = await ReadCharacterHighWaterAsync(write, token);
+        await _lease.RequireOwnershipAsync(token);
+        bool needsHighWaterSeed;
+        await using (var db = await _factory.OpenAsync(token))
+        await using (var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, token))
+        {
+            var state = await MySqlSchemaMigrations.ReadStateAsync(db, tx, "", token);
+            if (state is null || !state.Modules.Split(',').Contains("local-entry", StringComparer.Ordinal))
+                throw new InvalidOperationException("The MySQL schema has not enabled the local-entry module.");
+            _ = await ReadLocalSnapshot(db, tx, token, LocalAccountSnapshot.LocalAccount, validateGlobalAssets: !_fastRuntimePath);
+            needsHighWaterSeed = await CheckCharacterHighWaterNeedsSeedAsync(db, tx, token);
+        }
+        if (needsHighWaterSeed)
+        {
+            using var write = await _lease.BeginWriteAsync(token, operation: "InitializeLocalEntrySeed");
+            _ = await ReadCharacterHighWaterAsync(write, token);
+            write.Commit();
+        }
     }
 
     public ValueTask<IPreparedLocalEntryWrite> PrepareLoginAsync(Guid owner, CancellationToken token)
@@ -495,6 +505,23 @@ internal sealed partial class MySqlStateStore : ILocalEntryStore
         lockAccount.Parameters.AddWithValue("@account", accountName);
         if (await lockAccount.ExecuteScalarAsync(token) is null)
             throw new InvalidDataException("The MySQL local account row is missing.");
+    }
+
+    private static async Task<bool> CheckCharacterHighWaterNeedsSeedAsync(MySqlConnection db, MySqlTransaction tx, CancellationToken token)
+    {
+        using var sequence = db.CreateCommand();
+        sequence.Transaction = tx;
+        sequence.CommandText = "SELECT high_water FROM local_character_id_sequence WHERE account='local'";
+        object? value = await sequence.ExecuteScalarAsync(token);
+        if (value is not long highWater || highWater < 0 || highWater > ushort.MaxValue)
+            throw new InvalidDataException("The MySQL character ID sequence is missing or behind persisted characters.");
+        using var maximum = db.CreateCommand();
+        maximum.Transaction = tx;
+        maximum.CommandText = "SELECT COALESCE(MAX(character_id),0) FROM local_raid_character_identities";
+        long persisted = Convert.ToInt64(await maximum.ExecuteScalarAsync(token));
+        if (persisted > ushort.MaxValue)
+            throw new InvalidDataException("Persisted character IDs exceed the native identity range.");
+        return persisted > highWater;
     }
 
     private static async Task<long> ReadCharacterHighWaterAsync(MySqlWriteTransaction write, CancellationToken token)

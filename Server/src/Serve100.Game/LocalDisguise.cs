@@ -40,8 +40,7 @@ public static class LocalDisguiseRules
         if(source.Template.TemplateId!=Book||!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)
             ||!LocalItemRules.OrdinaryNew(source)||source.InstanceId==Guid.Empty||source.Count==0||source.Attributes.Locked
             ||!LocalItemQuickSlots.OpenInventory(source,before)||c.Level<source.Template.MinimumLevel
-            ||!LocalItemRules.PermitsJob(source.Template.UsableJobs,c.Job)||source.Attributes.ExpiresAt is {} end&&end<=now
-            ||source.Template.ResourceExpiration is {} expiry&&expiry<=now||definition.Forms.IsDefaultOrEmpty)
+            ||!LocalItemRules.PermitsJob(source.Template.UsableJobs,c.Job)||LocalFixedExpirationPolicy.IsExpired(source,now)||definition.Forms.IsDefaultOrEmpty)
             throw new InvalidDataException("Disguise source identity, qualification or expiration changed");
         return LocalAssetsRules.Consume(account,before,new LocalAssetDebit(source.InstanceId,1,source));
     }
@@ -84,7 +83,7 @@ public sealed class LocalDisguiseExecutor(ILocalAssetsStore store,ILocalDisguise
                 if(receipt is null||!receipt.Current(account))return Reject(LocalDisguiseStatus.Rejected,"No disguise receipt belongs to this character");
                 return new("LocalDisguise",new LocalDisguiseOutcome(LocalDisguiseStatus.Cancelled,account,Receipt:receipt with {Kind=0,Form=0,UsedAt=0,EndsAt=0}));
             }
-            LocalNativeItemSceneRules.RequireOrdinaryTown(context,account,towns);
+            var townScene=LocalNativeItemSceneRules.RequireOrdinaryTownOrClient110Lobby(context,account,towns);
             var definition=catalog.Definition??throw new InvalidDataException("Disguise resource is unavailable");
             if(command is LocalDisguiseApplyCommand apply)
             {
@@ -98,7 +97,9 @@ public sealed class LocalDisguiseExecutor(ILocalAssetsStore store,ILocalDisguise
             if(receipt is not null&&receipt.Current(account)&&receipt.Use==use&&receipt.Revision==items.Revision&&receipt.AccountRevision==items.AccountRevision)
                 return Reject(LocalDisguiseStatus.Replay,"Disguise source was already consumed; suppress native callback");
             var nextItems=LocalDisguiseRules.Consume(account,items,use,definition,now);
-            var write=await store.PrepareGameplayChangeAsync(account,items,account.Selected!,nextItems,token);
+            var write=townScene is null
+                ?await store.PrepareGameplayChangeAsync(account,items,account.Selected!,nextItems,token)
+                :await store.PrepareTownSceneGameplayChangeAsync(account,items,account.Selected!,nextItems,townScene,token);
             try
             {
                 LocalPreparedGameplayProof.Validate(write,account,items,account.Selected!,nextItems);

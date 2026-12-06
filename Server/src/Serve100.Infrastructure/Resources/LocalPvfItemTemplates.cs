@@ -45,18 +45,30 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
         // already registered or unsupported items need no replacement dictionary.
         Dictionary<uint,LocalItemTemplate>? next=null;
         ImmutableDictionary<uint,LocalInventoryDiscardDefinition>.Builder? nextDiscard=null;
+        bool isClient110=_resources.BudgetPolicy.IsClient110;
+        var pending=new List<(uint Id,string Path,bool Equipment)>();
+        var existing=_templates;
         foreach(uint id in ids.Distinct())
         {
-            if((next??_templates).ContainsKey(id))continue;string? path=_resources.TryResolve("equipment",id);bool equipment=path is not null;path??=_resources.TryResolve("stackable",id);if(path is null)continue;
-            string definition=_resources.Text(path),hash=_resources.Hash(path);
-            if(equipment)Teleports.PrepareAura(id,definition,hash);
-            bool isClient110=_resources.BudgetPolicy.IsClient110;
+            if(existing.ContainsKey(id))continue;
+            string? path=_resources.TryResolve("equipment",id);bool equipment=path is not null;
+            path??=_resources.TryResolve("stackable",id);if(path is null)continue;
+            pending.Add((id,path,equipment));
+        }
+        if(pending.Count==0)return existing.Count;
+        (uint Id,string Path,bool Equipment,string Definition,string? Hash,LocalItemTemplate? Template) ParseOne((uint Id,string Path,bool Equipment) entry)
+        {
+            var (id,path,equipment)=entry;
+            string definition=_resources.Text(path);
+            string? lazyHash=null;
+            string Hash()=>lazyHash??=_resources.Hash(path);
             bool masteryCapsule=isClient110&&!equipment&&LocalExperienceBookResources.IsMasteryCapsule(definition);
             string cacheKind = id == LocalClient110GrowthRules.BakalWeaponEffectTicketTemplate
                 ? "ordinary-template-bakal-effect-v1" : masteryCapsule ? "ordinary-template-110-achievement-capsule-v2"
-                : isClient110 ? "ordinary-template-110-v6" : "ordinary-template";
+                : isClient110 ? "ordinary-template-110-v8" : "ordinary-template";
             var parsed=_resources.Cached(cacheKind,id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
             {
+                string hash=Hash();
                 try
                 {
                 var tokens=HasQualificationField(definition)?_resources.WeaponRequirementTokens(path):null;
@@ -73,7 +85,7 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
                         ||definition.Contains("[fatiguetime monthly delete]",StringComparison.OrdinalIgnoreCase)
                         ||definition.Contains("[trade limit]",StringComparison.Ordinal)
                             &&(definition.Contains("[expiration date]",StringComparison.Ordinal)||definition.Contains("[usable period]",StringComparison.Ordinal)))
-                    ?LocalPvfGiftItemTemplates.Parse(id,false,definition,hash,tokens):Parse(id,equipment,definition,hash,tokens);
+                    ?LocalPvfGiftItemTemplates.Parse(id,false,definition,hash,tokens):Parse(id,equipment,definition,hash,tokens,isClient110);
                 return new PreparedOrdinaryTemplate(template);
                 }
                 catch(InvalidDataException)
@@ -92,25 +104,36 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
                     return new PreparedOrdinaryTemplate(null);
                 }
             });
-            if(parsed.Template is not {} parsedTemplate)
+            return (id,path,equipment,definition,lazyHash,parsed.Template);
+        }
+        void Merge((uint Id,string Path,bool Equipment,string Definition,string? Hash,LocalItemTemplate? Template) row)
+        {
+            string? lazyHash=row.Hash;
+            string Hash()=>lazyHash??=_resources.Hash(row.Path);
+            if(row.Equipment)Teleports.PrepareAura(row.Id,row.Definition,Hash());
+            if(row.Template is not {} parsedTemplate)
             {
-                if(!equipment&&!_discard.ContainsKey(id)&&LocalPvfInventoryDiscard.ParseLegacyMainBagCompass(id,definition,hash) is {} legacyCompass)
-                    (nextDiscard??=_discard.ToBuilder())[id]=legacyCompass;
-                continue;
+                if(!row.Equipment&&!_discard.ContainsKey(row.Id)&&LocalPvfInventoryDiscard.ParseLegacyMainBagCompass(row.Id,row.Definition,Hash()) is {} legacyCompass)
+                    (nextDiscard??=_discard.ToBuilder())[row.Id]=legacyCompass;
+                return;
             }
             var prepared=WithOzmaFilmVariants(parsedTemplate);
-            if(isClient110&&definition.Contains("[archer]",StringComparison.OrdinalIgnoreCase))
+            if(isClient110&&prepared.UsableJobs!=ushort.MaxValue
+                &&CommerceResourceTexts.Block(row.Definition,"usable job").Contains("[archer]",StringComparison.OrdinalIgnoreCase))
                 prepared=prepared with {ArcherPermitted=true};
-            RememberMythology(prepared,definition);
-            (next??=new Dictionary<uint,LocalItemTemplate>(_templates))[id]=prepared;
-            if(equipment)_magicSeal.Prepare(id,definition,hash);
-            _potions.Prepare(prepared,definition,isClient110);
-            _experienceItems.Prepare(prepared,definition,isClient110);
-            _levelTickets.Prepare(prepared,definition,isClient110);
-            Teleports.Prepare(prepared,definition);
-            _fatigueItems.Prepare(prepared,definition,isClient110);
-            if(LocalPvfInventoryDiscard.Parse(prepared,definition) is {} discard)(nextDiscard??=_discard.ToBuilder())[id]=discard;
+            RememberMythology(prepared,row.Definition);
+            (next??=new Dictionary<uint,LocalItemTemplate>(_templates))[row.Id]=prepared;
+            if(row.Equipment&&row.Definition.Contains("[random option]",StringComparison.OrdinalIgnoreCase))
+                _magicSeal.Prepare(row.Id,row.Definition,Hash());
+            _potions.Prepare(prepared,row.Definition,isClient110);
+            _experienceItems.Prepare(prepared,row.Definition,isClient110);
+            _levelTickets.Prepare(prepared,row.Definition,isClient110);
+            Teleports.Prepare(prepared,row.Definition);
+            _fatigueItems.Prepare(prepared,row.Definition,isClient110);
+            if(LocalPvfInventoryDiscard.Parse(prepared,row.Definition,isClient110) is {} discard)(nextDiscard??=_discard.ToBuilder())[row.Id]=discard;
         }
+        if(pending.Count>128)ResourcePreparationBatch.Run(pending,ParseOne,Merge);
+        else foreach(var entry in pending)Merge(ParseOne(entry));
         if(nextDiscard is not null)_discard=nextDiscard.ToImmutable();
         if(next is not null)_templates=next;
         return _templates.Count;
@@ -229,7 +252,7 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
     {
         string path=_resources.Resolve(template.Kind==LocalItemKind.Stackable?"stackable":"equipment",template.TemplateId);
         string definition=_resources.Text(path);RememberMythology(template,definition);
-        if(LocalPvfInventoryDiscard.Parse(template,definition) is {} discard)
+        if(LocalPvfInventoryDiscard.Parse(template,definition,_resources.BudgetPolicy.IsClient110) is {} discard)
             _discard=_discard.SetItem(template.TemplateId,discard);
     }
     private static bool AddsGiftLifetime(LocalItemTemplate existing,LocalItemTemplate gift)
@@ -243,7 +266,7 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
     public LocalMagicSealDefinition? GetMagicSeal(uint template)=>_magicSeal.GetMagicSeal(template);
     public IEnumerable<uint> PreparedTemplateIds=>_templates.Keys;
     public static LocalItemTemplate Parse(uint id,bool equipment,string definition,string hash,
-        IReadOnlyList<LocalItemRequirementToken>? tokens=null)
+        IReadOnlyList<LocalItemRequirementToken>? tokens=null,bool isClient110=false)
     {
         definition=definition.Replace("\r","");
         if(LocalMedalInventory.GuardianGemId(id))
@@ -399,14 +422,15 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
                 "avatar gift" when ordinarySpecialWaste=>(65,120),
                 "etc" when ordinarySpecialWaste=>(65,120),
                 "town and dungeon" when portableTool=>(65,120),
-                "unlimited waste" when LocalCommunicatorResources.SupportsItem(id,definition,hash)||unlimitedOwl||bakalWeaponEffectTicket=>(65,120),
+                "unlimited waste" when LocalCommunicatorResources.SupportsItem(id,definition,hash,isClient110)||unlimitedOwl||bakalWeaponEffectTicket=>(65,120),
                 _=>throw new InvalidDataException("Stackable requires an unsupported use/detail owner")};
             first=(ushort)start;last=(ushort)end;
             kind=LocalItemKind.Stackable;limit=Integer(CommerceResourceTexts.Section(definition,"stack limit"),1,uint.MaxValue,fallback:uint.MaxValue);
         }
         var qualification=ParseQualification(definition,kind,jobsMask32,tokens,questWeapon);
+        bool archerPermitted=jobsMask32!=uint.MaxValue&&(jobsMask32&(1u<<16))!=0;
         var template=new LocalItemTemplate(id,kind,first,last,worn,limit,durability,(byte)minimum,jobs,hash)
-            {WornSlotIsNative=kind==LocalItemKind.Equipment,WeaponQualification=qualification,MonsterCard=monsterCard};
+            {WornSlotIsNative=kind==LocalItemKind.Equipment,WeaponQualification=qualification,MonsterCard=monsterCard,ArcherPermitted=archerPermitted};
         if(unlimitedOwl)template=template with {PvfGiftItem=true};
         if(monsterCard||oculusCard||!equipment && CommerceResourceTexts.Section(definition,"stackable type").Trim()=="`[enchant waste]` 0")
         {

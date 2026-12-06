@@ -21,6 +21,14 @@ public static class LocalProgressionRules
         var date=now.ToOffset(TimeSpan.FromHours(8)).AddHours(-6);
         return date.Year*10000L+date.Month*100+date.Day;
     }
+    public static TimeSpan TimeUntilNextDailyReset(DateTimeOffset now)
+    {
+        var china=now.ToOffset(TimeSpan.FromHours(8));
+        var nextDate=china.Hour>=6?china.Date.AddDays(1):china.Date;
+        var nextReset=new DateTimeOffset(nextDate.Year,nextDate.Month,nextDate.Day,6,0,0,TimeSpan.FromHours(8));
+        var remaining=nextReset-now;
+        return remaining>TimeSpan.Zero?remaining:TimeSpan.FromMilliseconds(1);
+    }
     public static LocalProgressionState RefreshFatigue(LocalProgressionState before,DateTimeOffset now)
     {
         if(before.Fatigue>before.FatigueLimit || before.FatigueDay<0)throw new InvalidDataException("Invalid saved fatigue");

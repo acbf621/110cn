@@ -32,7 +32,7 @@ public static class LocalCashCartRules
         LocalAssetGrant Grant(uint id,uint count)
         {var t=Template(id);return new(t,count,new(t.Kind==LocalItemKind.Stackable?0u:Seed(),t.MaximumDurability));}
         var ordinaryLines=cashLines.Where(row=>row.Ordinary).ToImmutableArray();
-        var cashOffers=ordinaryLines.Select(row=>catalog.ResolveCash(character,row.Commodity)).ToImmutableArray();
+        var cashOffers=ordinaryLines.Select(row=>catalog.ResolveCash(character,row.Commodity,row.CouponTemplate)).ToImmutableArray();
         if(cashLines.Select(row=>row.MileagePage).Distinct().Count()!=1
             ||cashLines.Any(row=>row.MileagePage&&!row.Ordinary)
             ||cashLines.Any(row=>!row.Ordinary&&(row.CouponTemplate!=0||row.CouponSlot!=0))

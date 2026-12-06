@@ -23,6 +23,7 @@ public sealed record LocalCashBuyCommand(ushort Seq,ImmutableArray<uint> Commodi
 {
     public LocalCashBuyCommand(ushort seq,uint commodity) : this(seq,[commodity]) { }
     public uint Commodity=>Commodities.IsDefaultOrEmpty?0:Commodities[0];
+    public bool AllowAnyDeathRevivalCoinSku {get;init;}
     public ImmutableArray<LocalCashBuySelection> Selections {get;init;}=[];
     public ImmutableArray<LocalCashBuySelection> Lines=>Selections.IsDefaultOrEmpty
         ?Commodities.Select(id=>new LocalCashBuySelection(id,0,255,0)).ToImmutableArray():Selections;
@@ -35,7 +36,10 @@ public sealed record LocalCashBuySelection(uint Commodity,byte AvatarFlag,byte A
     public bool Ordinary=>AvatarFlag==0 && AbilityId==255 && PurchaseModel is 0 or 255;
 }
 public sealed record LocalSaleInput(byte List,ushort Slot,uint Count);
-public sealed record LocalSellCommand(ushort Seq,uint Npc,uint Shop,ImmutableArray<LocalSaleInput> Rows) : LocalCommerceCommand(Seq);
+public sealed record LocalSellCommand(ushort Seq,uint Npc,uint Shop,ImmutableArray<LocalSaleInput> Rows) : LocalCommerceCommand(Seq)
+{
+    public bool AllowClient110Lists {get;init;}
+}
 public sealed record LocalDisassembleCommand(ushort Seq,byte List,ushort Tool,uint Npc,ImmutableArray<ushort> Slots) : LocalCommerceCommand(Seq)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -209,11 +213,12 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
         var published=context.Snapshot.Get<LocalAssetsSnapshot>();
         var npcStage=LocalNpcPurchaseStage.Owner;
         LocalDisassemblySource? disassemblySource=null;
+        uint openedBoxTemplate=0;
         CommandEffect Failure(LocalCommerceStatus result,string? reason=null,ushort error=4,LocalGiftFailure giftFailure=default,bool npcBagFull=false)
         {
             if(commerce is LocalNpcBuyCommand)error=npcBagFull?(ushort)4:(ushort)0;
             return new("LocalCommerce",new LocalCommerceOutcome(result,account,published,Reason:reason,Error:error)
-                {GiftFailure=giftFailure,DisassemblySource=disassemblySource,NpcPurchaseStage=commerce is not LocalNpcBuyCommand?null:result==LocalCommerceStatus.LeaseLost?LocalNpcPurchaseStage.Owner:npcStage});
+                {OpenedBoxTemplate=openedBoxTemplate,GiftFailure=giftFailure,DisassemblySource=disassemblySource,NpcPurchaseStage=commerce is not LocalNpcBuyCommand?null:result==LocalCommerceStatus.LeaseLost?LocalNpcPurchaseStage.Owner:npcStage});
         }
         if(!LocalEntryRules.Owns(account,context.SessionId))return Failure(LocalCommerceStatus.LeaseLost);
         var expectedScope = commerce switch
@@ -345,9 +350,10 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     || !cashInput.Selections.IsEmpty && (cashInput.Selections.Length!=cashInput.Commodities.Length
                         || cashInput.Selections.Where((row,i)=>row is null || row.Commodity!=cashInput.Commodities[i] || row.AvatarFlag>1).Any())))
                 throw new InvalidDataException("Commerce batch is unavailable");
-            // Native death-dialog C64 buys the single countdown coin, not a general dungeon shopping cart.
+            // Native death-dialog C64 buys a revival coin SKU (100-cap: single countdown coin 100004; 110CN: any verified [coin] SKU).
             if(deathCoin && commerce is LocalCashBuyCommand deathCash && (deathCash.Lines.Length!=1
-                || deathCash.Lines[0] is not {Commodity:100004,Ordinary:true,CouponTemplate:0,CouponSlot:0}))
+                || deathCash.Lines[0] is not {Ordinary:true,CouponTemplate:0,CouponSlot:0}
+                || !deathCash.AllowAnyDeathRevivalCoinSku && deathCash.Lines[0].Commodity!=100004))
                 throw new InvalidDataException("Death purchase requires the single countdown revival coin");
             DateTimeOffset seriaTime=default;
             if(commerce is LocalNpcBuyCommand {Npc:2,Shop:15,Template:LocalSeriaExchangeRules.Product})
@@ -367,7 +373,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             LocalPremiumPurchase? premiumPurchase=null;
             LocalSkillStylePurchase? skillStylePurchase=null;
             LocalCommerceStatus status;ImmutableArray<(long Mail,long Claim)> claims=[];long mailId=0;bool refreshPets=false;
-            uint openedBoxTemplate=0;var giftAttachments=ImmutableDictionary<uint,byte>.Empty;
+            var giftAttachments=ImmutableDictionary<uint,byte>.Empty;
             ImmutableArray<LocalGiftBoxReward> giftRewards=[];
             ImmutableArray<LocalAssetDebit> giftDebits=[];
             LocalContractGrantProof? contractGrant=null;
@@ -388,7 +394,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     next=LocalAccountCargoUpgradeRules.Plan(account,before,cargo.Open,catalog.AccountCargo??throw new InvalidDataException("Account cargo resource is unavailable"));
                     status=LocalCommerceStatus.AccountCargoUpgraded;break;
                 case LocalInventoryDiscardCommand discard:
-                    next=LocalInventoryDiscardRules.Plan(account,before,discard,templates);status=LocalCommerceStatus.InventoryDiscarded;break;
+                    next=LocalInventoryDiscardRules.PlanWithCharacter(account,before,discard,templates,out nextCharacter);status=LocalCommerceStatus.InventoryDiscarded;break;
                 case LocalEquipmentRepairCommand repair:
                     next=LocalEquipmentRepairRules.Plan(account,before,repair,repairCatalog);status=LocalCommerceStatus.EquipmentRepaired;break;
                 case LocalGoldExpansionCommand expansion:
@@ -551,7 +557,9 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     var cashLines=cash.Lines;
                     var ordinaryLines=cashLines.Where(row=>row.Ordinary).ToImmutableArray();
                     var cashOffers=ordinaryLines.Select(row=>catalog.ResolveCash(character,row.Commodity,row.CouponTemplate)).ToImmutableArray();
-                    if(deathCoin && cashOffers[0] is not {RevivalCoins:true,TemplateId:1,Count:1})
+                    if(deathCoin && (cashOffers[0] is not {RevivalCoins:true,TemplateId:1}
+                        || cashOffers[0].Count==0
+                        || !cash.AllowAnyDeathRevivalCoinSku && cashOffers[0].Count!=1))
                         throw new InvalidDataException("Countdown product is not a single revival coin");
                     if(cashOffers.Where((offer,i)=>offer.Commodity!=ordinaryLines[i].Commodity || offer.Count==0
                         ||!offer.MileageOnly&&!offer.NativeFreePointOnly&&(offer.Cera==0&&offer.Gold==0||offer.Cera!=0&&offer.Gold!=0)).Any())
@@ -616,14 +624,47 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     if(dungeonRoom is null)catalog.RequireSale(townCharacter!,sale.Npc,sale.Shop);
                     if(sale.Rows.IsDefault || sale.Rows.Length is <1 or >255 || sale.Rows.Select(r=>(r.List,r.Slot)).Distinct().Count()!=sale.Rows.Length)throw new InvalidDataException("Sale sources invalid or repeated");
                     var debits=ImmutableArray.CreateBuilder<LocalAssetDebit>();long credit=0;
+                    var specialItems=nextCharacter.Gameplay.SpecialAssets.Items;
+                    bool specialChanged=false;
                     foreach(var line in sale.Rows)
                     {
-                        if(line.List!=0 || line.Count==0)throw new InvalidDataException("Sale requires ordinary inventory");
-                        var row=LocalItemRules.All(before).SingleOrDefault(a=>a.Location==0 && a.Slot==line.Slot)??throw new InvalidDataException("Sale source is absent");
-                        if(line.Count>row.Count || row.Template.Kind!=LocalItemKind.Stackable && line.Count!=1)throw new InvalidDataException("Sale amount exceeds source quantity");
-                        credit=checked(credit+(long)catalog.SalePrice(row)*line.Count);debits.Add(new(row.InstanceId,line.Count,row));
+                        if(line.Count==0)throw new InvalidDataException("Sale requires positive quantity");
+                        if(line.List==0)
+                        {
+                            var row=LocalItemRules.All(before).SingleOrDefault(a=>a.Location==0 && a.Slot==line.Slot)??throw new InvalidDataException("Sale source is absent");
+                            if(line.Count>row.Count || row.Template.Kind!=LocalItemKind.Stackable && line.Count!=1)throw new InvalidDataException("Sale amount exceeds source quantity");
+                            credit=checked(credit+(long)catalog.SalePrice(row)*line.Count);debits.Add(new(row.InstanceId,line.Count,row));
+                        }
+                        else if(sale.AllowClient110Lists && line.List==7 && line.Slot is >=160 and <=215)
+                        {
+                            // 110CN 宠物装备存放在 SpecialAssets (location=7, slot 160..215)
+                            var artifact=specialItems.SingleOrDefault(a=>a.Location==7 && a.Slot==line.Slot && a.Template.Kind==LocalSpecialItemKind.PetArtifact)
+                                ??throw new InvalidDataException("Sale source is absent");
+                            if(line.Count!=1)throw new InvalidDataException("Sale amount exceeds source quantity");
+                            if(artifact.Attributes.Locked)throw new InvalidDataException("Locked item cannot be sold");
+                            credit=checked(credit+(long)catalog.SalePrice(artifact.Template.TemplateId));
+                            specialItems=specialItems.Remove(artifact);
+                            specialChanged=true;
+                        }
+                        else if(sale.AllowClient110Lists && line.List==7 && line.Slot is >=216 and <=271)
+                        {
+                            // 110CN 宠物消耗品存放在 LocalAssetsSnapshot (location=7, slot 216..271)
+                            var row=LocalItemRules.All(before).SingleOrDefault(a=>a.Location==7 && a.Slot==line.Slot)??throw new InvalidDataException("Sale source is absent");
+                            if(line.Count>row.Count || row.Template.Kind!=LocalItemKind.Stackable && line.Count!=1)throw new InvalidDataException("Sale amount exceeds source quantity");
+                            credit=checked(credit+(long)catalog.SalePrice(row)*line.Count);debits.Add(new(row.InstanceId,line.Count,row));
+                        }
+                        else
+                        {
+                            throw new InvalidDataException("Sale requires ordinary inventory");
+                        }
                     }
-                    next=LocalAssetMutations.PlanChange(account,before,debits.ToImmutable(),[],new(Gold:credit));status=LocalCommerceStatus.Sold;break;
+                    if(specialChanged)
+                    {
+                        var updatedSpecial=nextCharacter.Gameplay.SpecialAssets with {Items=specialItems};
+                        LocalSpecialAssetsRules.Validate(updatedSpecial);
+                        nextCharacter=nextCharacter with {Gameplay=nextCharacter.Gameplay with {SpecialAssets=updatedSpecial}};
+                    }
+                    next=LocalAssetMutations.PlanChange(account,before,debits.ToImmutable(),[],new(Gold:credit),nextCharacter:specialChanged?nextCharacter:null);status=LocalCommerceStatus.Sold;break;
                 case LocalDisassembleCommand dis:
                     catalog.RequireDisassembly(townCharacter!,dis.Npc);
                     if(dis.List!=0 || dis.Tool!=ushort.MaxValue || dis.Slots.IsDefault || dis.Slots.Length is <1 or >56 || dis.Slots.Distinct().Count()!=dis.Slots.Length)

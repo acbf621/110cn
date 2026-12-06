@@ -25,7 +25,7 @@ public sealed record LocalCommunicatorOutcome(LocalCommunicatorStatus Result,Loc
 public static class LocalCommunicatorRules
 {
     public const ushort QuestId=12122;
-    public const uint ItemId=10312154,Action=239;
+    public const uint ItemId=10312154,Action=239,Client110Action=236;
     private const string Result="communicator-use:v1";
     private sealed record Fact(ushort Character,ushort Quest,string QuestHash,string ItemHash,string SceneHash,
         Guid Instance,ushort Slot,LocalTownPoint Origin,LocalTownPoint Destination,long UsedAt);
@@ -38,7 +38,7 @@ public static class LocalCommunicatorRules
         &&Hash(q.Hash)&&Hash(target.ItemHash)&&Hash(target.SceneHash)
         &&q.NpcRangeTarget is {NpcId:100000198,Town:76,Area:0,X:1916,Y:292} npc&&Hash(npc.ResourceHash);
     private static bool Hash(string value)=>value is {Length:64}&&value.All(Uri.IsHexDigit);
-    public static bool ValidRequest(LocalCommunicatorCommand c)=>c.List==0&&c.Action==Action&&c.Reserved==0&&c.Argument0==0&&c.Argument1==0;
+    public static bool ValidRequest(LocalCommunicatorCommand c)=>c.List==0&&c.Action is Action or Client110Action&&c.Reserved==0&&c.Argument0==0&&c.Argument1==0;
     public static void ValidateActive(LocalQuestDefinition q,LocalActiveQuest active)
     {
         if(!Supported(q)||active.ObjectiveHash!=q.Hash||active.Remaining.IsDefault||active.Remaining.Length!=1||active.Remaining[0]>1
@@ -106,7 +106,7 @@ public static class LocalCommunicatorRules
     }
     public static void RequireScene(LocalCharacter c,LocalQuestDefinition q,ILocalTownRoutes? towns)
     {
-        if(!Supported(q)||c.Level<96||c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12121)==0
+        if(!Supported(q)||c.Level<93||c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12121)==0
             ||c.Town!=76||c.Area!=0||towns is null||!towns.AllowsPosition(c,LocalTownRules.Point(c))
             ||!towns.HasNpc(c,q.NpcRangeTarget!))throw new InvalidDataException("Communicator meeting requires the qualified airship NPC scene");
     }
@@ -120,7 +120,7 @@ public static class LocalCommunicatorRules
     {
         var c=account.Selected??throw new InvalidDataException("No selected communicator character");
         LocalAssetsRules.Validate(before,account);
-        if(!Supported(q)||!ValidRequest(request)||account.Phase!=LocalEntryPhase.TownReady||c.Level<96||!c.Gameplay.Initialized
+        if(!Supported(q)||!ValidRequest(request)||account.Phase!=LocalEntryPhase.TownReady||c.Level<93||!c.Gameplay.Initialized
             ||c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12121)==0||c.Town==76||towns.IsRoom(c.Town,c.Area)
             ||!towns.AllowsPosition(c,LocalTownRules.Point(c))||!towns.AllowsPosition(c,q.CommunicatorTarget!.Arrival))
             throw new InvalidDataException("Communicator origin, target or prerequisite is not qualified");
@@ -130,7 +130,7 @@ public static class LocalCommunicatorRules
     {
         var c=account.Selected!;
         if(!Supported(q)||!ValidRequest(request)||!before.Current(account)||account.Phase!=LocalEntryPhase.TownReady
-            ||c.Level<96||!c.Gameplay.Initialized||c.Town==76||c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12121)==0
+            ||c.Level<93||!c.Gameplay.Initialized||c.Town==76||c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12121)==0
             ||towns.IsRoom(c.Town,c.Area)||!towns.AllowsPosition(c,LocalTownRules.Point(c))
             ||!towns.AllowsPosition(c,q.CommunicatorTarget!.Arrival)||now<=0||c.Gameplay.CommunicatorUsedAt<0
             ||c.Gameplay.CommunicatorUsedAt!=0&&(now<c.Gameplay.CommunicatorUsedAt||now-c.Gameplay.CommunicatorUsedAt<3000))
@@ -142,7 +142,7 @@ public static class LocalCommunicatorRules
         else ValidateActive(q,active);
         var item=LocalItemRules.All(before).SingleOrDefault(i=>i.Location==request.List&&i.Slot==request.Slot);
         if(item is null||item.Template.TemplateId!=ItemId||item.Template.Kind!=LocalItemKind.Stackable
-            ||item.Template.ResourceHash!=q.CommunicatorTarget!.ItemHash||item.Template.MinimumLevel!=96||item.Count!=1
+            ||item.Template.ResourceHash!=q.CommunicatorTarget!.ItemHash||item.Template.MinimumLevel is not (93 or 96)||item.Count!=1
             ||item.Template.StackLimit!=1||item.Template.FirstBagSlot!=65||item.Template.LastBagSlot!=120||item.Template.UsableJobs!=ushort.MaxValue
             ||item.InstanceId==Guid.Empty||item.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000||item.Attributes.Locked)
             throw new InvalidDataException("Communicator slot does not contain its frozen usable item");

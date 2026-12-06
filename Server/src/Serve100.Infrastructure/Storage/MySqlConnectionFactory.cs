@@ -1,14 +1,19 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Diagnostics;
 using MySqlConnector;
 
 namespace Serve100.Infrastructure.Storage;
+
+internal readonly record struct MySqlSlowEvent(string Stage, long ElapsedMilliseconds, string? Detail);
 
 internal sealed class MySqlConnectionFactory
 {
     private readonly string _pooledConnectionString;
     private readonly string _dedicatedConnectionString;
     private readonly ConcurrentDictionary<int, byte> _validatedServerThreads = new();
+    private Action<MySqlSlowEvent>? _slowDiagnostic;
+    private long _slowThresholdMilliseconds = 500;
 
     public MySqlConnectionFactory(string connectionString, string database, Guid serverUuid)
     {
@@ -81,6 +86,26 @@ internal sealed class MySqlConnectionFactory
     internal bool PooledConnectionReset => new MySqlConnectionStringBuilder(_pooledConnectionString).ConnectionReset;
     internal bool DedicatedConnectionReset => new MySqlConnectionStringBuilder(_dedicatedConnectionString).ConnectionReset;
 
+    internal void AttachSlowDiagnostic(Action<MySqlSlowEvent>? handler, long thresholdMilliseconds = 500)
+    {
+        if (thresholdMilliseconds < 0)
+            throw new ArgumentOutOfRangeException(nameof(thresholdMilliseconds));
+        Volatile.Write(ref _slowThresholdMilliseconds, thresholdMilliseconds);
+        Volatile.Write(ref _slowDiagnostic, handler);
+    }
+
+    internal void ObserveSlow(string stage, long startTimestamp, string? detail = null)
+    {
+        var handler = Volatile.Read(ref _slowDiagnostic);
+        if (handler is null)
+            return;
+        long elapsedMs = (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+        if (elapsedMs < Volatile.Read(ref _slowThresholdMilliseconds))
+            return;
+        try { handler(new MySqlSlowEvent(stage, elapsedMs, detail)); }
+        catch { /* 诊断日志绝不反向干扰业务事务或连接池状态。 */ }
+    }
+
     public static bool SupportsVersion(string version, string comment)
     {
         if (!comment.StartsWith("MySQL ", StringComparison.OrdinalIgnoreCase))
@@ -93,6 +118,7 @@ internal sealed class MySqlConnectionFactory
 
     public async Task<MySqlConnection> OpenAsync(CancellationToken token, bool dedicated = false)
     {
+        long started = Stopwatch.GetTimestamp();
         var connection = new MySqlConnection(dedicated ? _dedicatedConnectionString : _pooledConnectionString);
         int serverThread = 0;
         try
@@ -100,7 +126,10 @@ internal sealed class MySqlConnectionFactory
             await connection.OpenAsync(token);
             serverThread = connection.ServerThread;
             if (!dedicated && serverThread > 0 && _validatedServerThreads.ContainsKey(serverThread))
+            {
+                ObserveSlow("open_connection", started, Database);
                 return connection;
+            }
             using var command = connection.CreateCommand();
             // Both statements use one COM_QUERY. The batch can only change this
             // connection's session settings even when the identity is rejected;
@@ -130,6 +159,7 @@ internal sealed class MySqlConnectionFactory
                     _validatedServerThreads.Clear();
                 _validatedServerThreads[serverThread] = 1;
             }
+            ObserveSlow(dedicated ? "open_dedicated" : "open_connection", started, Database);
             return connection;
         }
         catch (MySqlException error)

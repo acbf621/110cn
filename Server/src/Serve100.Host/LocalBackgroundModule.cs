@@ -5,6 +5,8 @@ namespace Serve100.Host;
 
 public static class LocalBackgroundModule
 {
+    public static IFrameHandler CreateSelectionHandler()=>new Selection();
+    public static IFrameHandler WrapCharacterList(IFrameHandler inner)=>new Wrapper(inner,LocalEntryPackets.ListOpcode);
     public static IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> Routes(IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> inner)
     {
         foreach(var route in inner)

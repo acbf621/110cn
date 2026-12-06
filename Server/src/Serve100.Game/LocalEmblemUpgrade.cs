@@ -41,16 +41,15 @@ public static class LocalEmblemUpgradeRules
         var ticket=inventory.SingleOrDefault(row=>row.Location==0&&row.Slot==request.TicketSlot)
             ??throw new InvalidDataException("Emblem upgrade ticket slot is empty");
         if(target.Template.Kind!=LocalItemKind.Equipment||target.Raw119.Length!=119
-            ||target.Attributes.Locked||target.Attributes.ExpiresAt is {} targetEnd&&targetEnd<=now)
+            ||target.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(target,now))
             throw new InvalidDataException("Emblem upgrade target must be unlocked equipment");
         LocalEmblemRules.RequireEmblemSource(material,now);
-        if(material.Template.ResourceExpiration is {} materialEnd&&materialEnd<=now
+        if(LocalFixedExpirationPolicy.EffectiveResourceExpiration(material.Template) is {} materialEnd&&materialEnd<=now
             ||!catalog.IsTicket(ticket.Template.TemplateId))
             throw new InvalidDataException("Emblem upgrade material or ticket is unavailable");
         if(ticket.Template.TemplateId!=TicketTemplate
             ||ticket.Template.Kind!=LocalItemKind.Stackable||ticket.Count==0||ticket.InstanceId==Guid.Empty
-            ||ticket.Template.ResourceExpiration is {} ticketEnd&&ticketEnd<=now
-            ||ticket.Attributes.Locked||ticket.Attributes.ExpiresAt is {} ticketExpiry&&ticketExpiry<=now
+            ||ticket.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(ticket,now)
             ||character.Level<ticket.Template.MinimumLevel||!LocalItemRules.PermitsJob(ticket.Template.UsableJobs,character.Job))
             throw new InvalidDataException("Emblem upgrade ticket is locked, expired or ineligible");
         int sockets=target.Raw119[60];

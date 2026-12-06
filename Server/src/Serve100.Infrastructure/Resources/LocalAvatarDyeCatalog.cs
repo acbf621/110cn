@@ -60,15 +60,18 @@ public sealed class LocalAvatarDyeCatalog : ILocalAvatarDyeCatalog
                 var foundDyes=new Dictionary<uint,LocalAvatarDyeDefinition>();
                 var foundTargets=new Dictionary<uint,LocalAvatarDyeTarget>();
                 var foundUnavailable=new Dictionary<uint,string>();
-                foreach(uint id in pending)
+                (uint Id,LocalAvatarDyeDefinition? Dye,LocalAvatarDyeTarget? Target,string? Unavailable) ParseOne(uint id)
                 {
+                    LocalAvatarDyeDefinition? dye=null;
+                    LocalAvatarDyeTarget? target=null;
+                    string? error=null;
                     if(stackables.GetValueOrDefault((long)id) is {} sourcePath)
                     {
                         string text=_resources.Text(sourcePath);
                         if(text.Contains("`[dye]`",StringComparison.Ordinal)
                             &&new GiftResourceScript(text).Fields.Any(f=>f.Name=="stackable type"&&f.Value=="`[dye]` 0"))
-                            try{foundDyes[id]=ParseDye(id,text,_resources.Hash(sourcePath));}
-                            catch(InvalidDataException ex){foundUnavailable[id]="Dye source: "+ex.Message;}
+                            try{dye=ParseDye(id,text,_resources.Hash(sourcePath));}
+                            catch(InvalidDataException ex){error="Dye source: "+ex.Message;}
                     }
                     if(equipment.GetValueOrDefault((long)id) is {} targetPath)
                     {
@@ -77,15 +80,24 @@ public sealed class LocalAvatarDyeCatalog : ILocalAvatarDyeCatalog
                             try
                             {
                                 if(AvatarType(CommerceResourceTexts.Section(text,"equipment type").Trim()) is not null)
-                                    foundTargets[id]=ParseTarget(id,text,_resources.Hash(targetPath));
+                                    target=ParseTarget(id,text,_resources.Hash(targetPath));
                             }
-                            catch(InvalidDataException ex){foundUnavailable[id]="Dye target: "+ex.Message;}
+                            catch(InvalidDataException ex){error="Dye target: "+ex.Message;}
                     }
+                    return (id,dye,target,error);
                 }
+                void Merge((uint Id,LocalAvatarDyeDefinition? Dye,LocalAvatarDyeTarget? Target,string? Unavailable) row)
+                {
+                    if(row.Dye is not null)foundDyes[row.Id]=row.Dye;
+                    if(row.Target is not null)foundTargets[row.Id]=row.Target;
+                    if(row.Unavailable is not null)foundUnavailable[row.Id]=row.Unavailable;
+                }
+                if(pending.Count>128)ResourcePreparationBatch.Run(pending,ParseOne,Merge);
+                else foreach(uint id in pending)Merge(ParseOne(id));
                 return new(foundDyes,foundTargets,foundUnavailable);
             }
             var batch=pending.Count>1
-                ?_resources.Cached("avatar-dye-catalog-v1",CommerceResourceTexts.KeyHash(pending),ParsePending)
+                ?_resources.Cached("avatar-dye-catalog-v1",CommerceResourceTexts.KeyHash(pending),ParsePending,replaceCategory:pending.Count>=4096)
                 :ParsePending();
             if(batch.Dyes.Count>0)
             {

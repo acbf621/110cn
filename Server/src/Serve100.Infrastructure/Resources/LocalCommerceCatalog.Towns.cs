@@ -155,34 +155,63 @@ public sealed partial class LocalCommerceCatalog
                 }
                 string? failure=null;
                 uint? textureTab=TextureShopTab(npc,shop);
+                var jobProductLists=new List<(byte Job,long[] Ids)>(jobLimit);
+                var newItems=new List<uint>();
+                var seenNew=new HashSet<uint>();
                 for(byte job=0;job<jobLimit;job++)
                 {
                     long[] ids;
                     try{ids=_resources.Cached(isClient110?"shop-products-110":"shop-products",resolvedShopPath+"|"+job.ToString(CultureInfo.InvariantCulture)+"|texture:"+textureTab,
                         ()=>new PreparedShopProducts(LocalPvfNpcShopCatalog.ParseProducts(shopScript,job,textureTab,isClient110).ToArray())).Values;}
                     catch(InvalidDataException ex){failure=ex.Message;break;}
+                    jobProductLists.Add((job,ids));
                     foreach(long id in ids)
                     {
                         uint item=(uint)id;
                         if(SeriaExchange?.Product.TemplateId==item&&owner==2&&shop==15)continue;
-                        if(!products.TryGetValue(item,out var product))
+                        if(!products.ContainsKey(item)&&seenNew.Add(item))newItems.Add(item);
+                    }
+                }
+                if(newItems.Count>0)
+                {
+                    (uint Item,LocalNpcOffer? Offer,Dictionary<uint,LocalItemTemplate>? Templates,string? Failure) ParseProduct(uint item)
+                    {
+                        var localTemplates=new Dictionary<uint,LocalItemTemplate>();
+                        LocalNpcOffer? product=null;
+                        string? err=null;
+                        try
                         {
                             try
                             {
-                                try
-                                {
-                                    var offer=shops.ReadProduct(id);
-                                    product=UpgradeNpcPurchase(new(item,checked((uint)offer.UnitPrice),offer.Equipment),purchaseTemplates);
-                                }
-                                catch(InvalidDataException)
-                                {
-                                    product=ReadNpcPurchase(item,purchaseTemplates);
-                                }
+                                var offer=shops.ReadProduct(item);
+                                product=UpgradeNpcPurchase(new(item,checked((uint)offer.UnitPrice),offer.Equipment),localTemplates);
                             }
-                            catch(InvalidDataException ex){productFailures[item]=ex.Message;}
-                            catch(FileNotFoundException){productFailures[item]="An offered item resource is unavailable";}
-                            products.Add(item,product);
+                            catch(InvalidDataException)
+                            {
+                                product=ReadNpcPurchase(item,localTemplates);
+                            }
                         }
+                        catch(InvalidDataException ex){err=ex.Message;}
+                        catch(FileNotFoundException){err="An offered item resource is unavailable";}
+                        return (item,product,localTemplates.Count>0?localTemplates:null,err);
+                    }
+                    void MergeProduct((uint Item,LocalNpcOffer? Offer,Dictionary<uint,LocalItemTemplate>? Templates,string? Failure) res)
+                    {
+                        if(res.Failure is not null)productFailures[res.Item]=res.Failure;
+                        if(res.Templates is not null)
+                            foreach(var kv in res.Templates)purchaseTemplates.TryAdd(kv.Key,kv.Value);
+                        products.Add(res.Item,res.Offer);
+                    }
+                    if(newItems.Count>64)ResourcePreparationBatch.Run(newItems,ParseProduct,MergeProduct);
+                    else foreach(uint item in newItems)MergeProduct(ParseProduct(item));
+                }
+                foreach(var (job,ids) in jobProductLists)
+                {
+                    foreach(long id in ids)
+                    {
+                        uint item=(uint)id;
+                        if(SeriaExchange?.Product.TemplateId==item&&owner==2&&shop==15)continue;
+                        var product=products.GetValueOrDefault(item);
                         if(product is null)
                         {
                             if(reportedProducts.Add((owner,shop,item)))

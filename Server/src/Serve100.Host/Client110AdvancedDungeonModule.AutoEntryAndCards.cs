@@ -339,12 +339,14 @@ public static partial class Client110AdvancedDungeonModule
                             entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 3, entry.Sequence, LocalDungeonPackets.State(memberChar.Id)));
                     }
                 }
+                byte? entrySlot = scope.Roster?.Members
+                    .FirstOrDefault(member => member.Identity.Session.Id == entry.Context.Session.Id)?.Slot;
                 if (scope.Roster is not null)
                     entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 26, entry.Sequence, LocalPartyP2pPackets.Host(scope.LeaderSlot)));
 
                 entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 27, entry.Sequence, Client110DungeonPackets.EmptyN27()));
                 await Client110DungeonModule.SendEntryCoreAsync(
-                    entry.Entered!, capture, entry.Sequence, acknowledgeEntry: false, token);
+                    entry.Entered!, capture, entry.Sequence, acknowledgeEntry: false, token, recipientSlot: entrySlot);
                 if (scope.IsMultiMemberParty)
                 {
                     foreach (var member in scope.OnlineMembers)

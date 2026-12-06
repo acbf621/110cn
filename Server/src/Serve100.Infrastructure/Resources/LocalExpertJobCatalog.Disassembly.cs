@@ -26,15 +26,22 @@ public sealed partial class LocalExpertJobCatalog
             {
                 var parsed=new List<LocalExpertJobDisassemblyEquipment>(pending.Count);
                 var errors=new Dictionary<uint,string>();
-                foreach(var (id,path) in pending)
+                (uint Id,LocalExpertJobDisassemblyEquipment? Item,string? Error) ParseOne((uint Id,string Path) row)
                 {
-                    try{parsed.Add(ParseDisassemblyEquipment(id,_read(path)));}
-                    catch(InvalidDataException error){errors.Add(id,error.Message);}
+                    try{return (row.Id,ParseDisassemblyEquipment(row.Id,_read(row.Path)),null);}
+                    catch(InvalidDataException error){return (row.Id,null,error.Message);}
                 }
+                void Merge((uint Id,LocalExpertJobDisassemblyEquipment? Item,string? Error) res)
+                {
+                    if(res.Item is not null)parsed.Add(res.Item);
+                    else if(res.Error is not null)errors.Add(res.Id,res.Error);
+                }
+                if(pending.Count>128)ResourcePreparationBatch.Run(pending,ParseOne,Merge);
+                else foreach(var row in pending)Merge(ParseOne(row));
                 return new(parsed.ToArray(),errors);
             }
             var batch=_provider is not null&&pending.Count>1
-                ?_provider.Cached("expert-job-disassembly-v1",PvfResourceProvider.KeyHash(pending.Select(row=>row.Id)),ParsePending)
+                ?_provider.Cached("expert-job-disassembly-v1",PvfResourceProvider.KeyHash(pending.Select(row=>row.Id)),ParsePending,replaceCategory:pending.Count>=4096)
                 :ParsePending();
             foreach(var item in batch.Items)equipment.Add(item.TemplateId,item);
             foreach(var (id,reason) in batch.Rejected)rejected.Add(id,reason);

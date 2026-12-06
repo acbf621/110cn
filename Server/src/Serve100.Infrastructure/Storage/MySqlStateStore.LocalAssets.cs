@@ -36,7 +36,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 ?OrdinaryMoveScope(expected,before,character,next,scene is not null):ScopedAssetRead.Full);
     public ValueTask<IPreparedLocalAssetsWrite> PrepareAncientHeroLuckyBoxAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,
         LocalAncientHeroLuckyBoxPlan plan,ILocalTownRoutes towns,CancellationToken token)
-        =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,luckyBox:plan,luckyBoxTowns:towns,contractGrant:plan.ContractGrant);
+        =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,luckyBox:plan,luckyBoxTowns:towns,contractGrant:plan.ContractGrant,townScene:plan.TownScene);
     public ValueTask<IPreparedLocalAssetsWrite> PreparePetCareAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalPetCarePlan plan,CancellationToken token)
         =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,petCare:plan,townScene:plan.TownScene);
     public ValueTask<IPreparedLocalAssetsWrite> PreparePetGrowthAsync(LocalAccountSnapshot expected,
@@ -143,8 +143,14 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,cargoStageGift:plan,townScene:plan.TownScene);
     public ValueTask<IPreparedLocalAssetsWrite> PrepareQualityBoxAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalQualityBoxPlan plan,CancellationToken token)
         =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,qualityBox:plan,townScene:plan.TownScene);
+    private Client110ExchangePaymentItemCatalog? _exchangePaymentItemCatalog;
+    internal void SetClient110ExchangePaymentItemCatalog(Client110ExchangePaymentItemCatalog? catalog)
+        => _exchangePaymentItemCatalog = catalog;
+
     public ValueTask<IPreparedLocalAssetsWrite> PrepareClient110GrowthAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalClient110GrowthPlan plan,CancellationToken token)
         =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,client110Growth:plan);
+    public ValueTask<IPreparedLocalAssetsWrite> PrepareClient110ExchangePaymentItemAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,Client110ExchangePaymentItemPlan plan,CancellationToken token)
+        =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,client110ExchangePaymentItem:plan);
     public ValueTask<IPreparedLocalAssetsWrite> PrepareAvatarAbilityChangeAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalAvatarAbilityChangePlan plan,CancellationToken token)
         =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,avatarAbility:plan,townScene:plan.TownScene);
     public ValueTask<IPreparedLocalAssetsWrite> PrepareSkillStyleCartAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,
@@ -207,7 +213,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         LocalCollectBoxPlan? collection=null,ILocalCollectBoxes? collectionCatalog=null,LocalCrystalSelectionPlan? crystalSelection=null,LocalEquipmentDurabilityPlan? durability=null,LocalSkillStylePurchase? skillStyle=null,LocalTeleportPlan? teleport=null,LocalAvatarAbilityChangePlan? avatarAbility=null,
         LocalAvatarCompoundPlan? compound=null,LocalAbsoluteAvatarPlan? absoluteCompound=null,LocalUniqueAvatarPlan? uniqueAvatar=null,
         LocalAvatarDrillPlan? drill=null,LocalAvatarConversionPlan? conversion=null,LocalAvatarDisassemblyPlan? avatarDisassembly=null,LocalEmblemCompoundPlan? emblemCompound=null,LocalAuraSkinPlan? auraSkin=null,
-        LocalQualityBoxPlan? qualityBox=null,LocalClient110GrowthPlan? client110Growth=null,LocalContainerCouponPlan? containerCoupon=null,LocalCargoStageGiftPlan? cargoStageGift=null,LocalSeriaExchangeProof? seriaPurchase=null,ILocalCommerceCatalog? seriaCatalog=null,LocalNpcTradeProof? npcPurchase=null,ILocalCommerceCatalog? npcCatalog=null,LocalAvatarCloneMovePlan? cloneMove=null,LocalAccountCargoGoldCommand? accountCargoGold=null,
+        LocalQualityBoxPlan? qualityBox=null,LocalClient110GrowthPlan? client110Growth=null,Client110ExchangePaymentItemPlan? client110ExchangePaymentItem=null,LocalContainerCouponPlan? containerCoupon=null,LocalCargoStageGiftPlan? cargoStageGift=null,LocalSeriaExchangeProof? seriaPurchase=null,ILocalCommerceCatalog? seriaCatalog=null,LocalNpcTradeProof? npcPurchase=null,ILocalCommerceCatalog? npcCatalog=null,LocalAvatarCloneMovePlan? cloneMove=null,LocalAccountCargoGoldCommand? accountCargoGold=null,
         LocalEmblemPlan? emblem=null,LocalEquipmentEmblemPlan? equipmentEmblem=null,LocalEquipmentSocketPlan? equipmentSocket=null,LocalEmblemUpgradePlan? emblemUpgrade=null,
         LocalContractGrantProof? contractGrant=null,LocalTutorialCompletionPlan? tutorial=null,LocalMileageItemPlan? mileageItem=null,LocalMidsummer2021Plan? midsummer=null,LocalDamageFontPlan? damageFont=null,LocalEpicDesignPlan? epicDesign=null,LocalAuraEmblemMovePlan? auraEmblemMove=null,LocalBackgroundUnlockPlan? backgroundUnlock=null,
         MySqlWriteTransaction? sharedWrite=null,LocalWeiyangMovePlan? weiyangMove=null,Action<LocalAccountSnapshot,LocalAssetsSnapshot>? weiyangProof=null,
@@ -219,7 +225,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         LocalAdventurePurchasePlan? adventurePurchase=null,LocalAdventurePurchaseRules? adventurePurchaseRules=null,LocalAradMutation? arad=null,
         LocalAccountStoryPlan? accountStory=null,LocalEpicBookSelection? epicBook=null,ILocalCommerceCatalog? epicBookCatalog=null,LocalCardUpgradePlan? cardUpgrade=null,
         LocalInventoryAction? inventoryAction=null,LocalMedalGemEquipPlan? medalGem=null,
-        LocalClient110AccountFlagPlan? accountFlag=null,Client110AccountFlagCatalog? accountFlagCatalog=null)
+        LocalClient110AccountFlagPlan? accountFlag=null,Client110AccountFlagCatalog? accountFlagCatalog=null,
+        bool allowAccountCargoUpgrade=false)
     {
         LocalAssetsRules.Validate(before,expected);
         if(accountStory is not null)LocalAccountStoryRules.ValidatePlan(expected,before,accountStory);
@@ -330,6 +337,11 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(cargoStageGift is not null)LocalCargoStageGiftRules.ValidatePlan(expected,before,cargoStageGift);
         if(qualityBox is not null)LocalQualityBoxRules.ValidatePlan(expected,before,qualityBox);
         if(client110Growth is not null)LocalClient110GrowthRules.ValidatePlan(expected,before,client110Growth);
+        if(client110ExchangePaymentItem is not null)
+        {
+            if(_exchangePaymentItemCatalog is not {} exchangeCatalog)throw new InvalidDataException("Exchange payment item catalog is unavailable");
+            Client110ExchangePaymentItemRules.ValidatePlan(expected,before,client110ExchangePaymentItem,exchangeCatalog);
+        }
         if(teleport is not null)LocalTeleportRules.Validate(expected,before,teleport);
         if(avatarAbility is not null)LocalAvatarAbilityChangeRules.ValidatePlan(expected,before,avatarAbility);
         if(durability is not null)LocalEquipmentDurabilityRules.ValidatePlan(expected,before,durability);
@@ -413,7 +425,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(epicDesign is not null)verifiedAssets=LocalEpicDesignRules.RestoreTarget(before,verifiedAssets,epicDesign);
         if(durability is not null)verifiedAssets=LocalEquipmentDurabilityRules.RestoreTarget(before,verifiedAssets,durability);
         if(accountCargoGold is not null)verifiedAssets=verifiedAssets with {AccountCargoGold=before.AccountCargoGold};
-        if(accountCargoOpen is not null)verifiedAssets=verifiedAssets with {AccountCargoCapacity=before.AccountCargoCapacity};
+        if(accountCargoOpen is not null||allowAccountCargoUpgrade)verifiedAssets=verifiedAssets with {AccountCargoCapacity=before.AccountCargoCapacity};
         if(compound is not null)verifiedCharacter=LocalAvatarDyeRules.RestoreDetails(verifiedCharacter,expected.Selected!);
         if(absoluteCompound is not null)verifiedCharacter=LocalAvatarDyeRules.RestoreDetails(verifiedCharacter,expected.Selected!);
         if(uniqueAvatar is not null)verifiedCharacter=LocalAvatarDyeRules.RestoreDetails(verifiedCharacter,expected.Selected!);
@@ -423,7 +435,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(avatarDisassembly is not null)verifiedCharacter=LocalAvatarDyeRules.RestoreDetails(verifiedCharacter,expected.Selected!);
         if(uniqueAvatar is not null)verifiedAssets=verifiedAssets with {UniqueAvatarGauge=before.UniqueAvatarGauge};
         if(weiyangMove is not null||weiyangProof is not null||playerMail is not null)verifiedAssets=LocalWeiyangAssetRules.Restore(before,verifiedAssets);
-        if(auction is not null||collection is not null||client110Growth is not null||accountFlag is not null){verifiedCharacter=expected.Selected!;verifiedAssets=before;}
+        if(auction is not null||collection is not null||client110Growth is not null||client110ExchangePaymentItem is not null||accountFlag is not null){verifiedCharacter=expected.Selected!;verifiedAssets=before;}
         ImmutableHashSet<Guid>? socketedItems=null;
         if(equipmentEmblem is not null)socketedItems=LocalEquipmentEmblemRules.SocketedItems(equipmentEmblem);
         if(equipmentSocket is not null)socketedItems=(socketedItems??ImmutableHashSet<Guid>.Empty).Union(LocalEquipmentSocketRules.SocketedItems(equipmentSocket));
@@ -434,13 +446,27 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         var luckyBoxBeads=luckyBox is null?null:LocalAncientHeroLuckyBoxRules.UpgradedBeadProducts(luckyBox);
         LocalAssetsRules.ValidateGameplayPlan(expected,before,verifiedCharacter,verifiedAssets,repairCatalog,craftCatalog,craftTemplates,freePurchase,freeCatalog,freeTemplates,seriaPurchase,seriaCatalog,npcPurchase,npcCatalog,
             emblem is null?null:LocalEmblemRules.SocketedAvatars(emblem),socketedItems,contractGrant,rental is not null,expertJobOperation:expertJob is not null||luckyBoxBeads is not null,
-            expertJobBeads:expertJob is not null?LocalExpertJobOperations.BeadProducts(before,expertJob):luckyBoxBeads,townScene:townScene);
+            expertJobBeads:expertJob is not null?LocalExpertJobOperations.BeadProducts(before,expertJob):luckyBoxBeads,townScene:townScene,
+            allowSpecialRemoval:inventoryAction is LocalInventoryAction.Sell or LocalInventoryAction.Discard);
         LocalMythologyRules.ValidateNewWear(before,next,_weaponTemplates);
         LocalAssetCarryingRules.ValidateTransition(expected,before,next,nextCharacter);
         if(playerMail is not null)LocalPlayerMailValidation.ValidatePlan(expected,before,playerMail);
         if(battlePassCombat is not null)_=battlePassCombat.Events(expected,before,next);
+        ImmutableArray<LocalBattlePassMissionEvent> extraBattlePassEvents=[];
+        if(inventoryAction==LocalInventoryAction.Disassemble)
+        {
+            var remainingIds=LocalItemRules.All(next).Select(row=>row.InstanceId).ToHashSet();
+            int disassembledCount=LocalItemRules.All(before)
+                .Count(row=>row.Location==0&&row.Template.Kind!=LocalItemKind.Stackable&&!remainingIds.Contains(row.InstanceId));
+            if(disassembledCount>0)
+                extraBattlePassEvents=[new(17,disassembledCount)];
+        }
+        else if(client110Growth?.Request is LocalClient110OptionGrowthCommand)
+            extraBattlePassEvents=[new(75)];
+        else if(client110Growth?.Request is LocalClient110OptionTransmitCommand)
+            extraBattlePassEvents=[new(76)];
         LocalBattlePassGameplayProgress? progressProof=gmGrant is null&&_battlePassDefinition is {} passDefinition&&playerMail is null&&cargoRecipient is null
-            ?new(passDefinition,_battlePassClock(),battlePassCombat,skillMaterial):null;
+            ?new(passDefinition,_battlePassClock(),battlePassCombat,skillMaterial,extraBattlePassEvents):null;
         var progressed=progressProof?.Apply(expected,before,nextCharacter,next)??next;
         if(progressed.Premium==next.Premium)progressProof=null;
         // A pickup that also changes another module still validates that module's complete facts.
@@ -541,6 +567,11 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             if(cargoStageGift is not null)LocalCargoStageGiftRules.ValidatePlan(current,actual,cargoStageGift);
             if(qualityBox is not null)LocalQualityBoxRules.ValidatePlan(current,actual,qualityBox);
             if(client110Growth is not null)LocalClient110GrowthRules.ValidatePlan(current,actual,client110Growth);
+            if(client110ExchangePaymentItem is not null)
+            {
+                if(_exchangePaymentItemCatalog is not {} exchangeCatalog)throw new InvalidDataException("Exchange payment item catalog is unavailable");
+                Client110ExchangePaymentItemRules.ValidatePlan(current,actual,client110ExchangePaymentItem,exchangeCatalog);
+            }
             if(teleport is not null)LocalTeleportRules.Validate(current,actual,teleport);
             if(avatarAbility is not null)LocalAvatarAbilityChangeRules.ValidatePlan(current,actual,avatarAbility);
             if(durability is not null)LocalEquipmentDurabilityRules.ValidatePlan(current,actual,durability);

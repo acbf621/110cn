@@ -43,7 +43,19 @@ public sealed partial class LocalDungeonDropCatalog : ILocalDungeonDropCatalog,I
     private readonly LocalPvfItemTemplates? _items;
     private readonly ILocalWisdomEquipmentCatalog? _wisdom;
     private readonly object _gate=new();
-    private Snapshot? _snapshot;
+    private volatile Snapshot? _snapshot;
+    private volatile Task? _backgroundPreparation;
+    public void AttachBackgroundPreparation(Task task)=>_backgroundPreparation=task;
+    private Snapshot ResolveCurrent()
+    {
+        if(_snapshot is {} ready)return ready;
+        if(_backgroundPreparation is {} pending)
+        {
+            pending.GetAwaiter().GetResult();
+            if(_snapshot is {} completed)return completed;
+        }
+        throw new InvalidOperationException("Dungeon drops must be prepared before listening");
+    }
     private sealed record GoldRow(uint Amount,int Variance);
     private sealed record Window(int Down,int Up);
     private sealed record NativeDropProbability(byte MinimumLevel,byte MaximumLevel,ImmutableArray<uint> Per10000);
@@ -157,7 +169,7 @@ public sealed partial class LocalDungeonDropCatalog : ILocalDungeonDropCatalog,I
             +native.Auxiliary.RarityControl.Length:0;
     public int PvfCompletionDungeonCount=>Current.PvfRewards?.CompletionDungeonCount??0;
     public int PvfCompletionGroupCount=>Current.PvfRewards?.CompletionGroupCount??0;
-    private Snapshot Current=>_snapshot??throw new InvalidOperationException("Dungeon drops must be prepared before listening");
+    private Snapshot Current=>ResolveCurrent();
 
     public LocalDungeonCompletionRewardPlan? Plan(LocalDungeonState run,uint rewardWeight)
         =>Current.PvfRewards?.Plan(run,rewardWeight);
@@ -219,39 +231,70 @@ public sealed partial class LocalDungeonDropCatalog : ILocalDungeonDropCatalog,I
             }
             else snapshot=WithNative(snapshot,ParseNative(ground,_resources.Probe("etc/itemdropinfo_monseter.etc").Sha256));
             LocalAreaMonsterCardGroupingCatalog? areaCards=null;
-            try
-            {
-                areaCards=LocalAreaMonsterCardGroupingCatalog.Prepare(_resources,_items);
-                snapshot=WithAreaMonsterCards(snapshot,areaCards);
-            }
-            catch(FileNotFoundException){}
-            catch(InvalidDataException) when(isClient110){}
-            try{snapshot=WithIndependentDrops(snapshot,LocalIndependentDropCatalog.Prepare(_resources,_items));}
-            catch(FileNotFoundException){}
-            catch(InvalidDataException) when(isClient110){}
+            LocalIndependentDropCatalog? independentDrops=null;
+            LocalDungeonPvFRewardCatalog? pvfRewards=null;
+            LocalIndependentCardDropCatalog? independentCards=null;
+            LocalDungeonSecondaryDropSource? secondary=null;
+            LocalMonsterTemplateDropCatalog? monsterTemplates=null;
+            LocalDungeonLuckParameters? luck=null;
+            LocalDungeonEquipmentGenerationParameters? equipmentGen=null;
+            LocalStormLaneMaterialDropCatalog? stormMaterials=null;
+            LocalClient110EpicDropCatalog? client110Epics=null;
             var ordinaryRewards=frozen.Where(definition=>definition.Id!=LocalWisdomRules.Dungeon).ToArray();
-            try{if(ordinaryRewards.Length!=0)snapshot=WithPvfRewards(snapshot,LocalDungeonPvFRewardCatalog.Prepare(_resources,_items,ordinaryRewards));}
-            catch(FileNotFoundException){}
-            catch(InvalidDataException) when(isClient110){}
-            try{snapshot=WithIndependentCards(snapshot,LocalIndependentCardDropCatalog.Prepare(_resources,_items,areaCards?.ItemIds));}
-            catch(FileNotFoundException){}
-            catch(InvalidDataException) when(isClient110){}
-            try{snapshot=WithSecondary(snapshot,LocalDungeonSecondaryDropSource.Prepare(_resources));}
-            catch(FileNotFoundException){}
-            catch(InvalidDataException) when(isClient110){}
-            try{snapshot=WithMonsterTemplates(snapshot,LocalMonsterTemplateDropCatalog.Prepare(_resources,_items));}
-            catch(InvalidDataException) when(isClient110){}
-            try{snapshot=WithLuck(snapshot,LocalDungeonLuckParameters.Prepare(_resources));}
-            catch(InvalidDataException) when(isClient110){}
-            try{snapshot=WithEquipmentGeneration(snapshot,LocalDungeonEquipmentGenerationParameters.Prepare(_resources));}
-            catch(InvalidDataException) when(isClient110){}
-            try{snapshot=WithStormMaterials(snapshot,LocalStormLaneMaterialDropCatalog.Prepare(_resources,_items,frozen));}
-            catch(InvalidDataException) when(isClient110){}
-            if(isClient110)
-            {
-                try{snapshot=WithClient110Epics(snapshot,LocalClient110EpicDropCatalog.Prepare(_resources,_items,cancellationToken));}
-                catch(InvalidDataException){}
-            }
+            Parallel.Invoke(new ParallelOptions { MaxDegreeOfParallelism=4, CancellationToken=cancellationToken },
+                ()=>
+                {
+                    try{areaCards=LocalAreaMonsterCardGroupingCatalog.Prepare(_resources,_items);}
+                    catch(FileNotFoundException){}
+                    catch(InvalidDataException) when(isClient110){}
+                    try{independentCards=LocalIndependentCardDropCatalog.Prepare(_resources,_items,areaCards?.ItemIds);}
+                    catch(FileNotFoundException){}
+                    catch(InvalidDataException) when(isClient110){}
+                },
+                ()=>
+                {
+                    try{independentDrops=LocalIndependentDropCatalog.Prepare(_resources,_items);}
+                    catch(FileNotFoundException){}
+                    catch(InvalidDataException) when(isClient110){}
+                },
+                ()=>
+                {
+                    try{if(ordinaryRewards.Length!=0)pvfRewards=LocalDungeonPvFRewardCatalog.Prepare(_resources,_items,ordinaryRewards);}
+                    catch(FileNotFoundException){}
+                    catch(InvalidDataException) when(isClient110){}
+                },
+                ()=>
+                {
+                    try{monsterTemplates=LocalMonsterTemplateDropCatalog.Prepare(_resources,_items);}
+                    catch(InvalidDataException) when(isClient110){}
+                },
+                ()=>
+                {
+                    try{secondary=LocalDungeonSecondaryDropSource.Prepare(_resources);}
+                    catch(FileNotFoundException){}
+                    catch(InvalidDataException) when(isClient110){}
+                    try{luck=LocalDungeonLuckParameters.Prepare(_resources);}
+                    catch(InvalidDataException) when(isClient110){}
+                    try{equipmentGen=LocalDungeonEquipmentGenerationParameters.Prepare(_resources);}
+                    catch(InvalidDataException) when(isClient110){}
+                    try{stormMaterials=LocalStormLaneMaterialDropCatalog.Prepare(_resources,_items,frozen);}
+                    catch(InvalidDataException) when(isClient110){}
+                    if(isClient110)
+                    {
+                        try{client110Epics=LocalClient110EpicDropCatalog.Prepare(_resources,_items,cancellationToken);}
+                        catch(InvalidDataException){}
+                    }
+                });
+            if(areaCards is not null)snapshot=WithAreaMonsterCards(snapshot,areaCards);
+            if(independentDrops is not null)snapshot=WithIndependentDrops(snapshot,independentDrops);
+            if(pvfRewards is not null)snapshot=WithPvfRewards(snapshot,pvfRewards);
+            if(independentCards is not null)snapshot=WithIndependentCards(snapshot,independentCards);
+            if(secondary is not null)snapshot=WithSecondary(snapshot,secondary);
+            if(monsterTemplates is not null)snapshot=WithMonsterTemplates(snapshot,monsterTemplates);
+            if(luck is not null)snapshot=WithLuck(snapshot,luck);
+            if(equipmentGen is not null)snapshot=WithEquipmentGeneration(snapshot,equipmentGen);
+            if(stormMaterials is not null)snapshot=WithStormMaterials(snapshot,stormMaterials);
+            if(client110Epics is not null)snapshot=WithClient110Epics(snapshot,client110Epics);
             cancellationToken.ThrowIfCancellationRequested();
             _snapshot=WithFirstHunts(snapshot,sourceDefinitions);
             return _snapshot.Candidates;
@@ -342,7 +385,7 @@ public sealed partial class LocalDungeonDropCatalog : ILocalDungeonDropCatalog,I
     private sealed record PreparedCandidateResult(LocalDungeonDropCandidate? Value,string? Rejection);
     private static PreparedCandidateResult CachedCandidateResult(PvfResourceProvider resources,uint id,string path,Func<LocalDungeonDropCandidate?> parse)
     {
-        return resources.Cached("drop-candidate",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
+        return resources.Cached("drop-candidate-v2",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
         {
             try{return new PreparedCandidateResult(parse(),null);}
             catch(InvalidDataException error){return new PreparedCandidateResult(null,error.Message);}
@@ -889,7 +932,9 @@ public sealed partial class LocalDungeonDropCatalog : ILocalDungeonDropCatalog,I
             // append the generic monster channels or duplicate their source rows.
             return LocalWisdomRules.PhaseRewards(pillar,wisdom.Difficulty,monster.HellPhase);
         }
-        if(run.Definition is {} bossOnlyDef&&Client110AdvancedClearCards.IsBossOnlyDropDungeon(bossOnlyDef.Id))
+        if(run.Definition is {} bossOnlyDef
+            &&(Client110AdvancedClearCards.IsBossOnlyDropDungeon(bossOnlyDef.Id)
+                ||LocalDungeonCombatRules.IsArbitratorDropDummy(bossOnlyDef,monster)))
         {
             if(Current.Client110Epics is {} advancedEpics)
             {
@@ -975,7 +1020,7 @@ public sealed partial class LocalDungeonDropCatalog : ILocalDungeonDropCatalog,I
         var secondary=Current.Secondary;
         if(secondary is null||run.Definition is not {} definition||definition.DisableDrops
             ||!monster.BlocksRoom||monster.Dummy||monster.AiScriptIndex is not null
-            ||monster.HellPhase!=0&&!LocalDungeonCombatRules.IsArbitratorDropDummy(definition,monster))return [];
+            ||monster.HellPhase!=0)return [];
         // Current ordinary runs send normal N28 state and phase-zero actors.
         // [hell dungeon] is copied from the resource into the client dungeon
         // object, including normal Ghent; it must not replace this channel.
@@ -1206,7 +1251,7 @@ public sealed partial class LocalDungeonDropCatalog : ILocalDungeonDropCatalog,I
         // boundary as a blocking, non-dummy monster without a script index;
         // cleanup, cinematic and friendly actors must never consume a drop roll.
         if(!monster.BlocksRoom||monster.Dummy||monster.AiScriptIndex is not null
-            ||monster.HellPhase!=0&&!LocalDungeonCombatRules.IsArbitratorDropDummy(definition,monster))return [];
+            ||monster.HellPhase!=0)return [];
         bool noItems=RestrictsItems(monster),noGold=RestrictsGold(monster);
         if(noItems&&noGold)return [];
         var random=new StableDraw(run.Seed,run.RunId,actor,monster,snapshot.Hash);

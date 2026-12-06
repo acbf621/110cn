@@ -521,7 +521,7 @@ public static partial class Client110DungeonModule
                 return new("LocalCharacterServiceUnsupported", "Unsupported character service slot on 110CN");
             }
 
-            var result = await context.Session.SubmitAsync(new LocalHpMpRecoveryCommand(), token);
+            var result = await context.Session.SubmitAsync(new LocalHpMpRecoveryCommand { AllowCleared = true }, token);
             var outcome = result.Outcome as LocalHpMpRecoveryOutcome
                 ?? throw new ProtocolException("110CN HP/MP recovery owner omitted its outcome");
             if (outcome.Result == LocalHpMpRecoveryStatus.LeaseLost)
@@ -539,6 +539,26 @@ public static partial class Client110DungeonModule
                         context.Session.Snapshot.Get<LocalHpMpRecoveryReceipt>()));
                 await SendReplyAsync(context, 897, packet.Sequence, snapshot77, token);
                 Client110MallGiftModule.RecordCharacterServicesSnapshot(context.Session, outcome.Account, outcome.Account.Selected.Id, snapshot77);
+            }
+            else if (outcome.Result == LocalHpMpRecoveryStatus.Rejected
+                && outcome.Reason == "No ordinary dungeon owner"
+                && outcome.Account.Selected is { } lateCharacter
+                && outcome.Account.Premium.Services.Slot4 > DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            {
+                // 退图/再次挑战瞬间到达的在途 C897：契约有效时回传当前 77B 快照静默同步，避免返回 Unsupported 诱发客户端重试。
+                byte[] snapshot77 = LocalCharacterServiceModule.Packet(
+                    outcome.Account.Premium.Services,
+                    lateCharacter.Gameplay.CharacterServices,
+                    DateTimeOffset.UtcNow,
+                    0);
+                await SendReplyAsync(context, 897, packet.Sequence, snapshot77, token);
+                Client110MallGiftModule.RecordCharacterServicesSnapshot(context.Session, outcome.Account, lateCharacter.Id, snapshot77);
+                await context.RecordResultAsync("Client110HpMpRecoveryLateIgnored", JsonSerializer.Serialize(new
+                {
+                    outcome.Reason,
+                    Revision = outcome.Assets?.Revision
+                }));
+                return new("LocalHpMpRecoveryLateIgnored", outcome.Reason);
             }
             else
             {

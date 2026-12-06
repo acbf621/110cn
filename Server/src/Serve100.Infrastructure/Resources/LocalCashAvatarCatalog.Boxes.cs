@@ -43,25 +43,29 @@ public sealed partial class LocalCashAvatarCatalog
         {
             bool isClient110=resources.BudgetPolicy.IsClient110;
             var found=new Dictionary<uint,LocalAvatarBoxDefinition>();
-            foreach(uint sourceId in pending)
+            (uint Id,LocalAvatarBoxDefinition? Box) ParseOne(uint sourceId)
             {
-                string? path=resources.TryResolve("stackable",sourceId);if(path is null)continue;
+                string? path=resources.TryResolve("stackable",sourceId);if(path is null)return (sourceId,null);
                 string text=resources.Text(path);
-                if(!text.Contains("[booster select category]",StringComparison.OrdinalIgnoreCase))continue;
+                if(!text.Contains("[booster select category]",StringComparison.OrdinalIgnoreCase))return (sourceId,null);
                 try
                 {
-                    found[sourceId]=ParseAvatarBox(sourceId,text,resources.Hash(path),id=>
+                    return (sourceId,ParseAvatarBox(sourceId,text,resources.Hash(path),id=>
                     {
                         string equipment=resources.Resolve("equipment",id);
                         return(resources.Text(equipment),resources.Hash(equipment));
-                    },_giftAbilityCases,isClient110);
+                    },_giftAbilityCases,isClient110));
                 }
-                catch(InvalidDataException){/* Other reward owners keep their own definitions. */}
+                catch(InvalidDataException){return (sourceId,null);}
             }
+            if(pending.Count>128)
+                ResourcePreparationBatch.Run(pending,ParseOne,row=>{if(row.Box is not null)found[row.Id]=row.Box;});
+            else
+                foreach(uint sourceId in pending){var row=ParseOne(sourceId);if(row.Box is not null)found[row.Id]=row.Box;}
             return new(found);
         }
         var batch=pending.Count>1
-            ?resources.Cached("cash-avatar-boxes-v2",CommerceResourceTexts.KeyHash(pending),ParsePending)
+            ?resources.Cached("cash-avatar-boxes-v3",CommerceResourceTexts.KeyHash(pending),ParsePending,replaceCategory:pending.Count>=4096)
             :ParsePending();
         if(batch.Boxes.Count>0)
         {

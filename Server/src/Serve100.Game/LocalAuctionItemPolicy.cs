@@ -4,7 +4,7 @@ using System.Collections.Immutable;
 namespace Serve100.Game;
 
 public sealed record LocalAuctionItemPermission(uint TemplateId,string ResourceHash,LocalMailAttachmentRule Rule,
-    bool LifetimeRestricted=false,int TradeLimit=0,bool AccountAfterTrade=false,bool DailyDeletion=false);
+    bool LifetimeRestricted=false,int TradeLimit=0,bool AccountAfterTrade=false,bool DailyDeletion=false,bool TradeOnlyAuction=false);
 
 public static class LocalAuctionItemRules
 {
@@ -53,41 +53,74 @@ public static class LocalAuctionItemRules
             ||rule.Rule==LocalMailAttachmentRule.TradeLimit&&rule.TradeLimit==0
             ||row.Raw119.Length!=119||row.Raw119[13]!=row.Attributes.Binding)
             throw new InvalidDataException("Auction cannot prove complete ordinary instance transfer permission");
-        if(rule.LifetimeRestricted||row.Attributes.ExpiresAt is not null||row.Template.ResourceExpiration is not null
-            ||row.Template.RelativeLifetimeSeconds!=0||row.Template.DailyDeletion||row.Template.WeeklyDeletionDay is not null
-            ||row.Template.FatigueTimeMonthlyDeletion||BinaryPrimitives.ReadInt32LittleEndian(row.Raw119.AsSpan(56,4))!=0)
+        long? effectiveExpiry=LocalFixedExpirationPolicy.EffectiveExpiry(row);
+        bool hasLifetime=LocalFixedExpirationPolicy.HasActiveLifetimeRestriction(row.Template);
+        bool ruleLifetimeRestricted=!LocalFixedExpirationPolicy.DisableAllItemExpirations&&rule.LifetimeRestricted;
+        bool rawExpiryRestricted=!(LocalFixedExpirationPolicy.DisableFixedExpirations||LocalFixedExpirationPolicy.DisableAllItemExpirations)
+            &&BinaryPrimitives.ReadInt32LittleEndian(row.Raw119.AsSpan(56,4))!=0;
+        if(ruleLifetimeRestricted||effectiveExpiry is not null||hasLifetime||rawExpiryRestricted)
         {
-            bool finite=rule.TradeLimit>0&&policy.TradeTemplate(row.Template.TemplateId) is {} prepared
-                &&LocalItemRules.SameBoxSourceTemplate(row.Template,prepared)&&LocalItemTradeRules.SupportedDeadline(row,now)
+            var checkRow=NormalizeLegacyClient110Trade(row,rule,policy);
+            bool finite=rule.TradeLimit>0&&policy.TradeTemplate(checkRow.Template.TemplateId) is {} prepared
+                &&LocalItemRules.SameBoxSourceTemplate(checkRow.Template,prepared)&&LocalItemTradeRules.SupportedDeadline(checkRow,now)
                 &&rule.Rule is LocalMailAttachmentRule.Free or LocalMailAttachmentRule.TradeLimit;
-            if(!rule.LifetimeRestricted||!(rule.DailyDeletion&&rule.Rule==LocalMailAttachmentRule.Free&&DailyDeadline(row,now)||finite))
+            if(!rule.LifetimeRestricted||!(rule.DailyDeletion&&rule.Rule==LocalMailAttachmentRule.Free&&DailyDeadline(checkRow,now)||finite))
                 throw new InvalidDataException("Auction item lifetime is unsupported or has no matching unexpired deadline");
         }
         if(LocalSharedMaterialRules.TrySlot(row.Template.TemplateId,out _)&&(!LocalSharedMaterialRules.Plain(row)||rule.TradeLimit!=0))
             throw new InvalidDataException("Auction shared material cannot be claimed into its native fixed slot");
+        var effectiveRow=NormalizeLegacyClient110Trade(row,rule,policy);
         if(rule.TradeLimit!=0)
         {
-            if(rule.TradeLimit is <1 or >15||row.Attributes.TradeState is not {} state||state.Completed>=state.Limit
+            if(rule.TradeLimit is <1 or >15||effectiveRow.Attributes.TradeState is not {} state||state.Completed>=state.Limit
                 ||state.Limit!=rule.TradeLimit||state.ResourceHash!=rule.ResourceHash||state.AccountAfterTrade!=rule.AccountAfterTrade)
                 throw new InvalidDataException("Auction finite trade has no initial creation proof or is exhausted");
         }
-        else if(row.Attributes.TradeState is not null||rule.AccountAfterTrade||row.Template.AccountAfterFirstTrade)
+        else if(effectiveRow.Attributes.TradeState is not null||rule.AccountAfterTrade||effectiveRow.Template.AccountAfterFirstTrade)
             throw new InvalidDataException("Auction resource lost its finite trade policy");
-        bool equipment=row.Template.Kind!=LocalItemKind.Stackable;
-        if(rule.Rule is LocalMailAttachmentRule.Free or LocalMailAttachmentRule.TradeLimit?row.Attributes.Binding!=0
-            :rule.Rule!=LocalMailAttachmentRule.Sealed||!equipment||row.Attributes.Binding!=1||!row.Template.InitialSealed)
+        bool equipment=effectiveRow.Template.Kind!=LocalItemKind.Stackable;
+        if(rule.Rule is LocalMailAttachmentRule.Free or LocalMailAttachmentRule.TradeLimit?effectiveRow.Attributes.Binding!=0
+            :rule.Rule!=LocalMailAttachmentRule.Sealed||!equipment||effectiveRow.Attributes.Binding!=1||!effectiveRow.Template.InitialSealed)
             throw new InvalidDataException("Auction attachment permission differs from the current seal or binding");
-        if(equipment&&((row.Raw119[10]&31)!=(row.Attributes.Reinforcement&31)
-            ||row.Attributes.Reinforcement>31&&row.Attributes.Reinforcement!=row.Raw119[10]||row.Raw119[87]!=row.Attributes.Forge
-            ||BinaryPrimitives.ReadUInt32LittleEndian(row.Raw119.AsSpan(14,4))!=row.Attributes.Enchantment
-            ||row.Raw119[18]!=row.Attributes.EnchantUpgradeCount||row.Raw119[19]!=row.Attributes.VisibleAmplificationType
-            ||BinaryPrimitives.ReadUInt16LittleEndian(row.Raw119.AsSpan(20,2))!=row.Attributes.VisibleAmplificationValue))
+        if(equipment&&((effectiveRow.Raw119[10]&31)!=(effectiveRow.Attributes.Reinforcement&31)
+            ||effectiveRow.Attributes.Reinforcement>31&&effectiveRow.Attributes.Reinforcement!=effectiveRow.Raw119[10]||effectiveRow.Raw119[87]!=effectiveRow.Attributes.Forge
+            ||BinaryPrimitives.ReadUInt32LittleEndian(effectiveRow.Raw119.AsSpan(14,4))!=effectiveRow.Attributes.Enchantment
+            ||effectiveRow.Raw119[18]!=effectiveRow.Attributes.EnchantUpgradeCount||effectiveRow.Raw119[19]!=effectiveRow.Attributes.VisibleAmplificationType
+            ||BinaryPrimitives.ReadUInt16LittleEndian(effectiveRow.Raw119.AsSpan(20,2))!=effectiveRow.Attributes.VisibleAmplificationValue))
             throw new InvalidDataException("Auction native core differs from its complete saved equipment attributes");
+    }
+    internal static LocalItemAsset PrepareEscrow(LocalItemAsset source,ILocalAuctionPolicy policy,long now)
+    {
+        RequireTradable(source,policy,now);
+        var normalized=source;
+        if(!LocalWeiyangAssetRules.IsWeiyang(source.Template)&&policy.AuctionAttachment(source.Template.TemplateId) is {} rule)
+            normalized=NormalizeLegacyClient110Trade(source,rule,policy);
+        return LocalInventorySortRules.WithoutBagSortLock(normalized);
+    }
+    private static LocalItemAsset NormalizeLegacyClient110Trade(LocalItemAsset row,LocalAuctionItemPermission rule,ILocalAuctionPolicy policy)
+    {
+        // 110CN 历史存量中带 [trade only auction] 的有限交易礼盒曾因解析降级缺少 TradePolicy/TradeState；
+        // 在严格核验 PVF 权威模板一致且未绑定后，仅对 110CN 自动补齐初始 0 次交易证明。
+        if(!policy.AllowClient110ExtendedMail||!rule.TradeOnlyAuction||rule.TradeLimit is <1 or >15
+            ||row.Attributes.TradeState is not null||row.Template.TradePolicy is not null||row.Attributes.Binding!=0
+            ||row.Template.AccountAfterFirstTrade!=rule.AccountAfterTrade
+            ||policy.TradeTemplate(row.Template.TemplateId) is not {TradePolicy: {} verifiedPolicy} verified
+            ||verifiedPolicy.Limit!=rule.TradeLimit||verifiedPolicy.AccountAfterTrade!=rule.AccountAfterTrade
+            ||verifiedPolicy.ResourceHash!=rule.ResourceHash)
+            return row;
+        var patchedTemplate=row.Template with {TradePolicy=verifiedPolicy};
+        if(!LocalItemRules.SameBoxSourceTemplate(patchedTemplate,verified))
+            return row;
+        return row with
+        {
+            Template=patchedTemplate,
+            Attributes=row.Attributes with {TradeState=LocalItemTradeRules.NewState(patchedTemplate)}
+        };
     }
     public static LocalItemAsset Transfer(LocalItemAsset source,ILocalAuctionPolicy policy,long now)
     {
-        RequireTradable(source,policy,now);
-        return LocalItemTradeRules.AdvanceTransfer(source);
+        var prepared=PrepareEscrow(source,policy,now);
+        return LocalItemTradeRules.AdvanceTransfer(prepared);
     }
     public static ImmutableHashSet<byte> MagicOptionIds(LocalItemAsset source)
     {

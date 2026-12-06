@@ -58,6 +58,7 @@ public sealed record LocalGiftBoxDefinition(LocalItemTemplate Template,int Selec
     public long? UsableFrom { get; init; }
     public byte MaximumLevel { get; init; }=byte.MaxValue;
     public bool OneShotEquipmentBox { get; init; }
+    public bool Client110Verified { get; init; }
     public LocalGiftBoxUsagePolicy? Usage { get; init; }
     public LocalClient110OptionLevelRule? OptionLevelRule { get; init; }
     public ushort RequestOpcode=>OneShotEquipmentBox?(ushort)507:RandomUse || SelectionCount>=0?(ushort)160:(ushort)510;
@@ -87,7 +88,7 @@ public static partial class LocalGiftBoxRules
             throw Reject(LocalGiftFailure.Quantity,"Gift batch count is invalid or exceeds the source quantity");
         if(openCount>1 && (!definition.RandomUse || definition.Usage is not null))
             throw Reject(LocalGiftFailure.RequestType,"This gift does not support batch use");
-        CheckSource(source,character,now.ToUnixTimeSeconds(),definition.MaximumLevel,definition.UsableFrom);
+        CheckSource(source,character,now.ToUnixTimeSeconds(),definition.MaximumLevel,definition.UsableFrom,allowArcher:definition.Template.ArcherPermitted);
         LocalItemTradeRules.ValidateState(source);
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Template) || !LocalItemRules.OrdinaryCore(source)
             || !LocalItemQuickSlots.OpenInventory(source,before))
@@ -212,7 +213,7 @@ public static partial class LocalGiftBoxRules
                         if(definition.SetDisjointInstanceType || definition.SetBanTransportStone)
                             grant=grant with {Attributes=grant.Attributes with {DisjointRestricted=definition.SetDisjointInstanceType,
                                 BanTransportStone=definition.SetBanTransportStone}};
-                        byte upgrade=DrawUpgrade(reward,random);
+                        byte upgrade=DrawUpgrade(reward,random,definition.Client110Verified);
                         if(upgrade!=0)grant=grant with {Attributes=grant.Attributes with {Reinforcement=upgrade},Raw119=grant.Raw119.SetItem(10,upgrade)};
                         if(reward.Forge!=0)grant=grant with {Attributes=grant.Attributes with {Forge=reward.Forge},Raw119=grant.Raw119.SetItem(0x57,reward.Forge)};
                         if(reward.Enchantment!=0)
@@ -253,16 +254,21 @@ public static partial class LocalGiftBoxRules
             && rewards.Any(r=>r.Wallet is not null || r.UnavailableReason is not null
                 || !(r.Template is {Kind:LocalItemKind.Weapon or LocalItemKind.Equipment} template
                     && LocalItemRules.ValidTemplate(template) && r.SpecialProduct is null
+                    || definition.Client110Verified && r.Template is {Kind:LocalItemKind.Stackable} stackable
+                    && LocalItemRules.ValidTemplate(stackable) && r.SpecialProduct is null
                     || r.Template is null && r.SpecialProduct is {Template.Kind:LocalSpecialItemKind.RuneTotem} product
                     && LocalSpecialAssetsRules.ValidTemplate(product.Template))))
             throw new InvalidDataException("Gift instance restrictions require complete ordinary or talisman equipment rewards");
     }
 
-    private static byte DrawUpgrade(LocalGiftBoxReward reward,Func<ulong,ulong>? random)
+    private static byte DrawUpgrade(LocalGiftBoxReward reward,Func<ulong,ulong>? random,bool client110Verified=false)
     {
         if(reward.Upgrades.IsDefault)throw new InvalidDataException("Gift upgrade table is uninitialized");
         if(reward.Upgrades.IsEmpty)return 0;
-        if(reward.Template is not {PvfGiftItem:true,Kind:not LocalItemKind.Stackable}
+        bool validTarget=client110Verified
+            ?reward.Template is {Kind:LocalItemKind.Weapon or LocalItemKind.Equipment} eq && LocalItemRules.ValidTemplate(eq)
+            :reward.Template is {PvfGiftItem:true,Kind:not LocalItemKind.Stackable};
+        if(!validTarget
             || reward.Upgrades.Length>32 || reward.Upgrades.Any(p=>p.Level>31)
             || reward.Upgrades.Select(p=>p.Level).Distinct().Count()!=reward.Upgrades.Length)
             throw new InvalidDataException("Gift upgrade table or equipment is invalid");

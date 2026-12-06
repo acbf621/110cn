@@ -31,7 +31,7 @@ public static class LocalCashCouponRules
                 ||offer.RequiredCouponTemplates.Select(t=>t.TemplateId).Distinct().Count()!=offer.RequiredCouponTemplates.Length
                 ||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetAccountCargoCapacity!=0
                 ||offer.TargetAvatarExpansion!=0||offer.NameTag is not null||offer.RevivalCoins||offer.PetTemplate is not null
-                ||offer.BonusItems.IsDefault||!offer.BonusItems.IsEmpty||offer.AccountRestriction!=0||offer.AccountLimit!=0
+                ||offer.BonusItems.IsDefault||(!offer.AllowCouponBonusItems&&!offer.BonusItems.IsEmpty)||offer.AccountRestriction!=0||offer.AccountLimit!=0
                 ||offer.CharacterRestriction!=0||offer.CharacterDailyLimit!=0)
                 throw new InvalidDataException("Cash coupon purchase requires its verified ordinary product definition");
             var template=offer.RequiredCouponTemplates.SingleOrDefault(t=>t.TemplateId==line.CouponTemplate)

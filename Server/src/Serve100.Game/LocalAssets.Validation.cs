@@ -8,7 +8,7 @@ public static partial class LocalAssetsRules
         ILocalCommerceCatalog? repairCatalog=null,ILocalEquipmentCraftCatalog? craftCatalog=null,ILocalItemTemplates? craftTemplates=null,
         LocalCashFreePurchaseProof? freePurchase=null,ILocalCommerceCatalog? freeCatalog=null,ILocalItemTemplates? freeTemplates=null,LocalSeriaExchangeProof? seriaPurchase=null,ILocalCommerceCatalog? seriaCatalog=null,LocalNpcTradeProof? npcPurchase=null,ILocalCommerceCatalog? npcCatalog=null,
         ImmutableHashSet<Guid>? socketedAvatars=null,ImmutableHashSet<Guid>? socketedItems=null,LocalContractGrantProof? contractGrant=null,bool rentalGrant=false,bool expertJobOperation=false,ImmutableHashSet<uint>? expertJobBeads=null,
-        LocalChannelTownScene? townScene=null)
+        LocalChannelTownScene? townScene=null,bool allowSpecialRemoval=false)
     {
         if(expertJobBeads is not null&&!expertJobOperation)throw new InvalidDataException("Expert bead products require a dedicated operation proof");
         LocalExpertJobRules.ValidateTransition(account,before,character,next,expertJobOperation);
@@ -61,7 +61,7 @@ public static partial class LocalAssetsRules
         LocalSharedMaterialRules.ValidateImports(previous,character,before,next);
         LocalFateExchangeRules.ValidateTransition(account,before,character,next);
         LocalFateRules.ValidateCollectionTransition(account,before,character,next);
-        LocalSpecialAssetsRules.ValidateSpecialTransition(previous.Gameplay,character.Gameplay,socketedAvatars);
+        LocalSpecialAssetsRules.ValidateSpecialTransition(previous.Gameplay,character.Gameplay,socketedAvatars,allowRemoval:allowSpecialRemoval);
         LocalCashCargoRules.ValidateTransition(account,before,character,next);
         LocalCashAccountCargoRules.ValidateTransition(account,before,character,next);
         LocalCashAvatarCapacityRules.ValidateTransition(account,before,character,next);
@@ -158,6 +158,7 @@ public static partial class LocalAssetsRules
                         && old.Raw119.Length==119 && row.Raw119.Length==119
                         && Frozen(old with {Attributes=old.Attributes with {Binding=0},Raw119=old.Raw119.SetItem(13,0)},row))
                     && !LocalInventorySortRules.IsOnlyBagSortLockChange(old,row)
+                    && !LocalItemLockRules.IsOnlyItemLockChange(old,row)
                     && !(socketedItems is {} socketed && socketed.Contains(row.InstanceId)
                         && (LocalEmblemRules.SameExceptEquipmentSockets(old,row)||LocalMedalGemRules.SameExceptGuardianGems(old,row)))
                     && row.InstanceId!=unsealed && !repaired.Contains(row.InstanceId) && !crafted.Contains(row.InstanceId))

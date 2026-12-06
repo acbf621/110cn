@@ -6,6 +6,7 @@ public sealed record LocalMidsummer2021Replay(LocalMidsummer2021Command Request,
 public sealed record LocalMidsummer2021Outcome(LocalMidsummer2021Status Result,LocalAccountSnapshot Account,
     LocalAssetsSnapshot? Assets,int ResultIndex=-1,bool Apply=false,string? Reason=null,LocalMidsummer2021Replay? Replay=null):IModuleOutcome
 {
+    public bool MailDelivered {get;init;}
     public string Status=>Result.ToString();
     public System.Collections.Immutable.ImmutableArray<IModuleState> StateChanges=>!Apply||Assets is null?[]:Replay is null?[Account,Assets]:[Account,Assets,Replay];
 }
@@ -42,7 +43,10 @@ public sealed class LocalMidsummer2021Executor(ILocalAssetsStore store,ILocalMid
                 LocalPreparedGameplayProof.Validate(write,account,assets,plan.Character,plan.Assets);
                 var next=write.ProposedAssets;var nextAccount=write.ProposedAccount;
                 var success=new LocalMidsummer2021Outcome(request.Action==0?LocalMidsummer2021Status.Drawn:LocalMidsummer2021Status.Claimed,
-                    nextAccount,next,plan.ResultIndex,true,Replay:new(request,nextAccount.OwnerGuid,nextAccount.Epoch,nextAccount.Selected!.Id,next.Revision,next.AccountRevision));
+                    nextAccount,next,plan.ResultIndex,true,Replay:new(request,nextAccount.OwnerGuid,nextAccount.Epoch,nextAccount.Selected!.Id,next.Revision,next.AccountRevision))
+                {
+                    MailDelivered=plan.MailDelivered
+                };
                 return new("LocalMidsummer2021",Prepared:new LocalDungeonPreparedEffect(write,new("LocalMidsummer2021",success),
                     Reject(LocalMidsummer2021Status.PersistenceFailure,"Midsummer commit rolled back")));
             }

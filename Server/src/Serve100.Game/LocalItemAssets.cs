@@ -82,6 +82,8 @@ public sealed partial record LocalItemAttributes(uint QualitySeed,ushort Durabil
     public bool EpicExchangeInstance {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool DisjointRestricted {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? UnlockAt {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool BanTransportStone {get;init;}
     // Opt in only complete new acquisition. Existing opaque attributes may
@@ -272,6 +274,11 @@ public static class LocalItemRules
         // 从点券大礼包开出的同一 PVF 道具（如 110CN 升级支援礼包内的成长胶囊）携带 CashPackageReward=true，与普通获取模板同源。
         if(saved.CashPackageReward&&!prepared.CashPackageReward&&saved.ResourceHash==prepared.ResourceHash)
             saved=saved with {CashPackageReward=false};
+        // 110CN 多职业含 [archer] 道具补齐 ArcherPermitted=true 后，兼容旧存档里 ArcherPermitted=false 以及全职业旧存档误标 ArcherPermitted=true 的同源模板。
+        if(saved.ArcherPermitted!=prepared.ArcherPermitted&&saved.ResourceHash==prepared.ResourceHash
+            &&(!saved.ArcherPermitted&&prepared.ArcherPermitted
+                ||saved.ArcherPermitted&&!prepared.ArcherPermitted&&saved.UsableJobs==ushort.MaxValue&&prepared.UsableJobs==ushort.MaxValue))
+            saved=saved with {ArcherPermitted=prepared.ArcherPermitted};
         return saved==prepared;
     }
     public static bool SameAcquisitionWeekday(LocalItemTemplate saved,LocalItemTemplate prepared)
@@ -450,14 +457,15 @@ public static class LocalItemRules
             ||row.Template.Kind!=LocalItemKind.Weapon&&row.Attributes.Forge!=0
             ||row.Attributes.AmplificationType>4
             ||(row.Attributes.AmplificationType==0?row.Attributes.AmplificationValue!=0:row.Attributes.AmplificationValue==0)
-            ||row.Attributes.Reinforcement==0&&row.Attributes.Forge==0&&row.Attributes.AmplificationType==0
+            ||row.Attributes.Reinforcement==0&&row.Attributes.Forge==0&&row.Attributes.AmplificationType==0&&row.Attributes.Enchantment==0
             ||row.Raw119[10]!=row.Attributes.Reinforcement||row.Raw119[0x57]!=row.Attributes.Forge
+            ||BinaryPrimitives.ReadUInt32LittleEndian(row.Raw119.AsSpan(14,4))!=row.Attributes.Enchantment
             ||row.Raw119[19]!=row.Attributes.AmplificationType
             ||BinaryPrimitives.ReadUInt16LittleEndian(row.Raw119.AsSpan(20,2))!=row.Attributes.AmplificationValue)
             return false;
         var raw=row.Raw119.ToArray();
-        raw[10]=0;raw[0x57]=0;raw[19]=0;raw[20]=0;raw[21]=0;
-        var plain=row with {Attributes=row.Attributes with {Reinforcement=0,Forge=0,AmplificationType=0,AmplificationValue=0},Raw119=raw.ToImmutableArray()};
+        raw[10]=0;raw[0x57]=0;raw[14]=0;raw[15]=0;raw[16]=0;raw[17]=0;raw[19]=0;raw[20]=0;raw[21]=0;
+        var plain=row with {Attributes=row.Attributes with {Reinforcement=0,Forge=0,Enchantment=0,AmplificationType=0,AmplificationValue=0},Raw119=raw.ToImmutableArray()};
         return OrdinaryNew(plain)||LocalMythologyRules.SupportedNew(plain);
     }
     private static bool AmplifiedOrdinaryNew(LocalItemAsset row)
@@ -497,9 +505,11 @@ public static class LocalItemRules
                 && (row.Template.ResourceExpiration is null or (>0 and <=int.MaxValue))
                 && BinaryPrimitives.ReadInt32LittleEndian(row.Raw119.AsSpan(56,4))==(row.Attributes.ExpiresAt??0)
                 && row.Raw119.Where((value,index)=>index is not (>=0 and <=9) and not (11 or 12 or 13) and not (>=56 and <=59)
-                    && !(index==114&&row.Template.OzmaFilmVariants?.Contains(value)==true)).All(value=>value==0)
+                    && !(index==114&&row.Template.OzmaFilmVariants?.Contains(value)==true)
+                    && !(index==LocalInventorySortRules.Client110BagSortLockOffset&&row.InstanceId!=Guid.Empty&&value<=1)).All(value=>value==0)
             : row.Attributes.ExpiresAt is null && row.Raw119.Where((value,index)=>index is not (>=0 and <=9) and not (11 or 12)
-                && !(index==114&&row.Template.OzmaFilmVariants?.Contains(value)==true)).All(value=>value==0));
+                && !(index==114&&row.Template.OzmaFilmVariants?.Contains(value)==true)
+                && !(index==LocalInventorySortRules.Client110BagSortLockOffset&&row.InstanceId!=Guid.Empty&&value<=1)).All(value=>value==0));
 }
 
 public sealed record LocalAssetDestinationCapacity(byte Location,ushort FirstSlot,ushort LastSlot);

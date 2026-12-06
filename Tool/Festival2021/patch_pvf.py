@@ -161,7 +161,7 @@ class _Pool:
         if len(self.raw) == self.initial_size:
             return self.original
         encrypted = _crypt(self.label, zlib.compress(self.raw, 9), 0x269EC9)
-        return struct.pack('<I', len(encrypted) ^ self.mask) + self.prefix[4:] + encrypted
+        return struct.pack('<2I', len(encrypted) ^ self.mask, len(self.raw) ^ len(encrypted)) + encrypted
 
 
 class Archive:

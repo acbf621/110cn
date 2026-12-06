@@ -46,9 +46,9 @@ public sealed class LocalCharacterRenameExecutor(ILocalAssetsStore assetsStore,I
                 }
                 catch{write.Dispose();throw;}
             }
-            if(!LocalAssetsRules.CanMove(account,context.Snapshot.Get<LocalDungeonState>(),context.Snapshot.Get<LocalTownRecovery>()))
+            var townScene=LocalNativeItemSceneRules.RequireOrdinaryTownOrClient110Lobby(context,account,towns);
+            if(townScene is null&&!LocalAssetsRules.CanMove(account,context.Snapshot.Get<LocalDungeonState>(),context.Snapshot.Get<LocalTownRecovery>()))
                 return Failure(LocalCharacterRenameStatus.Rejected,"Character rename requires a ready town");
-            LocalNativeItemSceneRules.RequireOrdinaryTown(context,account,towns);
             assets=await assetsStore.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();
             string request=JsonSerializer.Serialize(command,command.GetType());
             string scene=$"rename:{account.OwnerGuid:N}:{account.Epoch}:{account.Selected!.Id}";

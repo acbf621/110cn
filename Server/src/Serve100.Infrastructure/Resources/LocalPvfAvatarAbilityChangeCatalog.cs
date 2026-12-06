@@ -49,34 +49,48 @@ public sealed class LocalPvfAvatarAbilityChangeCatalog : ILocalAvatarAbilityChan
                 var foundSources=new Dictionary<uint,LocalAvatarAbilityChangeDefinition>();
                 var foundTargets=new Dictionary<uint,LocalAvatarAbilityChangeTarget>();
                 var foundUnavailable=new Dictionary<uint,string>();
-                foreach(uint id in pending)
+                string? abilityDatas=_abilityDatas;
+                ImmutableDictionary<uint,ImmutableDictionary<byte,ushort>>? cases=_cases;
+                if(abilityDatas is null&&pending.Any(id=>equipment.ContainsKey((long)id)))
                 {
+                    abilityDatas=_abilityDatas=_resources.Text("skill/abilitydatas.dat");
+                    cases=_cases=LocalCashAvatarCatalog.ParseAbilityCases(abilityDatas);
+                }
+                (uint Id,LocalAvatarAbilityChangeDefinition? Source,LocalAvatarAbilityChangeTarget? Target,string? Unavailable) ParseOne(uint id)
+                {
+                    LocalAvatarAbilityChangeDefinition? src=null;
+                    LocalAvatarAbilityChangeTarget? tgt=null;
+                    string? err=null;
                     if(stackables.GetValueOrDefault((long)id) is {} source)
                     {
                         string text=_resources.Text(source);
                         if(text.Contains("[avatar select ability change]",StringComparison.OrdinalIgnoreCase)
                             &&new GiftResourceScript(text).Fields.Any(f=>f.Name=="avatar select ability change"))
-                            try{foundSources[id]=ParseSource(id,text,_resources.Hash(source));}
-                            catch(InvalidDataException ex){foundUnavailable[id]="Avatar ability source: "+ex.Message;}
+                            try{src=ParseSource(id,text,_resources.Hash(source));}
+                            catch(InvalidDataException ex){err="Avatar ability source: "+ex.Message;}
                     }
                     if(equipment.GetValueOrDefault((long)id) is {} target)
                     {
                         string text=_resources.Text(target);
                         if(text.Contains("avatar",StringComparison.OrdinalIgnoreCase)
                             &&CommerceResourceTexts.Section(text,"equipment type").Contains("avatar",StringComparison.Ordinal))
-                            try
-                            {
-                                _abilityDatas??=_resources.Text("skill/abilitydatas.dat");
-                                _cases??=LocalCashAvatarCatalog.ParseAbilityCases(_abilityDatas);
-                                foundTargets[id]=ParseTarget(id,text,_resources.Hash(target),_abilityDatas,_cases);
-                            }
-                            catch(InvalidDataException ex){foundUnavailable[id]="Avatar ability target: "+ex.Message;}
+                            try{tgt=ParseTarget(id,text,_resources.Hash(target),abilityDatas!,cases!);}
+                            catch(InvalidDataException ex){err="Avatar ability target: "+ex.Message;}
                     }
+                    return (id,src,tgt,err);
                 }
+                void Merge((uint Id,LocalAvatarAbilityChangeDefinition? Source,LocalAvatarAbilityChangeTarget? Target,string? Unavailable) row)
+                {
+                    if(row.Source is not null)foundSources[row.Id]=row.Source;
+                    if(row.Target is not null)foundTargets[row.Id]=row.Target;
+                    if(row.Unavailable is not null)foundUnavailable[row.Id]=row.Unavailable;
+                }
+                if(pending.Count>128)ResourcePreparationBatch.Run(pending,ParseOne,Merge);
+                else foreach(uint id in pending)Merge(ParseOne(id));
                 return new(foundSources,foundTargets,foundUnavailable);
             }
             var batch=pending.Count>1
-                ?_resources.Cached("avatar-ability-change-v1",CommerceResourceTexts.KeyHash(pending),ParsePending)
+                ?_resources.Cached("avatar-ability-change-v1",CommerceResourceTexts.KeyHash(pending),ParsePending,replaceCategory:pending.Count>=4096)
                 :ParsePending();
             if(batch.Sources.Count>0)
             {

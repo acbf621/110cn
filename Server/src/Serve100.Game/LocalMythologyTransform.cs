@@ -52,7 +52,7 @@ public static partial class LocalEquipmentCraftRules
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if(source.InstanceId==Guid.Empty||source.Attributes.Locked||!LocalItemQuickSlots.OpenInventory(source,before)
             ||!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||!LocalItemRules.OrdinaryNew(source)
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=now||source.Template.ResourceExpiration is {} end&&end<=now
+            ||LocalFixedExpirationPolicy.IsExpired(source,now)
             ||account.Selected!.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,account.Selected.Job))
             throw new InvalidDataException("Mythology transformation voucher is locked expired or changed");
         if(target.Template.TemplateId!=command.TemplateId||target.InstanceId==Guid.Empty||target.Count!=1

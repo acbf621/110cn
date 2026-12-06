@@ -14,7 +14,7 @@ public static class LocalCashPackageRules
         var source=LocalItemRules.All(before).SingleOrDefault(r=>r.Location==0 && r.Slot==slot)
             ??throw LocalGiftBoxRules.Reject(LocalGiftFailure.MissingSource,"Cash package source slot is empty");
         var character=account.Selected!;long seconds=now.ToUnixTimeSeconds();
-        LocalGiftBoxRules.CheckSource(source,character,seconds);
+        LocalGiftBoxRules.CheckSource(source,character,seconds,allowArcher:offer.Template.ArcherPermitted);
         if(!source.Template.CashPackage || !LocalItemRules.SameBoxSourceTemplate(source.Template,offer.Template)
             || source.Template.ResourceExpiration is not null && !LocalFixedExpirationPolicy.DisableFixedExpirations && source.Attributes.ExpiresAt is null
             || !LocalItemRules.OrdinaryNew(source)

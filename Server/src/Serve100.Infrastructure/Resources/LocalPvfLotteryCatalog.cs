@@ -37,109 +37,149 @@ public sealed class LocalPvfLotteryCatalog:ILocalLotteryCatalog
         "additional effect ani","daily purchase limit","sell price","trade limit","item group name",
         "mist gear lottery open confirm","smart drop group id","bidding start price","add price",
         "confirm to use","fatiguetime monthly delete","set trade limit","set disjoint instance type","usable channel kind name","medal"};
+    private sealed record CachedLotteryBatch(
+        Dictionary<uint,LocalLotteryDefinition> Definitions,
+        Dictionary<uint,LocalItemTemplate> Templates,
+        Dictionary<uint,string> Unavailable);
+
     public int Prepare(IEnumerable<uint> roots)
     {
         lock(_gate)
         {
-            var definitions=_definitions.ToBuilder();var templates=_templates.ToBuilder();var unavailable=_unavailable.ToBuilder();
+            var pending=new List<(uint Id,string Path)>();
             foreach(uint id in roots.Distinct())
             {
                 if(!_prepared.Add(id))continue;
                 if(_prepared.Count>32768)throw new InvalidDataException("Lottery source preparation exceeds its bounded root snapshot");
                 string? path=_resources.TryResolve("stackable",id);if(path is null)continue;
-                var script=new GiftResourceScript(_resources.Text(path));
-                if(!script.Fields.Any(f=>f.Name=="stackable type"&&f.Value=="`[upgradable legacy]` 1"))continue;
-                try
-                {
-                    bool isClient110=_resources.BudgetPolicy.IsClient110;
-                    var source=LocalPvfGiftItemTemplates.ParseLotteryUseSource(id,_resources.Text(path),_resources.Hash(path),isClient110);
-                    var dependencies=new Dictionary<uint,LocalItemTemplate>();
-                    foreach(var field in script.Fields.Where(f=>!f.Name.StartsWith('/')))
-                        if(!SourceFields.Contains(field.Name)&&!(isClient110&&Client110ExtraSourceFields.Contains(field.Name)))
-                            throw new InvalidDataException("Lottery source requires an additional verified rule: "+field.Name);
-                    RequireAcquisitionMaterials(script);
-                    RequireDefaultFixedUpgrade(script,isClient110);
-                    RequireDefaultBroadcast(script,isClient110);
-                    RequireDeletionCalendar(script);
-                    bool forbidScene8=RequireTownPlaces(script);
-                    RequireEventCategory(script);
-                    uint goldCost=0;var materials=ImmutableArray<LocalGiftBoxMaterial>.Empty;
-                    var costFields=script.Fields.Where(x=>x.Name=="lottery use cost").ToArray();
-                    if(costFields.Length!=0)
-                    {
-                        uint[] cost=GiftResourceScript.Integers(script.Section("lottery use cost"));
-                        if(costFields.Length!=1||cost.Length!=1||cost[0]>int.MaxValue)
-                            throw new InvalidDataException("Lottery use gold must be one nonnegative signed-I32 value");
-                        goldCost=cost[0];
-                    }
-                    var costItems=script.Fields.Where(x=>x.Name is "lottery use need item" or "lottery use material").ToArray();
-                    if(costItems.Length>0)
-                    {
-                        if(costItems.Length!=1)throw new InvalidDataException("Lottery opening material fields overlap");
-                        if(costItems[0].Name=="lottery use material"&&script.Fields.Count(f=>f.Name=="/lottery use material")!=1)
-                            throw new InvalidDataException("Lottery opening material list is incomplete");
-                        var pairs=GiftResourceScript.Integers(costItems[0].Value);
-                        if(pairs.Length==0||pairs.Length%2!=0||pairs.Length>510||pairs.Any(x=>x is 0 or >int.MaxValue)
-                            ||costItems[0].Name=="lottery use need item"&&pairs.Length!=2)
-                            throw new InvalidDataException("Invalid lottery opening material requirements");
-                        var costs=ImmutableArray.CreateBuilder<LocalGiftBoxMaterial>();
-                        for(int i=0;i<pairs.Length;i+=2)
-                        {
-                            uint materialId=pairs[i];
-                            string materialPath=_resources.Resolve("stackable",materialId);
-                            var material=isClient110
-                                ?LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(materialId,false,_resources.Text(materialPath),_resources.Hash(materialPath),isClient110:true)
-                                :LocalPvfGiftItemTemplates.Parse(materialId,false,_resources.Text(materialPath),_resources.Hash(materialPath));
-                            if(material.Kind!=LocalItemKind.Stackable||material.PetConsumable||!dependencies.TryAdd(materialId,material))
-                                throw new InvalidDataException("Invalid or repeated lottery opening material");
-                            costs.Add(new(materialId,pairs[i+1]));
-                        }
-                        materials=costs.ToImmutable();
-                    }
-                    if(script.Fields.Count(f=>f.Name=="int data")!=1)
-                        throw new InvalidDataException("Lottery requires one complete int data pool");
-                    uint[] values=GiftResourceScript.Integers(script.Section("int data"));
-                    if(values.Length==0||values.Length%3!=0||values.Length>32768*3)
-                        throw new InvalidDataException("Lottery triple table is malformed or exceeds its bound");
-                    var entries=ImmutableArray.CreateBuilder<LocalGiftBoxRandomEntry>();ulong total=0;
-                    bool hasSmartDrop=isClient110&&script.Fields.Any(f=>f.Name=="smart drop group id");
-                    for(int at=0;at<values.Length;at+=3)
-                    {
-                        uint rewardId=values[at],weight=values[at+1],count=values[at+2];
-                        if(rewardId is 0 or uint.MaxValue||count==0||(!isClient110&&count!=1))
-                            throw new InvalidDataException("Lottery wallet or multiple-quantity reward requires its separate result contract");
-                        string? equipmentPath=_resources.TryResolve("equipment",rewardId);
-                        if(hasSmartDrop&&rewardId==490000001u&&equipmentPath is null&&_resources.TryResolve("stackable",rewardId) is null)
-                            continue;
-                        string rewardPath=equipmentPath??_resources.Resolve("stackable",rewardId);
-                        if(!dependencies.TryGetValue(rewardId,out var template)&&!templates.TryGetValue(rewardId,out template))
-                        {
-                            var text=_resources.Text(rewardPath);
-                            var tokens=LocalPvfItemTemplates.HasQualificationField(text)?_resources.WeaponRequirementTokens(rewardPath):null;
-                            template=isClient110
-                                ?LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(rewardId,equipmentPath is not null,text,_resources.Hash(rewardPath),tokens,isClient110:true)
-                                :LocalPvfGiftItemTemplates.Parse(rewardId,equipmentPath is not null,text,_resources.Hash(rewardPath),tokens);
-                            template=_ozmaFilms.PrepareGiftOzmaFilm(template);
-                        }
-                        if(!LocalLotteryRules.SupportsReward(template))
-                            throw new InvalidDataException("Lottery reward requires an unsupported complete instance owner");
-                        if(count!=1&&(template.Kind!=LocalItemKind.Stackable||count>template.StackLimit))
-                            throw new InvalidDataException("Lottery wallet or multiple-quantity reward requires its separate result contract");
-                        // Native equipment types0..11 have an additional ACK27 tail. Those
-                        // avatar instances do not enter this ordinary equipment parser.
-                        dependencies[rewardId]=template;total=checked(total+weight);
-                        entries.Add(new(weight,new(rewardId,count,template)));
-                    }
-                    if(total==0)throw new InvalidDataException("Lottery pool has no positive weight");
-                    LocalClient110OptionLevelRule? optionLevelRule=isClient110?ParseClient110LotteryOptionRule(script,id):null;
-                    definitions[id]=new(new(source,-1,[]){RandomUse=true,RandomPools=[new(1,entries.ToImmutable())],Materials=materials,OptionLevelRule=optionLevelRule},goldCost){ForbidScene8=forbidScene8};
-                    templates[id]=source;
-                    foreach(var dependency in dependencies)templates[dependency.Key]=dependency.Value;
-                }
-                catch(Exception ex) when(ex is InvalidDataException or OverflowException)
-                {unavailable[id]=ex.Message;}
+                pending.Add((id,path));
             }
-            _definitions=definitions.ToImmutable();_templates=templates.ToImmutable();_unavailable=unavailable.ToImmutable();
+            if(pending.Count==0)return _definitions.Count;
+            bool isClient110=_resources.BudgetPolicy.IsClient110;
+            CachedLotteryBatch ParsePending()
+            {
+                var foundDefinitions=new Dictionary<uint,LocalLotteryDefinition>();
+                var foundTemplates=new Dictionary<uint,LocalItemTemplate>();
+                var foundUnavailable=new Dictionary<uint,string>();
+                (uint Id,LocalLotteryDefinition? Definition,LocalItemTemplate? Source,Dictionary<uint,LocalItemTemplate>? Dependencies,string? Error) ParseOne((uint Id,string Path) row)
+                {
+                    var (id,path)=row;
+                    string rawText=_resources.Text(path);
+                    if(!rawText.Contains("[upgradable legacy]",StringComparison.Ordinal))return default;
+                    var script=new GiftResourceScript(rawText);
+                    if(!script.Fields.Any(f=>f.Name=="stackable type"&&f.Value=="`[upgradable legacy]` 1"))return default;
+                    try
+                    {
+                        var source=LocalPvfGiftItemTemplates.ParseLotteryUseSource(id,rawText,_resources.Hash(path),isClient110);
+                        var dependencies=new Dictionary<uint,LocalItemTemplate>();
+                        foreach(var field in script.Fields.Where(f=>!f.Name.StartsWith('/')))
+                            if(!SourceFields.Contains(field.Name)&&!(isClient110&&Client110ExtraSourceFields.Contains(field.Name)))
+                                throw new InvalidDataException("Lottery source requires an additional verified rule: "+field.Name);
+                        RequireAcquisitionMaterials(script);
+                        RequireDefaultFixedUpgrade(script,isClient110);
+                        RequireDefaultBroadcast(script,isClient110);
+                        RequireDeletionCalendar(script);
+                        bool forbidScene8=RequireTownPlaces(script);
+                        RequireEventCategory(script);
+                        uint goldCost=0;var materials=ImmutableArray<LocalGiftBoxMaterial>.Empty;
+                        var costFields=script.Fields.Where(x=>x.Name=="lottery use cost").ToArray();
+                        if(costFields.Length!=0)
+                        {
+                            uint[] cost=GiftResourceScript.Integers(script.Section("lottery use cost"));
+                            if(costFields.Length!=1||cost.Length!=1||cost[0]>int.MaxValue)
+                                throw new InvalidDataException("Lottery use gold must be one nonnegative signed-I32 value");
+                            goldCost=cost[0];
+                        }
+                        var costItems=script.Fields.Where(x=>x.Name is "lottery use need item" or "lottery use material").ToArray();
+                        if(costItems.Length>0)
+                        {
+                            if(costItems.Length!=1)throw new InvalidDataException("Lottery opening material fields overlap");
+                            if(costItems[0].Name=="lottery use material"&&script.Fields.Count(f=>f.Name=="/lottery use material")!=1)
+                                throw new InvalidDataException("Lottery opening material list is incomplete");
+                            var pairs=GiftResourceScript.Integers(costItems[0].Value);
+                            if(pairs.Length==0||pairs.Length%2!=0||pairs.Length>510||pairs.Any(x=>x is 0 or >int.MaxValue)
+                                ||costItems[0].Name=="lottery use need item"&&pairs.Length!=2)
+                                throw new InvalidDataException("Invalid lottery opening material requirements");
+                            var costs=ImmutableArray.CreateBuilder<LocalGiftBoxMaterial>();
+                            for(int i=0;i<pairs.Length;i+=2)
+                            {
+                                uint materialId=pairs[i];
+                                string materialPath=_resources.Resolve("stackable",materialId);
+                                var material=isClient110
+                                    ?LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(materialId,false,_resources.Text(materialPath),_resources.Hash(materialPath),isClient110:true)
+                                    :LocalPvfGiftItemTemplates.Parse(materialId,false,_resources.Text(materialPath),_resources.Hash(materialPath));
+                                if(material.Kind!=LocalItemKind.Stackable||material.PetConsumable||!dependencies.TryAdd(materialId,material))
+                                    throw new InvalidDataException("Invalid or repeated lottery opening material");
+                                costs.Add(new(materialId,pairs[i+1]));
+                            }
+                            materials=costs.ToImmutable();
+                        }
+                        if(script.Fields.Count(f=>f.Name=="int data")!=1)
+                            throw new InvalidDataException("Lottery requires one complete int data pool");
+                        uint[] values=GiftResourceScript.Integers(script.Section("int data"));
+                        if(values.Length==0||values.Length%3!=0||values.Length>32768*3)
+                            throw new InvalidDataException("Lottery triple table is malformed or exceeds its bound");
+                        var entries=ImmutableArray.CreateBuilder<LocalGiftBoxRandomEntry>();ulong total=0;
+                        bool hasSmartDrop=isClient110&&script.Fields.Any(f=>f.Name=="smart drop group id");
+                        for(int at=0;at<values.Length;at+=3)
+                        {
+                            uint rewardId=values[at],weight=values[at+1],count=values[at+2];
+                            if(rewardId is 0 or uint.MaxValue||count==0||(!isClient110&&count!=1))
+                                throw new InvalidDataException("Lottery wallet or multiple-quantity reward requires its separate result contract");
+                            string? equipmentPath=_resources.TryResolve("equipment",rewardId);
+                            if(hasSmartDrop&&rewardId==490000001u&&equipmentPath is null&&_resources.TryResolve("stackable",rewardId) is null)
+                                continue;
+                            string rewardPath=equipmentPath??_resources.Resolve("stackable",rewardId);
+                            if(!dependencies.TryGetValue(rewardId,out var template)&&!_templates.TryGetValue(rewardId,out template))
+                            {
+                                var text=_resources.Text(rewardPath);
+                                var tokens=LocalPvfItemTemplates.HasQualificationField(text)?_resources.WeaponRequirementTokens(rewardPath):null;
+                                template=isClient110
+                                    ?LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(rewardId,equipmentPath is not null,text,_resources.Hash(rewardPath),tokens,isClient110:true)
+                                    :LocalPvfGiftItemTemplates.Parse(rewardId,equipmentPath is not null,text,_resources.Hash(rewardPath),tokens);
+                                template=_ozmaFilms.PrepareGiftOzmaFilm(template);
+                            }
+                            if(!LocalLotteryRules.SupportsReward(template))
+                                throw new InvalidDataException("Lottery reward requires an unsupported complete instance owner");
+                            if(count!=1&&(template.Kind!=LocalItemKind.Stackable||count>template.StackLimit))
+                                throw new InvalidDataException("Lottery wallet or multiple-quantity reward requires its separate result contract");
+                            dependencies[rewardId]=template;total=checked(total+weight);
+                            entries.Add(new(weight,new(rewardId,count,template)));
+                        }
+                        if(total==0)throw new InvalidDataException("Lottery pool has no positive weight");
+                        LocalClient110OptionLevelRule? optionLevelRule=isClient110?ParseClient110LotteryOptionRule(script,id):null;
+                        var def=new LocalLotteryDefinition(new(source,-1,[]){RandomUse=true,RandomPools=[new(1,entries.ToImmutable())],Materials=materials,OptionLevelRule=optionLevelRule},goldCost){ForbidScene8=forbidScene8};
+                        return (id,def,source,dependencies,null);
+                    }
+                    catch(Exception ex) when(ex is InvalidDataException or OverflowException)
+                    {return (id,null,null,null,ex.Message);}
+                }
+                void Merge((uint Id,LocalLotteryDefinition? Definition,LocalItemTemplate? Source,Dictionary<uint,LocalItemTemplate>? Dependencies,string? Error) res)
+                {
+                    if(res.Id==0)return;
+                    if(res.Error is not null){foundUnavailable[res.Id]=res.Error;return;}
+                    if(res.Definition is not null)
+                    {
+                        foundDefinitions[res.Id]=res.Definition;
+                        if(res.Source is not null)foundTemplates[res.Id]=res.Source;
+                        if(res.Dependencies is not null)
+                            foreach(var dep in res.Dependencies)foundTemplates[dep.Key]=dep.Value;
+                    }
+                }
+                if(pending.Count>128)ResourcePreparationBatch.Run(pending,ParseOne,Merge);
+                else foreach(var row in pending)Merge(ParseOne(row));
+                return new(foundDefinitions,foundTemplates,foundUnavailable);
+            }
+            // 110CN 下袖珍罐整表序列化超过 95 MB 且已改为开服后后台并行预热与按需解析，不写入持久准备缓存以避免拖慢读盘和撑高 RSS。
+            var batch=ParsePending();
+            if(batch.Definitions.Count>0||batch.Templates.Count>0||batch.Unavailable.Count>0)
+            {
+                var definitions=_definitions.ToBuilder();var templates=_templates.ToBuilder();var unavailable=_unavailable.ToBuilder();
+                foreach(var (id,def) in batch.Definitions)definitions[id]=def;
+                foreach(var (id,tpl) in batch.Templates)templates[id]=tpl;
+                foreach(var (id,err) in batch.Unavailable)unavailable[id]=err;
+                _definitions=definitions.ToImmutable();_templates=templates.ToImmutable();_unavailable=unavailable.ToImmutable();
+            }
             return _definitions.Count;
         }
     }

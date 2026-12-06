@@ -161,9 +161,14 @@ public static class Client110HostM2Tests
         var n2082 = h.Sent.Single(p => p.Class == 0 && p.Opcode == Client110PreferencePackets.DungeonAndLifeNpcStateNoticeOpcode);
         var n376 = h.Sent.Single(p => p.Class == 0 && p.Opcode == Client110SkillsMailPackets.CommandLockNoticeOpcode);
         var n19 = h.Sent.Single(p => p.Class == 0 && p.Opcode == 19);
+        var n2Mode0 = h.Sent.First(p => p.Class == 0 && p.Opcode == 2 && p.Body.Length > 0 && p.Body[0] == 0);
+        var n2Mode1 = h.Sent.First(p => p.Class == 0 && p.Opcode == 2 && p.Body.Length > 0 && p.Body[0] == 1);
 
-        Check.True(h.Sent.IndexOf(n2082) < h.Sent.IndexOf(n124), "N2082 must precede N124 so DungeonAndLife tutorialMap is populated before town entry");
+        Check.True(h.Sent.IndexOf(n2Mode0) < h.Sent.IndexOf(n376), "N2 Mode0 must precede N376/N19 so local actor exists before skills arrive");
         Check.True(h.Sent.IndexOf(n376) < h.Sent.IndexOf(n19), "N376 must precede N19");
+        Check.True(h.Sent.IndexOf(n19) < h.Sent.IndexOf(n2Mode1), "N19 must precede N2 Mode1 so weapon mastery passives exist before slot 12 weapon is equipped");
+        Check.True(h.Sent.IndexOf(n2Mode1) < h.Sent.IndexOf(n124), "N2 Mode1 must precede N124");
+        Check.True(h.Sent.IndexOf(n2082) < h.Sent.IndexOf(n124), "N2082 must precede N124 so DungeonAndLife tutorialMap is populated before town entry");
         Check.True(h.Sent.IndexOf(n19) < h.Sent.IndexOf(n124), "N19 must precede N124 so armor mastery flags are computed before town entry check");
         Check.Equal(25, n2082.Body.Length);
         Check.Equal((byte)1, n2082.Body[0]);

@@ -48,11 +48,12 @@ public static class LocalSpecialAssetsModule
     private static byte[] ProjectedCore153(LocalSpecialAsset row)
     {
         var raw=row.Core153.ToArray();
-        if(LocalFixedExpirationPolicy.IsLegacyFixedExpiry(row)&&raw.Length>=60)Array.Clear(raw,56,4);
+        bool suppressed=LocalFixedExpirationPolicy.IsLegacyFixedExpiry(row);
+        if(suppressed&&raw.Length>=60)Array.Clear(raw,56,4);
         if(raw.Length>=60)
         {
             uint current=System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(56,4));
-            uint resolved=LocalFixedExpirationPolicy.ResolveWireExpiry(row.Template.TemplateId,current);
+            uint resolved=LocalFixedExpirationPolicy.ResolveWireExpiry(row.Template.TemplateId,current,suppressed);
             if(resolved!=current)
                 System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(56,4),resolved);
         }
@@ -72,7 +73,7 @@ public static class LocalSpecialAssetsModule
     // not ordinary durability. Only complete permanent facts may suppress that display.
     private static ushort DisplayDurability(LocalSpecialAsset row)=>row.Template.Kind==LocalSpecialItemKind.PetArtifact
         &&row.Artifact is not null&&LocalFixedExpirationPolicy.EffectiveExpiry(row) is null&&LocalFixedExpirationPolicy.EffectiveResourceExpiration(row.Template) is null
-        &&row.Template.RelativeLifetimeSeconds==0&&!row.Template.DailyDeletion&&row.Template.WeeklyDeletionDay is null
+        &&(LocalFixedExpirationPolicy.DisableAllItemExpirations||row.Template.RelativeLifetimeSeconds==0&&!row.Template.DailyDeletion&&row.Template.WeeklyDeletionDay is null)
         &&row.Core153.Length==153&&(LocalFixedExpirationPolicy.IsLegacyFixedExpiry(row)||System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Core153.AsSpan(56,4))==0)
             ?(ushort)0:row.Attributes.Durability;
     public static LocalCreatureView CreatureView(LocalSpecialAsset row,bool display=false,ILocalPetNameCatalog? names=null)

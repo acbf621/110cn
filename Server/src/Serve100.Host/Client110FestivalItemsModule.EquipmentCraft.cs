@@ -161,7 +161,7 @@ public static partial class Client110FestivalItemsModule
 
     // ======================== C26 装备分解 ========================
 
-    private sealed class DisassembleHandler : IFrameHandler
+    private sealed class DisassembleHandler(Func<LocalBattlePassDefinition?>? battlePass = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -210,6 +210,11 @@ public static partial class Client110FestivalItemsModule
                 await SendNoticeAsync(context, Client110GrowthPackets.CustomOptionCollectionNoticeOpcode, packet.Sequence,
                     Client110GrowthPackets.CustomOptionCollectionNotice(
                         LocalCustomOptionCollectionRules.ToNoticeGroups(afterGameplay)), token);
+            }
+            if (beforeAssets?.Premium.BattlePass != assets.Premium.BattlePass
+                && battlePass?.Invoke() is { } passDefinition)
+            {
+                await Client110MallGiftModule.ProjectBattlePass110Async(context, packet.Sequence, outcome.Account, passDefinition, token);
             }
             return new("Client110Disassemble" + outcome.Result);
         }
@@ -513,7 +518,8 @@ public static partial class Client110FestivalItemsModule
             var target = LocalItemRules.All(assets).SingleOrDefault(row => row.Location == targetList && row.Slot == command.Slot);
             byte[] ack = Client110FestivalItemsPackets.AmplifyBookAccepted110(
                 req.Action, craftResult.MaterialSlot, craftResult.MaterialRemaining,
-                req.TargetSlot, target?.Attributes.AmplificationType ?? 0, craftResult.NewLevel, extraValue: 0);
+                req.TargetSlot, target?.Attributes.AmplificationType ?? 0, craftResult.NewLevel, extraValue: 0,
+                amplifyValue: target?.Attributes.VisibleAmplificationValue ?? craftResult.AmplificationValue);
 
             await SendCraftAckAndDelta188Async(context, Client110FestivalItemsPackets.AmplifyBookOpcode, packet.Sequence, command, outcome, ack, token);
             return new("Client110AmplifyBookCrafted");

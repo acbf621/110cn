@@ -17,7 +17,7 @@ public static class LocalBuffRegistrationPackets
     // N1360 is an absolute part update; flag0 explicitly clears a missing source.
     public static byte[] Equipment(IReadOnlyList<LocalBuffRegistrationWireSlot> slots,byte noList=DefaultNoList)
     {
-        if(slots.Count>38||slots.Any(s=>s.Part>=38||s.List is not (0 or 1 or 3 or 7)||s.Slot==ushort.MaxValue)
+        if(slots.Count>38||slots.Any(s=>s.Part>=38||s.List is not (0 or 1 or 2 or 3 or 7)||s.Slot==ushort.MaxValue)
             ||slots.Select(s=>s.Part).Distinct().Count()!=slots.Count)throw new ProtocolException("Invalid buff equipment projection");
         var w=new PacketWriter(191).U8(38);
         for(byte part=0;part<38;part++)

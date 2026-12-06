@@ -542,8 +542,12 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                 ExitOption=command is LocalExitCommand exitRequest?(byte?)exitRequest.Option:null,Character=outcome.State.Selected?.Id,
                 CharacterRevision=outcome.State.Selected?.Revision,X=outcome.State.Selected?.X,Y=outcome.State.Selected?.Y,
                 Town=outcome.State.Selected?.Town,Area=outcome.State.Selected?.Area,Direction=outcome.State.Selected?.Direction,
-                RequestedX=command is LocalPositionCommand rp?(ushort?)rp.X:command is LocalMotionCommand rm?rm.X:null,
-                RequestedY=command is LocalPositionCommand rp2?(ushort?)rp2.Y:command is LocalMotionCommand rm2?rm2.Y:null};
+                RequestedX=command is LocalPositionCommand rp?(ushort?)rp.X:command is LocalMotionCommand rm?rm.X:command is LocalTownChangeCommand rtc?(ushort?)rtc.X:null,
+                RequestedY=command is LocalPositionCommand rp2?(ushort?)rp2.Y:command is LocalMotionCommand rm2?rm2.Y:command is LocalTownChangeCommand rtc2?(ushort?)rtc2.Y:null,
+                RequestedTown=command is LocalTownChangeCommand rtc3?(ushort?)rtc3.Town:null,
+                RequestedArea=command is LocalTownChangeCommand rtc4?(ushort?)rtc4.Area:null,
+                TransitionKind=command is LocalTownChangeCommand rtc5?(byte?)rtc5.TransitionKind:null,
+                TargetNpcId=command is LocalTownChangeCommand rtc6?(uint?)rtc6.TargetNpcId:null};
             string detail;
             if (townTiming is null) detail = System.Text.Json.JsonSerializer.Serialize(evidence);
             else
@@ -667,7 +671,10 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                 case LocalEntryStatus.DuelLoading:
                     await Sync();var duel=DuelView();
                     await Notice(SceneIndexOpcode(),LocalEntryPackets.SceneIndexInitialize());
-                    await Notice(2,LocalActorProjection.Mode0(context,duel));await Notice(2,LocalActorProjection.Mode1(context,duel));
+                    await Notice(2,LocalActorProjection.Mode0(context,duel));
+                    if(context.Client110Bridge&&state.Selected!.Gameplay.Initialized)
+                        await Client110AssetsSkillsModule.ProjectSkillsAsync(context,packet.Sequence,state.Selected!,token);
+                    await Notice(2,LocalActorProjection.Mode1(context,duel));
                     if(!context.Client110Bridge)foreach(var row in LocalSpecialAssetsModule.RuneRefresh(state.Selected!))await Notice(row.Opcode,row.Body);
                     await Notice(LocalEntryPackets.SceneCompleteOpcode,context.Client110Bridge?Client110EntryPackets.SceneComplete():LocalDuelEntryPackets.SceneComplete());
                     if(!context.Client110Bridge)await Notice(LocalEntryPackets.ActorDisplayOpcode,LocalActorProjection.ActorDisplayRemove(context,duel,context.NativePartyNotices));
@@ -692,7 +699,14 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                         :outcome.Status is LocalEntryStatus.RaidLoading or LocalEntryStatus.RaidEntered?RaidView()
                         :outcome.Status is LocalEntryStatus.OculusLoading or LocalEntryStatus.OculusEntered?OculusView():View(state.Selected!);
                     await Notice(SceneIndexOpcode(),LocalEntryPackets.SceneIndexInitialize());
-                    await Notice(2,LocalActorProjection.Mode0(context,loading));await Notice(2,LocalActorProjection.Mode1(context,loading,
+                    await Notice(2,LocalActorProjection.Mode0(context,loading));
+                    // 110CN N2 Mode1 (0x4305140) 对本机角色跳过内嵌技能树，本机技能只认 N19 (0x3feaeb0)。
+                    // 必须在 N2 Mode1 穿戴槽位 12 武器之前先下发 N376 + N19，否则剑魂/剑帝(光剑)、武神(拳套)、
+                    // 缪斯(仙乐弓)、旅人(玄机弓)等需要武器精通被动的职业在解析 Mode1 时查不到被动技能，进城即自动发 C19 脱武器；
+                    // 同时也继续满足 N19 严格早于 N124 (RecalcArmorMastery 防具精通防标红)。
+                    if(context.Client110Bridge&&state.Selected!.Gameplay.Initialized)
+                        await Client110AssetsSkillsModule.ProjectSkillsAsync(context,packet.Sequence,state.Selected!,token);
+                    await Notice(2,LocalActorProjection.Mode1(context,loading,
                         full:outcome.Status is LocalEntryStatus.TownEntered or LocalEntryStatus.OculusEntered or LocalEntryStatus.SpecialLobbyLoading or LocalEntryStatus.RaidEntered));
                     if(context.Client110Bridge)
                     {
@@ -711,10 +725,6 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                         if(dnlTutorials.Count>0)
                             await Notice(Client110PreferencePackets.DungeonAndLifeNpcStateNoticeOpcode,
                                 Client110PreferencePackets.DungeonAndLifeTutorialStates(dnlTutorials));
-                        // 110CN 技能树 (N376 + N19) 同样需在 N124 之前送达，否则客户端在进城回调检查防具精通时
-                        // RecalcArmorMastery (0x144885c90) 查不到职业防具专精技能，会将 5 件防具全部标红弹窗。
-                        if(selectedGameplay.Initialized)
-                            await Client110AssetsSkillsModule.ProjectSkillsAsync(context,packet.Sequence,state.Selected!,token);
                     }
                     if(!context.Client110Bridge)foreach(var row in LocalSpecialAssetsModule.RuneRefresh(state.Selected!))await Notice(row.Opcode,row.Body);
                     await Notice(LocalEntryPackets.SceneCompleteOpcode,SceneCompleteBody());

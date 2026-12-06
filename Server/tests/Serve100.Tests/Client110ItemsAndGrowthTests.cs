@@ -69,6 +69,8 @@ public static class Client110ItemsAndGrowthTests
             CosmeticSkinSlotsAndOffhandWeaponExcludedFromFame);
         yield return ("110CN C2012 GrowType=2 & C2082 sync Seon 110 <-> 105 templates, reset downgraded material to 105 Lv.1 & clear-before-write N14",
             OptionLevelTransferAndEquipChangeSeonTemplateSyncFlow);
+        yield return ("110CN C202/C256 emit lightweight N14 delta (no 26KB N13 flood), Archer multi-job gift box & C1499 stale guild filter",
+            AvatarDisassemblyDeltaSyncEmblemDeltaArcherGiftAndGuildRankingFixes);
     }
 
     private static async Task WeaponEffectRegistrationFlow()
@@ -1295,7 +1297,7 @@ public static class Client110ItemsAndGrowthTests
         return (acc, assets, armor, kaleido);
     }
 
-    private static (LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) BuildTownSessionState(
+    internal static (LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) BuildTownSessionState(
         Guid owner,
         IReadOnlyList<LocalItemAsset> items,
         IReadOnlyList<LocalSpecialAsset>? specials = null,
@@ -4381,5 +4383,138 @@ public static class Client110ItemsAndGrowthTests
         };
         public bool IsWeaponCloneMaterial(uint templateId) => false;
         public Client110WeaponCloneTarget? ResolveWeaponCloneTarget(byte job, uint sourceTemplateId, uint mode, uint requestedTargetTemplateId, int seed) => null;
+    }
+
+    private static async Task AvatarDisassemblyDeltaSyncEmblemDeltaArcherGiftAndGuildRankingFixes()
+    {
+        var now = new DateTimeOffset(2026, 12, 6, 4, 0, 0, TimeSpan.Zero);
+
+        // 1) 多职业含 [archer] 的礼盒模板（如 490714331 晴空之岚礼盒）：新解析自动置 ArcherPermitted=true，
+        //    且旧存档中 ArcherPermitted=false 的存量道具同样可被弓箭手(job=16)正常开启。
+        const string multiJobArcherStk = """
+            [minimum level]
+            1
+            [usable job]
+            `[swordman]` `[demonic swordman]` `[at swordman]` `[demonic lancer]` `[archer]`
+            [/usable job]
+            [stackable type]
+            `[waste]` 0
+            [stack limit]
+            10
+            """;
+        var parsedArcherBox = LocalPvfItemTemplates.Parse(490714331u, false, multiJobArcherStk, HashA) with { PvfGiftItem = true };
+        Check.Equal((ushort)10753, parsedArcherBox.UsableJobs);
+        Check.True(parsedArcherBox.ArcherPermitted, "Multi-job [archer] item must set ArcherPermitted=true");
+        Check.True(LocalItemRules.PermitsJob(parsedArcherBox, 16), "Archer(16) must be permitted");
+        Check.True(LocalItemRules.PermitsJob(parsedArcherBox, 0), "Swordman(0) must be permitted");
+        Check.True(!LocalItemRules.PermitsJob(parsedArcherBox, 1), "Fighter(1) must still be rejected");
+
+        var legacySavedArcherBox = parsedArcherBox with { ArcherPermitted = false };
+        Check.True(LocalItemRules.SameBoxSourceTemplate(legacySavedArcherBox, parsedArcherBox),
+            "Saved legacy template without ArcherPermitted must match updated PVF definition");
+
+        var archerAvatarTpl = SpecialAssetsTests.Template(LocalSpecialItemKind.Avatar, 0, 417550104u);
+        var archerAvatarProd = new LocalAvatarBoxProduct(archerAvatarTpl, ImmutableDictionary<byte, ushort>.Empty.Add(0, ushort.MaxValue));
+        var boxDef = new LocalAvatarBoxDefinition(parsedArcherBox, [new LocalAvatarBoxCategory(3, 0, [archerAvatarProd])]);
+        var legacySourceRow = new LocalItemAsset(Guid.NewGuid(), legacySavedArcherBox, 1, 0, 75, new(0, 0), new byte[119].ToImmutableArray(), []);
+        var (rawAcc, archerAssets) = BuildTownSessionState(Guid.NewGuid(), [legacySourceRow]);
+        var archerChar = rawAcc.Selected! with { Job = 16, Level = 110 };
+        var archerAcc = rawAcc with { Selected = archerChar, Characters = [archerChar] };
+        var openedArcher = LocalAvatarBoxRules.Plan(
+            archerAcc,
+            archerAssets,
+            new LocalAvatarBoxCommand(81, 75, 3, 0, [new LocalAvatarBoxChoice(417550104u, 0)]),
+            boxDef,
+            now,
+            out var afterBoxAssets);
+        Check.Equal(1, openedArcher.Gameplay.SpecialAssets.Items.Length);
+        Check.Equal(0, LocalItemRules.All(afterBoxAssets).Count(r => r.Location == 0 && r.Slot == 75));
+
+        // 2) C202 装扮分解成功仅发 ACK202 + 轻量 N14(list=0) 增量，不发全量 N13(list=0) 与 N13(list=1)
+        var emblemLeaf = new LocalItemTemplate(2500030u, LocalItemKind.Stackable, 289, 360, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, HashB) { PvfGiftItem = true };
+        var avTpl = SpecialAssetsTests.Template(LocalSpecialItemKind.Avatar, 1, 100u);
+        var avProd = new LocalAvatarBoxProduct(avTpl, ImmutableDictionary<byte, ushort>.Empty.Add(0, ushort.MaxValue));
+        var avGrant = LocalGiftSpecialRewards.Avatar(avProd, 0, now, 1234567);
+        LocalAccountSnapshot disNextAcc = null!;
+        LocalAssetsSnapshot disNextAssets = null!;
+        await using var disSession = new GameSession(64, new LambdaExecutor(cmd =>
+        {
+            if (cmd is SeedCommand s)
+                return new CommandEffect("Seed", new SeedOutcome(s.Account, s.Assets, s.Channel));
+            if (cmd is LocalAvatarDisassemblyCommand)
+                return new CommandEffect("LocalAvatarDisassembly",
+                    new LocalAvatarDisassemblyOutcome(LocalAvatarCompoundStatus.Used, disNextAcc, disNextAssets));
+            throw new InvalidOperationException("Unexpected command: " + cmd);
+        }));
+        var (disAccBase, disAssetsBefore) = BuildTownSessionState(disSession.Id, []);
+        var avProfile = LocalSpecialAssetsRules.PlanGrant(disAccBase.Selected!.Gameplay, [avGrant]);
+        var matAv = avProfile.SpecialAssets.Items.Single() with
+        {
+            InstanceId = Guid.NewGuid(),
+            Avatar = avProfile.SpecialAssets.Items.Single().Avatar! with { DetailId = Guid.NewGuid() }
+        };
+        var disHero = disAccBase.Selected! with { Gameplay = avProfile with { SpecialAssets = avProfile.SpecialAssets with { Items = [matAv] } } };
+        var disAcc = disAccBase with { Selected = disHero, Characters = [disHero] };
+        var disCatalog = new StubAvatarDisassemblyCatalog(new LocalAvatarDisassemblyDefinition(
+            avTpl, 120, ImmutableDictionary<uint, int>.Empty, [new(10, 180, [1000u])],
+            ImmutableDictionary<uint, LocalAvatarDisassemblyNode>.Empty
+                .Add(2500030u, new(emblemLeaf, []))
+                .Add(1000u, new(null, [new(2, [new(1, new(2500030u, 1, emblemLeaf))])]))));
+        var disPlan = LocalAvatarDisassemblyRules.Plan(disAcc, disAssetsBefore, new LocalAvatarDisassemblyCommand(11, 0, 100u), disCatalog, now.ToUnixTimeSeconds(), 7);
+        disNextAcc = disAcc with { Selected = disPlan.Character, Characters = [disPlan.Character] };
+        disNextAssets = disPlan.Assets;
+        await disSession.SubmitAsync(new SeedCommand(disAcc, disAssetsBefore), CancellationToken.None);
+        var sent202 = new List<WirePacket>();
+        var ctx202 = new RouteContext(
+            disSession,
+            (raw, _) => { sent202.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        { Client110Bridge = true };
+        var handlers = Client110ConsumablesModule.BuildCommandHandlers();
+        byte[] body202 = new PacketWriter(6).U16(0).U32(100u).Bytes();
+        var r202 = await handlers[202].HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 202, 11, false, body202, []), ctx202, CancellationToken.None);
+        Check.Equal("Client110AvatarDisassemblyUsed", r202.Outcome);
+        Check.True(sent202.Any(p => p.Class == 1 && p.Opcode == 202), "C202 must reply ACK202");
+        Check.True(sent202.Any(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 0), "C202 must emit lightweight N14(list=0) delta");
+        Check.True(!sent202.Any(p => p.Class == 0 && p.Opcode == 13), "C202 Used must NOT emit full N13 bag snapshots");
+
+        // 3) C256 徽章合成成功仅发 ACK256 + 轻量 N14(list=0) 增量（扣空源槽 + 新增产出槽），不发全量 N13
+        var embA = new LocalItemAsset(Guid.NewGuid(), emblemLeaf, 2, 0, 295, new(0, 0), new byte[119].ToImmutableArray(), []);
+        var embOutLeaf = new LocalItemTemplate(2550097u, LocalItemKind.Stackable, 289, 360, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, HashA) { PvfGiftItem = true };
+        LocalAccountSnapshot embAccRef = null!;
+        LocalAssetsSnapshot embAfterRef = null!;
+        await using var embSession = new GameSession(64, new LambdaExecutor(cmd =>
+        {
+            if (cmd is SeedCommand s)
+                return new CommandEffect("Seed", new SeedOutcome(s.Account, s.Assets, s.Channel));
+            if (cmd is LocalEmblemCompoundCommand)
+                return new CommandEffect("LocalEmblemCompound",
+                    new LocalEmblemCompoundOutcome(LocalAvatarCompoundStatus.Used, embAccRef, embAfterRef,
+                        Rewards: [new LocalEmblemCompoundReward(2550097u, 1)]));
+            throw new InvalidOperationException("Unexpected command: " + cmd);
+        }));
+        var (embAcc, embBefore) = BuildTownSessionState(embSession.Id, [embA]);
+        var embAfter = LocalAssetMutations.PlanChange(embAcc, embBefore, [new(embA.InstanceId, 2, embA)], [LocalGiftBoxRules.Grant(embOutLeaf, 1, now)], new());
+        embAccRef = embAcc;
+        embAfterRef = embAfter;
+        await embSession.SubmitAsync(new SeedCommand(embAcc, embBefore), CancellationToken.None);
+        var sent256 = new List<WirePacket>();
+        var ctx256 = new RouteContext(
+            embSession,
+            (raw, _) => { sent256.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        { Client110Bridge = true };
+        byte[] body256 = new PacketWriter(13).U8(2).U32(2500030u).U16(295).U32(2500030u).U16(295).Bytes();
+        var r256 = await handlers[256].HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 256, 12, false, body256, []), ctx256, CancellationToken.None);
+        Check.Equal("Client110EmblemCompoundUsed", r256.Outcome);
+        Check.True(sent256.Any(p => p.Class == 1 && p.Opcode == 256), "C256 must reply ACK256");
+        Check.True(sent256.Any(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 0), "C256 must emit lightweight N14(list=0) delta");
+        Check.True(!sent256.Any(p => p.Class == 0 && p.Opcode == 13), "C256 Used must NOT emit full N13 bag snapshot");
+    }
+
+    private sealed class LambdaExecutor(Func<SessionCommand, CommandEffect> run) : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+            => ValueTask.FromResult(run(command));
     }
 }

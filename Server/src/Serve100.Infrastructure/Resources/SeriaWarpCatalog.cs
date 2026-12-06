@@ -17,6 +17,7 @@ internal static class SeriaWarpCatalog
     {
         public ushort SourceTown { get; init; } = 38;
         public ushort SourceArea { get; init; } = 1;
+        public bool AnySourceTown { get; init; }
         public bool AnyWarpKind { get; init; }
         public ImmutableArray<ushort> ExtraRequiredQuests { get; init; } = [];
     }
@@ -83,7 +84,7 @@ internal static class SeriaWarpCatalog
     // The owning town catalog must first qualify both source and target positions.
     public static bool Allows(ImmutableArray<Warp> warps, LocalCharacter character, LocalTownPoint from,
         LocalTownPoint to, byte kind, bool relaxedQuestGates = false) => from.Direction <= 7 && to.Direction <= 7
-        && warps.Any(warp => warp.SourceTown == from.Town && warp.SourceArea == from.Area
+        && warps.Any(warp => (warp.AnySourceTown || (warp.SourceTown == from.Town && warp.SourceArea == from.Area))
             && warp.Town == to.Town && warp.Area == to.Area
             && (warp.Kind == kind || (warp.AnyWarpKind && kind is 5 or 6))
             && character.Level >= warp.MinimumLevel

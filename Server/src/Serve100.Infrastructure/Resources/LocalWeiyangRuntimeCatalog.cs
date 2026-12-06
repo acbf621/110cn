@@ -31,10 +31,16 @@ public sealed class LocalWeiyangRuntimeCatalog:ILocalWeiyangRuntimeCatalog
         lock(_gate)
         {
             if(_snapshot is not null)return;
+            if(_resources is not null)((LocalWeiyangDungeonCatalog)_catalog).Prepare();
+            Volatile.Write(ref _snapshot,PrepareCore());
+        }
+    }
+
+    private Snapshot PrepareCore()
+    {
             ImmutableHashSet<uint> monsters;Func<uint,byte,LocalWeiyangStaticProjection> project;
             if(_resources is not null)
             {
-                ((LocalWeiyangDungeonCatalog)_catalog).Prepare();
                 var monsterIndex=_resources.ReadIndex("monster",Budget);var dungeonIndex=_resources.ReadIndex("dungeon",Budget);var mapIndex=_resources.ReadIndex("map",Budget);
                 monsters=monsterIndex.Entries.Keys.Where(id=>id>0&&id<=uint.MaxValue).Select(id=>(uint)id).ToImmutableHashSet();
                 var maps=new Dictionary<uint,string>();var dungeons=new Dictionary<uint,string>();
@@ -102,7 +108,6 @@ public sealed class LocalWeiyangRuntimeCatalog:ILocalWeiyangRuntimeCatalog
                 var dungeon=_catalog.GetDungeonResource(compass.DungeonId)??throw new InvalidDataException("Weiyang compass references an unprepared dungeon");
                 if(dungeon.Mazes.Any(m=>!result.ContainsKey((dungeon.Id,m.Index))))throw new InvalidDataException("Weiyang compass maze is absent from the runtime snapshot");
             }
-            Volatile.Write(ref _snapshot,new(result.ToImmutable(),monsters));
-        }
+            return new(result.ToImmutable(),monsters);
     }
 }

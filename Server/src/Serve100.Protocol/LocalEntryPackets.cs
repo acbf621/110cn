@@ -80,6 +80,8 @@ public sealed record LocalCharacterView(ushort Id, string Name, byte Job, byte L
     public uint MasteryLevel {get;init;}
     public ulong MasteryExperience {get;init;}
     public uint Fame {get;init;}
+    public uint PartyFrameId {get;init;}
+    public uint WeaponSkinId {get;init;}
     public LocalEquipmentSpecificityView? EquipmentSpecificity {get;init;}
 }
 public sealed record LocalEquipmentSpecificityView(

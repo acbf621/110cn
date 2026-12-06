@@ -17,7 +17,10 @@ public static class LocalHpMpRecoveryService
         LocalPremiumRules.Validate(next);return next;
     }
 }
-public sealed record LocalHpMpRecoveryCommand:SessionCommand;
+public sealed record LocalHpMpRecoveryCommand:SessionCommand
+{
+    public bool AllowCleared {get;init;}
+}
 public sealed record LocalHpMpRecoveryReceipt(Guid Owner,long Epoch,ushort Character,Guid Run):IModuleState
 {
     public bool Current(LocalAccountSnapshot account,LocalDungeonState? run)=>run is not null&&run.Current(account)
@@ -26,7 +29,10 @@ public sealed record LocalHpMpRecoveryReceipt(Guid Owner,long Epoch,ushort Chara
     public static byte Used(LocalAccountSnapshot account,LocalDungeonState? run,LocalHpMpRecoveryReceipt? receipt)
         =>receipt?.Current(account,run)==true?(byte)1:(byte)0;
 }
-public sealed record LocalHpMpRecoveryPlan(LocalDungeonState Run,DateTimeOffset At,LocalCharacter Character,LocalAssetsSnapshot Assets);
+public sealed record LocalHpMpRecoveryPlan(LocalDungeonState Run,DateTimeOffset At,LocalCharacter Character,LocalAssetsSnapshot Assets)
+{
+    public bool AllowCleared {get;init;}
+}
 public enum LocalHpMpRecoveryStatus { Recovered,Replay,Rejected,LeaseLost,PersistenceFailure }
 public sealed record LocalHpMpRecoveryOutcome(LocalHpMpRecoveryStatus Result,LocalAccountSnapshot Account,LocalAssetsSnapshot? Assets,
     LocalHpMpRecoveryReceipt? Receipt=null,string? Reason=null):IModuleOutcome
@@ -36,14 +42,14 @@ public sealed record LocalHpMpRecoveryOutcome(LocalHpMpRecoveryStatus Result,Loc
 }
 public static class LocalHpMpRecoveryRules
 {
-    public static LocalHpMpRecoveryPlan Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalDungeonState run,DateTimeOffset now)
+    public static LocalHpMpRecoveryPlan Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalDungeonState run,DateTimeOffset now,bool allowCleared=false)
     {
         LocalAssetsRules.Validate(before,account);
         var character=account.Selected??throw new InvalidDataException("Recovery needs a selected character");
         if(!before.Current(account)||!run.Current(account)
             ||account.Phase==LocalEntryPhase.Selected&&!run.CurrentSharedRoom(account)&&!run.Client110SpecialLobbyEntry
             ||run.Phase is not (LocalDungeonPhase.Loading or LocalDungeonPhase.Ready)||run.RunId==Guid.Empty
-            ||run.Definition is not {Tournament:null}||run.Room is null||run.DungeonCleared||run.Death is not null
+            ||run.Definition is not {Tournament:null}||run.Room is null||(!allowCleared&&run.DungeonCleared)||run.Death is not null
             ||!character.Gameplay.Initialized||character.Gameplay.Progression.Hp==0
             ||account.Premium.Services.Slot4<=now.ToUnixTimeSeconds())
             throw new InvalidDataException("Recovery report needs an active entitlement and a living ordinary dungeon owner");
@@ -55,11 +61,11 @@ public static class LocalHpMpRecoveryRules
         // Persist the final known maxima without applying another client effect.
         var next=character with {Gameplay=character.Gameplay with
             {Progression=character.Gameplay.Progression with {Hp=(uint)hp,Mp=(uint)mp}}};
-        return new(run,now,next,before);
+        return new(run,now,next,before){AllowCleared=allowCleared};
     }
     public static void ValidatePlan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalHpMpRecoveryPlan plan)
     {
-        var expected=Plan(account,before,plan.Run,plan.At);
+        var expected=Plan(account,before,plan.Run,plan.At,plan.AllowCleared);
         if(!LocalItemRules.SameAssets(expected.Assets,plan.Assets)
             ||!LocalAssetsRules.SameAccountFacts(account with {Selected=expected.Character},account with {Selected=plan.Character}))
             throw new InvalidDataException("Recovery must preserve every fact except exact HP/MP maxima");
@@ -70,7 +76,7 @@ public sealed class LocalHpMpRecoveryExecutor(ILocalAssetsStore store,ICommandEx
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
-        if(command is not LocalHpMpRecoveryCommand)return await inner.ExecuteAsync(command,context,token);
+        if(command is not LocalHpMpRecoveryCommand recoveryCommand)return await inner.ExecuteAsync(command,context,token);
         var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
         var assets=context.Snapshot.Get<LocalAssetsSnapshot>();var run=context.Snapshot.Get<LocalDungeonState>();
         CommandEffect Reject(LocalHpMpRecoveryStatus status,string? reason=null)=>new("LocalHpMpRecovery",new LocalHpMpRecoveryOutcome(status,account,assets,Reason:reason));
@@ -80,7 +86,7 @@ public sealed class LocalHpMpRecoveryExecutor(ILocalAssetsStore store,ICommandEx
         try
         {
             assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();
-            var plan=LocalHpMpRecoveryRules.Plan(account,assets,run,(clock??(()=>DateTimeOffset.UtcNow))());
+            var plan=LocalHpMpRecoveryRules.Plan(account,assets,run,(clock??(()=>DateTimeOffset.UtcNow))(),recoveryCommand.AllowCleared);
             if(context.Snapshot.Get<LocalHpMpRecoveryReceipt>()?.Current(account,run)==true)return Reject(LocalHpMpRecoveryStatus.Replay);
             var write=await store.PrepareHpMpRecoveryAsync(account,assets,plan,token);
             try

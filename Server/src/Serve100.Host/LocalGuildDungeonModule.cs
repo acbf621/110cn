@@ -60,7 +60,10 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                     else if(member.Outcome is LocalDungeonSettlementOutcome {Result:LocalDungeonSettlementStatus.FreeCard} cardOutcome)
                     {
                         if(recipient.Client110Bridge)
+                        {
                             await Client110DungeonModule.ProjectFreeCardAsync(cardOutcome,capture,0,token);
+                            await Client110DungeonModule.SendRechallengeIfPresentAsync(cardOutcome,capture,0,token);
+                        }
                         else
                             await LocalDungeonSettlementModule.ProjectFreeCardAsync(cardOutcome,capture,0,token);
                     }
@@ -203,7 +206,7 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                     {
                         case LocalDungeonCombatOutcome combat:
                             if(recipient.Client110Bridge)
-                                await Client110DungeonModule.ProjectCombatAsync(combat,owner._quests,capture,sequence,token,drainPending:false);
+                                await Client110DungeonModule.ProjectCombatAsync(combat,owner._quests,capture,sequence,token,drainPending:false,autoPickupLiveContext:recipient);
                             else
                                 await LocalDungeonCombatModule.ProjectDeathAsync(combat,owner._quests,capture,sequence,token,drainPending:false);
                             break;
@@ -241,7 +244,7 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                         QueueFrames();
                         var cleanup=(LocalDungeonCombatOutcome)removal.Members.Single(m=>m.Identity==member.Identity).Outcome;
                         if(recipient.Client110Bridge)
-                            await Client110DungeonModule.ProjectCombatAsync(cleanup,owner._quests,capture,sequence,token,drainPending:false);
+                            await Client110DungeonModule.ProjectCombatAsync(cleanup,owner._quests,capture,sequence,token,drainPending:false,autoPickupLiveContext:recipient);
                         else
                             await LocalDungeonCombatModule.ProjectDeathAsync(cleanup,owner._quests,capture,sequence,token,drainPending:false);
                     }
@@ -253,6 +256,8 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                             await LocalDungeonSettlementModule.ProjectConfirmationAsync(deferred,capture,confirmationSequences.GetValueOrDefault(member.Identity.Session.Id),token);
                     }
                     QueueFrames();
+                    if(recipient.Client110Bridge&&member.Outcome is LocalDungeonPickupOutcome {Result:LocalDungeonPickupStatus.Accepted})
+                        await Client110AvatarAutoPickup.SweepChainAfterManualPickupLockedAsync(recipient,token,owner._coordinator);
                     void QueueFrames()
                     {
                         if(frames.Count==0)return;

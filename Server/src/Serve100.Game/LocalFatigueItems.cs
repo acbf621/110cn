@@ -147,8 +147,18 @@ public static class LocalFatigueItemRules
         // Refresh the existing daily owner before applying the native fixed-156
         // eligibility check. A rollover cannot turn a full bar into a paid use.
         var progression=LocalProgressionRules.RefreshFatigue(c.Gameplay.Progression,DateTimeOffset.FromUnixTimeMilliseconds(now));
+        uint cap=Math.Min((uint)NativeMaximum,progression.FatigueLimit);
         uint restored=(uint)progression.Fatigue+definition.Amount;
-        if(restored>NativeMaximum||restored>progression.FatigueLimit)
+        bool refillToCap=template.TemplateId==490000031u
+            &&definition is {Amount:NativeMaximum,DailyLimit:0,CooldownMilliseconds:0}
+            &&LocalFixedExpirationPolicy.DisableFixedExpirations;
+        if(refillToCap)
+        {
+            if(progression.Fatigue>=cap)
+                throw new InvalidDataException("Fatigue item would exceed the native maximum or saved fatigue limit");
+            restored=cap;
+        }
+        else if(restored>NativeMaximum||restored>progression.FatigueLimit)
             throw new InvalidDataException("Fatigue item would exceed the native maximum or saved fatigue limit");
         var uses=c.Gameplay.FatigueItemUses;
         if(definition.DailyLimit>0)

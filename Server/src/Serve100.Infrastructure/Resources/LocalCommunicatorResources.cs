@@ -12,9 +12,10 @@ internal static class LocalCommunicatorResources
     private const string TownHash="D48B37FB37ACED3769CC5AC9E9FA002EC0635B13A2A5876FBE9A2ADA087C186C";
     private const string MapHash="20447CEB49BA9C8A80424DC7353DB968F4DBBC241725FCE8318D867406624727";
     private const string NpcHash="3AAFF571CCE8355FA78CA3942AF5855C1119027124549C2E4546258C9086A1FF";
-    internal static bool SupportsItem(uint id,string text,string hash)=>id==10312154&&hash.Equals(ItemHash,StringComparison.OrdinalIgnoreCase)
+    internal static bool SupportsItem(uint id,string text,string hash,bool isClient110=false)=>id==10312154
+        &&(isClient110||hash.Equals(ItemHash,StringComparison.OrdinalIgnoreCase))
         &&CommerceResourceTexts.Section(text,"stackable type").Trim()=="`[unlimited waste]` 0"
-        &&CommerceResourceTexts.Section(text,"minimum level").Trim()=="96"
+        &&CommerceResourceTexts.Section(text,"minimum level").Trim() is "96" or "93"
         &&CommerceResourceTexts.Section(text,"stack limit").Trim()=="1"
         &&CommerceResourceTexts.Section(text,"usable job").Trim()=="`[all]`"
         &&CommerceResourceTexts.Section(text,"attach type").Trim()=="`[trade delete]`"
@@ -46,13 +47,28 @@ internal static class LocalCommunicatorResources
         {if(!resources.Probe(path).Sha256.Equals(hash,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Communicator resource differs from its confirmed native contract: "+path);}
         string item=Indexed("stackable",10312154),town=Indexed("town",76),npc=Indexed("npc",100000198);
         const string map="map/Town/Airship/Airship_rear.map";
-        Freeze(item,ItemHash);Freeze(town,TownHash);Freeze(map,MapHash);Freeze(npc,NpcHash);
+        bool isClient110=resources.BudgetPolicy.IsClient110;
+        string itemHash,townHash,mapHash,npcHash;
+        if(isClient110)
+        {
+            itemHash=resources.Probe(item).Sha256;
+            townHash=resources.Probe(town).Sha256;
+            mapHash=resources.Probe(map).Sha256;
+            npcHash=resources.Probe(npc).Sha256;
+            if(!SupportsItem(10312154,resources.ReadText(item,1024*1024),itemHash,isClient110:true))
+                throw new InvalidDataException("Communicator 110CN item resource differs from contract: "+item);
+        }
+        else
+        {
+            Freeze(item,ItemHash);Freeze(town,TownHash);Freeze(map,MapHash);Freeze(npc,NpcHash);
+            itemHash=ItemHash;townHash=TownHash;mapHash=MapHash;npcHash=NpcHash;
+        }
         // Hidden-NPC defaults are independently checked; no blanket visibility bypass.
         string hidden=resources.ReadText(TownNpcPlacements.HiddenNpcPath,1024*1024);
-        TownNpcPlacements.ValidateVisibility(hidden,resources.ReadText(npc,1024*1024),NpcHash,100000198,NpcHash);
-        string scene=Hash(TownHash+"\n"+MapHash+"\n"+NpcHash+"\n"+resources.Probe(TownNpcPlacements.HiddenNpcPath).Sha256);
-        var result=q with {CommunicatorTarget=new(ItemHash,scene,new(76,0,1783,300,5)),
-            NpcRangeTarget=new(100000198,76,0,1916,292,scene),Hash=Hash(q.Hash+"\n"+ItemHash+"\n"+scene)};
+        TownNpcPlacements.ValidateVisibility(hidden,resources.ReadText(npc,1024*1024),npcHash,100000198,npcHash);
+        string scene=Hash(townHash+"\n"+mapHash+"\n"+npcHash+"\n"+resources.Probe(TownNpcPlacements.HiddenNpcPath).Sha256);
+        var result=q with {CommunicatorTarget=new(itemHash,scene,new(76,0,1783,300,5)),
+            NpcRangeTarget=new(100000198,76,0,1916,292,scene),Hash=Hash(q.Hash+"\n"+itemHash+"\n"+scene)};
         if(!LocalCommunicatorRules.Supported(result))throw new InvalidDataException("Communicator definition is incomplete");
         return result;
     }

@@ -11,13 +11,384 @@ namespace Serve100.Infrastructure.Storage;
 internal sealed partial class MySqlStateStore
 {
     private const int ReceiptRetentionMinimumAppends = 64;
+    private const int FragmentMergeTargetBytes = 64 * 1024;
+    private const int FragmentMergeReuseThresholdBytes = 48 * 1024;
+    private const int FragmentMergeMinSavingsRows = 32;
     private static long ReceiptArchiveCutoff() => DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeSeconds();
 
     private sealed record ArchivedReceiptBlock(int AppendNo,byte[] Document);
-    private sealed record ReceiptBlockChange(int AppendNo,byte[]? RetainedDocument);
+    internal sealed record ReceiptBlockChange(int AppendNo,byte[]? RetainedDocument);
+    internal sealed record PreparedReceiptArchiveChunk(int BlockCount,byte[] PayloadGzip,byte[] PayloadSha256);
+    internal sealed record PreparedReceiptCompaction(
+        long CharacterId,
+        ImmutableArray<byte> ReceiptGeneration,
+        int SourceRowCount,
+        int RemovedKeyCount,
+        ImmutableDictionary<string,LocalRewardReceipt> ExpectedRetained,
+        IReadOnlyList<PreparedReceiptArchiveChunk> ArchiveChunks,
+        IReadOnlyList<ReceiptBlockChange> Changes,
+        int UnchangedPrefixCount,
+        IReadOnlyList<byte[]>? RebuiltTailBlocks);
+
     private static readonly Regex RetiredReceiptReference=new(
         @"dungeon-(?:death|pickup):[0-9a-fA-F]{32}:[0-9]+:[0-9]+:[0-9]+:[0-9]+",
         RegexOptions.CultureInvariant|RegexOptions.Compiled,TimeSpan.FromSeconds(2));
+
+    // 无锁只读预规划：在进入写事务前完成全量读取、可回收筛选、碎片合并与 GZip 压缩，
+    // 彻底避免在持有账号/角色行锁期间做耗时反序列化、压缩或无效空扫。
+    // GenerationMatched=false 表示并发已改写该角色回执代际，调用方必须返回 null 放弃本次过气候选。
+    internal async Task<(bool GenerationMatched,PreparedReceiptCompaction? Plan)> PrepareCompactRetiredReceiptHistoryAsync(
+        MySqlConnection db,long characterId,ImmutableArray<byte> expectedGeneration,
+        IEnumerable<string> activeQuestKeys,CancellationToken token,
+        int minimumAppends=ReceiptRetentionMinimumAppends,bool mergeFragments=false)
+    {
+        if(minimumAppends<0)throw new ArgumentOutOfRangeException(nameof(minimumAppends));
+        using(var precheck=db.CreateCommand())
+        {
+            precheck.CommandText=ReceiptDigestProjectionSql+";"+
+                "SELECT COUNT(*) FROM local_character_receipt_appends WHERE character_id=@id";
+            precheck.Parameters.AddWithValue("@id",characterId);
+            await using var preRows=await precheck.ExecuteReaderAsync(token);
+            if(!await preRows.ReadAsync(token))return (false,null);
+            var preGen=ReadReceiptToken(preRows,0);
+            if(!expectedGeneration.IsDefaultOrEmpty&&!preGen.AsSpan().SequenceEqual(expectedGeneration.AsSpan()))
+                return (false,null);
+            if(!await preRows.NextResultAsync(token)||!await preRows.ReadAsync(token))
+                return (false,null);
+            if(preRows.GetInt64(0)<minimumAppends)
+                return (true,null);
+        }
+
+        // 单次网络往返拉取 base + appends + 前后 generation 校验（一致性快照读，不加任何行锁）
+        using var query=db.CreateCommand();
+        query.CommandText=ReceiptDigestProjectionSql+";"+
+            "SELECT receipts_json FROM local_character_receipts WHERE character_id=@id;"+
+            "SELECT append_no,receipts_json FROM local_character_receipt_appends WHERE character_id=@id ORDER BY append_no;"+
+            ReceiptDigestProjectionSql;
+        query.Parameters.AddWithValue("@id",characterId);
+        await using var rows=await query.ExecuteReaderAsync(token);
+
+        if(!await rows.ReadAsync(token))return (false,null);
+        var generation=ReadReceiptToken(rows,0);
+        if(!expectedGeneration.IsDefaultOrEmpty&&!generation.AsSpan().SequenceEqual(expectedGeneration.AsSpan()))
+            return (false,null);
+
+        if(!await rows.NextResultAsync(token)||!await rows.ReadAsync(token))return (false,null);
+        byte[] baseDocument=rows.GetFieldValue<byte[]>(0);
+        var builder=ReadReceiptValues(baseDocument,token).ToBuilder();
+
+        if(!await rows.NextResultAsync(token))return (false,null);
+        var rawBlocks=new List<(int AppendNo,byte[] Raw)>();
+        int countRows=0;
+        while(await rows.ReadAsync(token))
+        {
+            token.ThrowIfCancellationRequested();
+            int appendNo=rows.GetInt32(0);
+            if(appendNo!=checked(++countRows))throw new InvalidDataException("Receipt append sequence is incomplete.");
+            byte[] raw=rows.GetFieldValue<byte[]>(1);
+            var added=ReadAppendReceiptValues(raw,token);
+            if(added.Count==0)throw new InvalidDataException("Receipt append is empty.");
+            foreach(var pair in added)
+                if(!builder.TryAdd(pair.Key,pair.Value))throw new InvalidDataException("Receipt append overwrites permanent history.");
+            rawBlocks.Add((appendNo,raw));
+        }
+
+        if(!await rows.NextResultAsync(token)||!await rows.ReadAsync(token)
+            ||!generation.AsSpan().SequenceEqual(rows.GetFieldValue<byte[]>(0)))
+            return (false,null);
+
+        if(countRows<minimumAppends)return (true,null);
+        var values=builder.ToImmutable();
+        var removable=SelectRetiredReceiptKeys(values,activeQuestKeys,token);
+        var plan=await BuildPreparedCompactionAsync(characterId,generation,values,rawBlocks,removable,mergeFragments,token);
+        return (true,plan);
+    }
+
+    internal static async Task<PreparedReceiptCompaction?> BuildPreparedCompactionAsync(
+        long characterId,
+        ImmutableArray<byte> generation,
+        ImmutableDictionary<string,LocalRewardReceipt> values,
+        List<(int AppendNo,byte[] Raw)> rawBlocks,
+        HashSet<string> removable,
+        bool mergeFragments,
+        CancellationToken token)
+    {
+        int countRows=rawBlocks.Count;
+        var archived=new List<ArchivedReceiptBlock>();
+        var removed=new HashSet<string>(StringComparer.Ordinal);
+        var changes=new List<ReceiptBlockChange>();
+
+        // 第一遍扫描所有块，记录哪些块包含待删键；在非合并模式下同步产出精确的块级更改。
+        int unchangedPrefix=0;
+        bool prefixOpen=mergeFragments;
+        var tailBlocksForMerge=mergeFragments?new List<(int AppendNo,byte[] Raw,bool HasDiscarded)>():null;
+
+        for(int i=0;i<countRows;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var (appendNo,raw)=rawBlocks[i];
+            int retained=0,discarded=0;
+            bool needParse=removable.Count>0||!prefixOpen;
+            if(prefixOpen&&removable.Count==0)
+            {
+                if(raw.Length>=FragmentMergeReuseThresholdBytes)
+                {
+                    unchangedPrefix++;
+                    continue;
+                }
+                prefixOpen=false;
+                tailBlocksForMerge!.Add((appendNo,raw,false));
+                continue;
+            }
+
+            if(removable.Count>0)
+            {
+                using var parsed=JsonDocument.Parse(raw);
+                foreach(var entry in parsed.RootElement.EnumerateObject())
+                {
+                    if(removable.Contains(entry.Name)){removed.Add(entry.Name);discarded++;}
+                    else retained++;
+                }
+                if(discarded>0)
+                {
+                    archived.Add(new(appendNo,raw));
+                    prefixOpen=false;
+                    if(!mergeFragments)
+                    {
+                        byte[]? retainedDocument=null;
+                        if(retained>0)
+                        {
+                            using var output=new MemoryStream();
+                            using(var writer=new Utf8JsonWriter(output))
+                            {
+                                writer.WriteStartObject();
+                                foreach(var entry in parsed.RootElement.EnumerateObject())
+                                    if(!removable.Contains(entry.Name))entry.WriteTo(writer);
+                                writer.WriteEndObject();
+                            }
+                            retainedDocument=output.ToArray();
+                        }
+                        changes.Add(new(appendNo,retainedDocument));
+                    }
+                    else
+                    {
+                        if(retained>0)tailBlocksForMerge!.Add((appendNo,raw,true));
+                    }
+                }
+                else if(mergeFragments)
+                {
+                    if(prefixOpen&&raw.Length>=FragmentMergeReuseThresholdBytes)
+                    {
+                        unchangedPrefix++;
+                    }
+                    else
+                    {
+                        prefixOpen=false;
+                        tailBlocksForMerge!.Add((appendNo,raw,false));
+                    }
+                }
+            }
+            else if(mergeFragments)
+            {
+                tailBlocksForMerge!.Add((appendNo,raw,false));
+            }
+        }
+
+        List<byte[]>? rebuiltTail=null;
+        if(mergeFragments)
+        {
+            rebuiltTail=BuildMergedTailBlocks(tailBlocksForMerge!,removable,token);
+            int finalCount=unchangedPrefix+rebuiltTail.Count;
+            int savedRows=countRows-finalCount;
+            if(removed.Count==0&&savedRows<FragmentMergeMinSavingsRows)
+                return null;
+        }
+        else if(removed.Count==0)
+        {
+            return null;
+        }
+
+        var archiveChunks=await CompressArchivedBlocksAsync(archived,mergeFragments?CompressionLevel.Fastest:CompressionLevel.Optimal,token);
+        var expected=removed.Count==0?values:values.RemoveRange(removed);
+        return new(characterId,generation,countRows,removed.Count,expected,archiveChunks,changes,unchangedPrefix,rebuiltTail);
+    }
+
+    private static List<byte[]> BuildMergedTailBlocks(
+        List<(int AppendNo,byte[] Raw,bool HasDiscarded)> tailBlocks,
+        HashSet<string> removable,
+        CancellationToken token)
+    {
+        var result=new List<byte[]>();
+        var buffer=new MemoryStream(FragmentMergeTargetBytes+4096);
+        Utf8JsonWriter? writer=null;
+        int entriesInChunk=0;
+
+        void FlushChunk()
+        {
+            if(writer is null)return;
+            writer.WriteEndObject();
+            writer.Dispose();
+            writer=null;
+            if(entriesInChunk>0)
+                result.Add(buffer.ToArray());
+            buffer.SetLength(0);
+            entriesInChunk=0;
+        }
+
+        try
+        {
+            foreach(var (_,raw,hasDiscarded) in tailBlocks)
+            {
+                token.ThrowIfCancellationRequested();
+                // 单块已达目标大小且不含待删项时直接复用原字节，避免重复解析与拷贝
+                if(!hasDiscarded&&raw.Length>=FragmentMergeTargetBytes)
+                {
+                    FlushChunk();
+                    result.Add(raw);
+                    continue;
+                }
+                using var parsed=JsonDocument.Parse(raw);
+                foreach(var entry in parsed.RootElement.EnumerateObject())
+                {
+                    if(hasDiscarded&&removable.Contains(entry.Name))
+                        continue;
+                    if(writer is null)
+                    {
+                        writer=new Utf8JsonWriter(buffer);
+                        writer.WriteStartObject();
+                    }
+                    entry.WriteTo(writer);
+                    entriesInChunk++;
+                    writer.Flush();
+                    if(buffer.Length>=FragmentMergeTargetBytes)
+                        FlushChunk();
+                }
+            }
+            FlushChunk();
+        }
+        finally
+        {
+            writer?.Dispose();
+            buffer.Dispose();
+        }
+        return result;
+    }
+
+    private static async Task<List<PreparedReceiptArchiveChunk>> CompressArchivedBlocksAsync(
+        List<ArchivedReceiptBlock> archived,CompressionLevel level,CancellationToken token)
+    {
+        var chunks=new List<PreparedReceiptArchiveChunk>();
+        int at=0;
+        while(at<archived.Count)
+        {
+            var batch=new List<ArchivedReceiptBlock>();
+            int bytes=0;
+            do
+            {
+                var block=archived[at++];
+                batch.Add(block);
+                bytes=checked(bytes+block.Document.Length);
+            }while(at<archived.Count&&bytes<1024*1024);
+            using var body=new MemoryStream();
+            using(var gzip=new GZipStream(body,level,leaveOpen:true))
+                await JsonSerializer.SerializeAsync(gzip,batch,cancellationToken:token);
+            byte[] payload=body.ToArray();
+            chunks.Add(new(batch.Count,payload,SHA256.HashData(payload)));
+        }
+        return chunks;
+    }
+
+    internal async Task<int> ApplyPreparedReceiptCompactionAsync(
+        MySqlConnection db,MySqlTransaction tx,PreparedReceiptCompaction plan,
+        CancellationToken token,bool verifyArchiveReadback=true,bool verifyFullRoundTrip=true)
+    {
+        if(plan.ArchiveChunks.Count>0)
+        {
+            long nextArchive=0;
+            using(var high=db.CreateCommand())
+            {
+                high.Transaction=tx;
+                high.CommandText="SELECT COALESCE(MAX(archive_no),0) FROM local_character_receipt_archives WHERE character_id=@id";
+                high.Parameters.AddWithValue("@id",plan.CharacterId);
+                nextArchive=Convert.ToInt64(await high.ExecuteScalarAsync(token));
+            }
+            long nowSec=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            foreach(var chunk in plan.ArchiveChunks)
+            {
+                long archiveNo=checked(++nextArchive);
+                using var insert=db.CreateCommand();
+                insert.Transaction=tx;
+                insert.CommandText="INSERT INTO local_character_receipt_archives(character_id,archive_no,created_at,block_count,payload_sha256,payload_gzip) VALUES(@id,@no,@created,@count,@digest,@payload)";
+                insert.Parameters.AddWithValue("@id",plan.CharacterId);
+                insert.Parameters.AddWithValue("@no",archiveNo);
+                insert.Parameters.AddWithValue("@created",nowSec);
+                insert.Parameters.AddWithValue("@count",chunk.BlockCount);
+                insert.Parameters.Add("@digest",MySqlDbType.Binary).Value=chunk.PayloadSha256;
+                insert.Parameters.Add("@payload",MySqlDbType.LongBlob).Value=chunk.PayloadGzip;
+                if(await insert.ExecuteNonQueryAsync(token)!=1)throw new LocalEntryLeaseException();
+
+                if(verifyArchiveReadback)
+                {
+                    using var verify=db.CreateCommand();
+                    verify.Transaction=tx;
+                    verify.CommandText="SELECT payload_gzip,payload_sha256,block_count FROM local_character_receipt_archives WHERE character_id=@id AND archive_no=@no FOR UPDATE";
+                    verify.Parameters.AddWithValue("@id",plan.CharacterId);
+                    verify.Parameters.AddWithValue("@no",archiveNo);
+                    await using var stored=await verify.ExecuteReaderAsync(token);
+                    if(!await stored.ReadAsync(token)||!chunk.PayloadGzip.AsSpan().SequenceEqual(stored.GetFieldValue<byte[]>(0))
+                        ||!chunk.PayloadSha256.AsSpan().SequenceEqual(stored.GetFieldValue<byte[]>(1))||stored.GetInt32(2)!=chunk.BlockCount)
+                        throw new InvalidDataException("Receipt archive differs from its original source blocks.");
+                }
+            }
+        }
+
+        if(plan.RebuiltTailBlocks is { } rebuiltTail)
+        {
+            await ApplyRebuiltReceiptTailAsync(db,tx,plan.CharacterId,plan.UnchangedPrefixCount,rebuiltTail,plan.SourceRowCount,token);
+        }
+        else if(plan.Changes.Count>0)
+        {
+            await ApplyReceiptBlockChangesAsync(db,tx,plan.CharacterId,plan.Changes,plan.SourceRowCount,token);
+        }
+
+        if(verifyFullRoundTrip)
+        {
+            var (actual,_)=await ReadReceiptJsonAsync(db,tx,plan.CharacterId,token,fingerprintCache:false);
+            if(actual.Count!=plan.ExpectedRetained.Count||plan.ExpectedRetained.Any(pair=>!actual.TryGetValue(pair.Key,out var got)
+                ||!LocalItemRules.SameReceipt(pair.Value,got)))
+                throw new InvalidDataException("Retained receipt history did not round-trip.");
+        }
+        return plan.RemovedKeyCount;
+    }
+
+    private static async Task ApplyRebuiltReceiptTailAsync(
+        MySqlConnection db,MySqlTransaction tx,long characterId,
+        int unchangedPrefixCount,IReadOnlyList<byte[]> rebuiltTailBlocks,int sourceRowCount,CancellationToken token)
+    {
+        using var batch=new LocalWriteBatch(db,tx);
+        int finalCount=checked(unchangedPrefixCount+rebuiltTailBlocks.Count);
+        for(int i=0;i<rebuiltTailBlocks.Count;i++)
+        {
+            int appendNo=checked(unchangedPrefixCount+i+1);
+            using var cmd=new MySqlCommand(
+                "UPDATE local_character_receipt_appends SET receipts_json=@json WHERE character_id=@id AND append_no=@no",
+                db,tx);
+            cmd.Parameters.AddWithValue("@id",characterId);
+            cmd.Parameters.AddWithValue("@no",appendNo);
+            cmd.Parameters.Add("@json",MySqlDbType.LongBlob).Value=rebuiltTailBlocks[i];
+            await batch.AddAsync(cmd,token);
+        }
+        if(finalCount<sourceRowCount)
+        {
+            using var del=new MySqlCommand(
+                "DELETE FROM local_character_receipt_appends WHERE character_id=@id AND append_no>@finalCount",
+                db,tx);
+            del.Parameters.AddWithValue("@id",characterId);
+            del.Parameters.AddWithValue("@finalCount",finalCount);
+            await batch.AddAsync(del,token,sourceRowCount-finalCount);
+        }
+        await batch.FlushAsync(token);
+    }
 
     // The run itself is not restored after login. Only receipts still used by
     // cross-run rules remain on the character's hot read path.
@@ -40,14 +411,12 @@ internal sealed partial class MySqlStateStore
             count.Parameters.AddWithValue("@id",characterId);
             if(Convert.ToInt64(await count.ExecuteScalarAsync(token))<minimumAppends)return 0;
         }
-        _=await ReadReceiptGenerationAsync(db,tx,characterId,true,token);
+        var generation=await ReadReceiptGenerationAsync(db,tx,characterId,true,token);
         var (values,_)=await ReadReceiptJsonAsync(db,tx,characterId,token);
         var removable=SelectRetiredReceiptKeys(values,activeQuestKeys,token);
         if(removable.Count==0)return 0;
 
-        var changes=new List<ReceiptBlockChange>();
-        var archived=new List<ArchivedReceiptBlock>();
-        var removed=new HashSet<string>(StringComparer.Ordinal);
+        var rawBlocks=new List<(int AppendNo,byte[] Raw)>();
         int countRows=0;
         using(var source=db.CreateCommand())
         {
@@ -60,84 +429,17 @@ internal sealed partial class MySqlStateStore
                 token.ThrowIfCancellationRequested();
                 int appendNo=rows.GetInt32(0);
                 if(appendNo!=checked(++countRows))throw new InvalidDataException("Receipt append sequence changed before retention.");
-                byte[] raw=rows.GetFieldValue<byte[]>(1);
-                using var parsed=JsonDocument.Parse(raw);
-                int retained=0,discarded=0;
-                foreach(var entry in parsed.RootElement.EnumerateObject())
-                {
-                    if(removable.Contains(entry.Name)){removed.Add(entry.Name);discarded++;}
-                    else retained++;
-                }
-                if(discarded==0)continue;
-                archived.Add(new(appendNo,raw));
-                byte[]? retainedDocument=null;
-                if(retained>0)
-                {
-                    using var output=new MemoryStream();
-                    using(var writer=new Utf8JsonWriter(output))
-                    {
-                        writer.WriteStartObject();
-                        foreach(var entry in parsed.RootElement.EnumerateObject())
-                            if(!removable.Contains(entry.Name))entry.WriteTo(writer);
-                        writer.WriteEndObject();
-                    }
-                    retainedDocument=output.ToArray();
-                }
-                changes.Add(new(appendNo,retainedDocument));
+                rawBlocks.Add((appendNo,rows.GetFieldValue<byte[]>(1)));
             }
         }
-        if(removed.Count==0)return 0; // Legacy base receipts retain their original bytes.
-        var expected=values.RemoveRange(removed);
-        long nextArchive=0;
-        using(var high=db.CreateCommand())
-        {
-            high.Transaction=tx;
-            high.CommandText="SELECT COALESCE(MAX(archive_no),0) FROM local_character_receipt_archives WHERE character_id=@id";
-            high.Parameters.AddWithValue("@id",characterId);
-            nextArchive=Convert.ToInt64(await high.ExecuteScalarAsync(token));
-        }
-        int at=0;
-        while(at<archived.Count)
-        {
-            var batch=new List<ArchivedReceiptBlock>();int bytes=0;
-            do
-            {
-                var block=archived[at++];batch.Add(block);bytes=checked(bytes+block.Document.Length);
-            }while(at<archived.Count&&bytes<1024*1024);
-            using var body=new MemoryStream();
-            using(var gzip=new GZipStream(body,CompressionLevel.Optimal,leaveOpen:true))
-                await JsonSerializer.SerializeAsync(gzip,batch,cancellationToken:token);
-            byte[] payload=body.ToArray();
-            using var insert=db.CreateCommand();
-            insert.Transaction=tx;
-            insert.CommandText="INSERT INTO local_character_receipt_archives(character_id,archive_no,created_at,block_count,payload_sha256,payload_gzip) VALUES(@id,@no,@created,@count,@digest,@payload)";
-            insert.Parameters.AddWithValue("@id",characterId);
-            insert.Parameters.AddWithValue("@no",checked(++nextArchive));
-            insert.Parameters.AddWithValue("@created",DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            insert.Parameters.AddWithValue("@count",batch.Count);
-            insert.Parameters.Add("@digest",MySqlDbType.Binary).Value=SHA256.HashData(payload);
-            insert.Parameters.Add("@payload",MySqlDbType.LongBlob).Value=payload;
-            if(await insert.ExecuteNonQueryAsync(token)!=1)throw new LocalEntryLeaseException();
-            using var verify=db.CreateCommand();
-            verify.Transaction=tx;
-            verify.CommandText="SELECT payload_gzip,payload_sha256,block_count FROM local_character_receipt_archives WHERE character_id=@id AND archive_no=@no FOR UPDATE";
-            verify.Parameters.AddWithValue("@id",characterId);
-            verify.Parameters.AddWithValue("@no",nextArchive);
-            await using var stored=await verify.ExecuteReaderAsync(token);
-            if(!await stored.ReadAsync(token)||!payload.AsSpan().SequenceEqual(stored.GetFieldValue<byte[]>(0))
-                ||!SHA256.HashData(payload).AsSpan().SequenceEqual(stored.GetFieldValue<byte[]>(1))||stored.GetInt32(2)!=batch.Count)
-                throw new InvalidDataException("Receipt archive differs from its original source blocks.");
-        }
-        await ApplyReceiptBlockChangesAsync(db,tx,characterId,changes,countRows,token);
-        var (actual,_) = await ReadReceiptJsonAsync(db,tx,characterId,token,fingerprintCache:false);
-        if(actual.Count!=expected.Count||expected.Any(pair=>!actual.TryGetValue(pair.Key,out var got)
-            ||!LocalItemRules.SameReceipt(pair.Value,got)))
-            throw new InvalidDataException("Retained receipt history did not round-trip.");
-        return removed.Count;
+        var plan=await BuildPreparedCompactionAsync(characterId,generation,values,rawBlocks,removable,mergeFragments:false,token);
+        if(plan is null)return 0;
+        return await ApplyPreparedReceiptCompactionAsync(db,tx,plan,token,
+            verifyArchiveReadback:!_fastRuntimePath,verifyFullRoundTrip:!_fastRuntimePath);
     }
 
     private static async Task ApplyReceiptBlockChangesAsync(MySqlConnection db,MySqlTransaction tx,long characterId,
-        List<ReceiptBlockChange> changes,int countRows,CancellationToken token)
+        IReadOnlyList<ReceiptBlockChange> changes,int countRows,CancellationToken token)
     {
         using var batch=new LocalWriteBatch(db,tx);
         int deleted=0,previous=0;
@@ -284,10 +586,10 @@ internal sealed partial class MySqlStateStore
             }
             foreach(string field in new[]{"OculusBossPolicy","QuestDrop","WatcherGauge","WeiyangStaticChest","ApcIndependentPolicy"})
                 if(outcome.TryGetProperty(field,out var value)&&value.ValueKind!=JsonValueKind.Null)return false;
-            foreach(string field in new[]{"ScriptTerminal","SummonedActor","EvildomParty","StormCleanup","WeiyangAltar","AiScriptIndex"})
+            foreach(string field in new[]{"ScriptTerminal","SummonedActor","EvildomParty","StormCleanup","WeiyangAltar"})
                 if(source.TryGetProperty(field,out var value)&&value.ValueKind!=JsonValueKind.Null)return false;
-            foreach(string field in new[]{"CleanupBossActor","CompanionActor"})
-                if(source.TryGetProperty(field,out var value)&&(value.ValueKind!=JsonValueKind.Number||value.GetInt32()!=0))return false;
+            foreach(string field in new[]{"CleanupBossActor","CompanionActor","AiScriptIndex"})
+                if(source.TryGetProperty(field,out var value)&&value.ValueKind!=JsonValueKind.Null&&(value.ValueKind!=JsonValueKind.Number||value.GetInt32()!=0))return false;
             if(source.TryGetProperty("Dummy",out var dummy)&&dummy.ValueKind!=JsonValueKind.False)return false;
             return true;
         }

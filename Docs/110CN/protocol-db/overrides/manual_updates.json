@@ -618,21 +618,24 @@
       "transport": "game",
       "direction": "NOTI",
       "opcode": 1851,
-      "name_cn": "战令任务进度通知(419B)",
-      "name_en": "BattlePassMissionsNotice",
-      "domain": "entry_assets",
-      "logical_len": "419B",
+      "name_cn": "110CN 战令任务全量同步(419B)",
+      "name_en": "NOTI_BATTLE_PASS_MISSION",
+      "domain": "event_mall",
+      "logical_len": "419B (0x1A3)",
       "server_status": "implemented",
-      "server_handler": "Client110MallGiftModule.ProjectBattlePass110Async + Client110MallGiftPackets.BattlePassMissions419",
-      "wire_layout": "419B(0x1A3): [0x000..0x02F] 3*16B 每日任务行(U16 id, U16 0, I32 progress, U8 complete, U8 claimed, 6B pad) + [0x030..0x05F] 3*16B 预留槽 + [0x060..0x0FF] 10*16B 赛季任务行(每行16B, +9为claimed) + [0x100..0x19B] 13*12B 重复任务行(U16 id, U16 0, I32 progress, U8 complete, U8 claimed, U16 0) + [0x19C] I32(stage) + [0x1A0] U16(seasonParam) + [0x1A2] U8(weeklyBlocked)",
-      "notes": "110CN etc/chn_battlepass.etc 为50级赛季: [daily mission]宽3、[repeat mission]宽13、[season mission]宽10、无[max level bonus]、双[certificate index](490714125/490711700), 其中490714125为[waste] 0 + [set battle pass type] 2; C1767 action=1 slot 范围为 0..12。",
-      "verified_source": "DNF.exe RVA 0x1d060b0/0x1d066f0/0x1d06f40/0x1d0715c + Client110MallGiftPackets.cs + LocalBattlePassCatalog.cs",
+      "server_handler": "Client110MallGiftModule.ProjectBattlePass110Async",
+      "wire_layout": "[0x000]3*16B Daily + [0x030]3*16B Zero + [0x060]10*16B Season + [0x100]13*12B Repeat(U16 id, U16 0, I32 progress, I32 claimableCount) + [0x19C]I32 weeklyGainedExp + [0x1A0]U16 currentWeekIndex + [0x1A2]U8 weeklyBlocked",
+      "notes": "Repeat row +8 is I32 claimableCount (NOT U8 complete + U8 claimed); [0x19C]/[0x1A0] drive weekly exp cap UI.",
+      "verified_source": "DNF.exe RVA 0x1d066f0/0x6c884b/0x6c8b5c & Server/src/Serve100.Protocol/Client110MallGiftPackets.cs",
       "client_rvas": [
-        "0x1d066f0",
         "0x1d060b0",
+        "0x1d066f0",
         "0x1d06f40",
-        "0x1d0715c"
-      ]
+        "0x1d0715c",
+        "0x6c884b",
+        "0x6c8b5c"
+      ],
+      "expects_ack": 0
     },
     {
       "transport": "game",
@@ -1071,18 +1074,19 @@
       "transport": "game",
       "direction": "C2S",
       "opcode": 1565,
-      "name_cn": "皮肤仓库切换（含type=6第二伤害字体）",
+      "name_cn": "皮肤仓库切换全类型",
       "name_en": "ENUM_CMDPACKET_SELECT_SKIN",
       "domain": "inventory_assets",
-      "logical_len": "44B",
+      "logical_len": "44",
       "server_status": "implemented",
-      "server_handler": "LocalDamageFontModule.cs::CreateSelectHandler + LocalDamageFontPackets.ReadApply",
-      "wire_layout": "I32(type: 0=队伍边框/1=觉醒插图/2=伤害字体/6=第二伤害字体) + U32(skin) + 9*U32(additional/0)",
-      "notes": "110CN跳转表0x32bcda0支持type=0..6；type=6默认/关闭值为99999999(0x5f5e0ff)，共用type=2拥有列表；ACK1565 case 6(0x32bb1bb)调用0x356f3e0写入[rcx+0xd8]，N1546 case 6(0x32bba60)读U32 skin并在type=2库核验",
-      "verified_source": "DNF.exe RVA 0x32bcb90/0x32bb1bb/0x356f3e0/0x32bba60 反汇编实证 + 云服cloud:3/c4实盘日志",
+      "server_handler": "Client110SkinStorageModule.SelectSkinHandler",
+      "wire_layout": "I32(type 0..7) + U32[10](skins)",
+      "notes": "支持全type=0..7(0四类队伍边框/1觉醒插图含SkillCutSceneJobTable组映射/2主伤害字体/3四槽聊天表情/4武器幻化/5动作无选态/6第二伤害字体默认99999999/7喷漆)；变更type=0主边框或type=4武器幻化后同场景广播N2 Mode0",
+      "verified_source": "DNF.exe 0x32bcb90 + Client110SkinStorageModule.cs",
       "expects_ack": 1,
       "client_rvas": [
-        "0x32bcb90"
+        "0x32bcb90",
+        "0x32bcda0"
       ]
     },
     {
@@ -1147,6 +1151,504 @@
       "opcode": 1758,
       "notes": "新增 op=9（DNF.exe 0x2454bb5 -> 0x1c1bf40，教程提示框完成上报，target<512，实盘 op=9 param=29），Client110ReturnOperation.ReportTutorial 静默放行并回 ACK1758(1)。",
       "verified_source": "DNF.exe RVA 0x1c1bf40/0x2454bb5 + cloud frames.jsonl 2026-12-05 + Client110ReturnSystem.cs"
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 202,
+      "name_cn": "装扮分解应答",
+      "name_en": "ENUM_CMDPACKET_DISJOINT_AVATAR",
+      "domain": "inventory_assets",
+      "logical_len": "成功 5+10*n B；失败 3B",
+      "wire_layout": "成功 U8(1) + U16LE 来源槽 + U16LE 行数 + n*(U16LE 奖励槽 + U32LE 徽章模板ID + U32LE 最终堆叠数量)。失败 U8(0) + U16LE 错误码。",
+      "notes": "ACK202 原生在 0x3f7b105/0x3f7b197 更新奖励槽并在 0x3f7b29a 扣除来源槽装扮。Used 成功时服务端只补轻量 N14(list=0) 增量同步产出徽章槽，严禁每次发 17KB N13(list=0) + 9KB N13(list=1) 全量重建导致批量分解卡死断线与目标失步（仅 Replay 兜底发 N13）。",
+      "verified_source": "DNF.exe 0x3f7af40/0x52b948d..0x52b9557 + 云服日志 c1a989ad (e33e6949) + Client110ConsumablesModule.cs",
+      "client_rvas": [
+        "0x3f7af40",
+        "0x3f7afe7",
+        "0x3f7b035",
+        "0x3f7b065",
+        "0x3f7b06f",
+        "0x3f7b079",
+        "0x3f7b29a",
+        "0x3f7b339"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1545,
+      "name_cn": "皮肤仓库拥有列表",
+      "name_en": "ENUM_NOTIPACKET_SKIN_CARGO_INFO",
+      "domain": "inventory_assets",
+      "logical_len": "变长",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStorageModule.BuildOwnedSingleBody / BuildOwnedAllBody",
+      "wire_layout": "U8(mode 0..7单类 / 8=ALL依次读0,1,2,3,4,5,7跳过6) + 每类: U16(charCnt)+charEntries(type==4每项4B U32; 其余8B U32+U32到期) + U16(accCnt)+accEntries(全type均8B U32+U32到期)",
+      "notes": "取消旧100级4条硬上限；必须严格先于N1546下发",
+      "verified_source": "DNF.exe 0x32ba120/0x32bc2c0 + Client110SkinStoragePackets.cs",
+      "client_rvas": [
+        "0x32ba120",
+        "0x32bc2c0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1546,
+      "name_cn": "已选皮肤列表",
+      "name_en": "ENUM_NOTIPACKET_SELECT_SKIN_LIST",
+      "domain": "inventory_assets",
+      "logical_len": "变长(mode=8: 51+4*cutInCnt)",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStorageModule.BuildSelectedAllBody",
+      "wire_layout": "U8(mode 0..7或8=ALL依次读0,1,2,3,4,6,7跳过5): type0固定4*U32(16B,总17B); type1 U16+N*U32; type2/4/6/7 U32(4B); type3固定4*U32(保留0槽); type5 0B",
+      "notes": "高危红线：110CN type=0固定读4个U32(非100级2个U32)；除type=4外均核验skinCargoMap拥有权，type=6未拥有兜底99999999",
+      "verified_source": "DNF.exe 0x32b9fb0/0x32bb4b0 + Client110SkinStoragePackets.cs",
+      "client_rvas": [
+        "0x32b9fb0",
+        "0x32bb4b0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1547,
+      "name_cn": "最近新增皮肤红点通知",
+      "name_en": "ENUM_NOTIPACKET_RECENT_ADD_SKIN_LIST",
+      "domain": "inventory_assets",
+      "logical_len": "1+5*cnt",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStoragePackets.RecentAdded",
+      "wire_layout": "U8(count) + count * (U8(skinType) + U32(skinId))",
+      "notes": "重写SkinMgr->recentAddList([+0x4b8..+0x4d0])用于UI标记aniNew/aniNewTab红点",
+      "verified_source": "DNF.exe 0x32b9ee0 + Client110SkinStoragePackets.cs",
+      "client_rvas": [
+        "0x32b9ee0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 1565,
+      "name_cn": "皮肤仓库切换应答",
+      "name_en": "ENUM_CMDPACKET_SELECT_SKIN",
+      "domain": "inventory_assets",
+      "logical_len": "45(成功)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStoragePackets.SelectSkinAccepted/Rejected",
+      "wire_layout": "成功: U8(1)+I32(type)+U32[10](skins)=45B; 失败: U8(0)+U16(err)=3B(支持err 1/3/4/17/19/20/21/159/204)",
+      "notes": "type=2写[DamageFontMgr+0x38]/[char+0x1508]并发P2P UDP 0xa7；type=4写[char+0x150c]刷新武器外观；type=6仅写[DamageFontMgr+0xd8]",
+      "verified_source": "DNF.exe 0x32b6430/0x32baf00/0x32b95e0 + Client110SkinStoragePackets.cs",
+      "client_rvas": [
+        "0x32b6430",
+        "0x32baf00",
+        "0x32b95e0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1591,
+      "name_cn": "武器装扮幻化制作",
+      "name_en": "ENUM_CMDPACKET_MAKE_SKIN",
+      "domain": "inventory_assets",
+      "logical_len": "8",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStorageModule.MakeWeaponSkinHandler",
+      "wire_layout": "U8(skinType=4) + U32(makeMode: 1秘传模具490704427/2神奇模具490704411) + U8(listType=0) + U16(itemSlot)",
+      "notes": "Slot 9 TweakedAnubis；成功依次下发N1545(4)+N1547+ACK1591(1)+N13",
+      "verified_source": "DNF.exe 0x2ea95b0 + skin/weaponskincontainer.etc + Client110SkinStorageModule.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x2ea95b0",
+        "0x2ea78d6",
+        "0x2ea88fc"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 1591,
+      "name_cn": "武器装扮幻化制作应答",
+      "name_en": "ENUM_CMDPACKET_MAKE_SKIN",
+      "domain": "inventory_assets",
+      "logical_len": "1(成功)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStoragePackets.MakeSkinAccepted/Rejected",
+      "wire_layout": "成功: U8(1)不读额外字节; 失败: U8(0)+U16(err)",
+      "notes": "成功播放WPN_REPLICATION_BEAM与aniComplete",
+      "verified_source": "DNF.exe 0x2ea53d0/0x2ea9900",
+      "client_rvas": [
+        "0x2ea53d0",
+        "0x2ea9900"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1551,
+      "name_cn": "发送聊天表情",
+      "name_en": "ENUM_CMDPACKET_SEND_EMOTICON",
+      "domain": "social_chat",
+      "logical_len": "4",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStorageModule.SendEmoticonHandler",
+      "wire_layout": "U32(emoticonSkinId)",
+      "notes": "Slot 11 Khazad，无ACK，校验type=3拥有后向同场景广播N1523",
+      "verified_source": "DNF.exe 0x32bc850 + Client110SkinStorageModule.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x32bc850"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1523,
+      "name_cn": "聊天表情广播通知",
+      "name_en": "ENUM_NOTIPACKET_EMOTICON",
+      "domain": "social_chat",
+      "logical_len": "6",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStoragePackets.EmoticonNotice",
+      "wire_layout": "U16(characterId) + U32(emoticonSkinId)",
+      "notes": "向本人及同频道同区域在线玩家广播头顶聊天表情",
+      "verified_source": "DNF.exe 0x3fd3db0 + Client110SkinStoragePackets.cs",
+      "client_rvas": [
+        "0x3fd3db0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 2038,
+      "name_cn": "保存聊天表情关键词快捷",
+      "name_en": "ENUM_CMDPACKET_INSTANT_EMOTICON_SHORTCUT",
+      "domain": "social_chat",
+      "logical_len": "2+25*cnt",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStorageModule.EmoticonShortcutHandler",
+      "wire_layout": "U8(cnt) + cnt*(U32(skinId)+Raw(21B keyword)) + U8(isAccount)",
+      "notes": "Slot 8 LittleEndianXtea；成功回ACK2038(1)+N2251",
+      "verified_source": "DNF.exe 0x32bca00 + Client110SkinStorageModule.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x32bca00"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 2251,
+      "name_cn": "聊天表情关键词快捷快照",
+      "name_en": "ENUM_NOTIPACKET_INSTANT_EMOTICON_SHORTCUT",
+      "domain": "social_chat",
+      "logical_len": "2+25*cnt",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStoragePackets.EmoticonShortcutNotice",
+      "wire_layout": "U8(isAccount: 0角色idx1 / 非0账号idx0) + U8(cnt) + cnt*(U32(skinId)+Raw(21B))",
+      "notes": "进城同步与保存后推送",
+      "verified_source": "DNF.exe 0x32b9da0 + Client110SkinStoragePackets.cs",
+      "client_rvas": [
+        "0x32b9da0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 2139,
+      "name_cn": "城镇使用喷漆",
+      "name_en": "ENUM_CMDPACKET_USE_SPRAY",
+      "domain": "social_chat",
+      "logical_len": "22",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStorageModule.UseSprayHandler",
+      "wire_layout": "Raw(13B) + I32(posX@+0x0d) + I32(posY@+0x11) + U8(facing@+0x15)",
+      "notes": "Slot 11 Khazad；成功回ACK2139(1)并同区域广播N2434",
+      "verified_source": "DNF.exe 0x32b9a70 + Client110SkinStorageModule.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x32b9a70"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 2434,
+      "name_cn": "区域喷漆广播通知",
+      "name_en": "ENUM_NOTIPACKET_SPRAY_IN_THE_AREA",
+      "domain": "social_chat",
+      "logical_len": "8+27*cnt",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStoragePackets.SprayInAreaNotice",
+      "wire_layout": "I32(mode: 0/1新增, 2移除) + I32(cnt) + cnt*(U16(charId)+U32(skinId)+I32(town)+I32(area)+I32(posX)+I32(posY)+U8(facing)+U32(seqId))",
+      "notes": "seqId需单调递增(0x32b6576)",
+      "verified_source": "DNF.exe 0x32ba2d0/0x32b6500/0x32bd150 + Client110SkinStoragePackets.cs",
+      "client_rvas": [
+        "0x32ba2d0",
+        "0x32bd150"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 254,
+      "name_cn": "切换角色心情状态",
+      "name_en": "ENUM_CMDPACKET_CHANGE_EMOTION",
+      "domain": "social_chat",
+      "logical_len": "2",
+      "server_status": "implemented",
+      "server_handler": "Client110SkinStorageModule.ChangeEmotionHandler",
+      "wire_layout": "U16(emotionId)",
+      "notes": "0..39及1000..1002为内置心情，40..47需通过C507 Action=264解锁入type=5账号库",
+      "verified_source": "DNF.exe 0x55671b0/0x3f74830 + etc/emotionexpressiondata.etc + Client110SkinStorageModule.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x55671b0",
+        "0x3f74830"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1724,
+      "name_cn": "切换选角界面背景",
+      "name_en": "ENUM_CMDPACKET_SELECT_CHARACVIEW_BG",
+      "domain": "entry_system",
+      "logical_len": "3",
+      "server_status": "implemented",
+      "server_handler": "LocalBackgroundModule.CreateSelectionHandler (110CN GameplayRoutes)",
+      "wire_layout": "U8(group 0/1) + U16(bgId)",
+      "notes": "110CN已补挂C1724与C8->N1767闭环，配合C507 Action=239",
+      "verified_source": "GameplayRoutes.cs + LocalBackgroundModule.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x41c670"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 2100,
+      "name_cn": "节日礼包道具材料兑换请求",
+      "name_en": "ENUM_CMDPACKET_EVENT_EXCHANGE_PAYMENT_ITEM",
+      "domain": "events_misc",
+      "logical_len": "53B (0x35B, bs=16 -> 64B)",
+      "server_status": "implemented",
+      "server_handler": "Client110ExchangePaymentItemModule.Handler",
+      "wire_layout": "Slot 0 (BigEndianXtea, bs=16B): [0..12] 13B未初始化栈头 + [13..52] 5*(I32 slot, I32 count)，空槽=(-1,0)，有效1..5组。",
+      "notes": "NPC [exchange payment item] 打开UI 0x61f 前强制检查 N108 活动开关 EventId=2687(0xA7F)；配置表为 PVF Live/Else/Chn/Common/package/Change/ExchangePaymentItemEvent.cos。",
+      "verified_source": "DNF.exe 0x21ca30/0x21c748/0x21ced0/0x5ed4870 + Client110ExchangePaymentItem.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x21ced0",
+        "0x21c748"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 2100,
+      "name_cn": "节日礼包道具材料兑换响应",
+      "name_en": "ENUM_CMDPACKET_EVENT_EXCHANGE_PAYMENT_ITEM",
+      "domain": "events_misc",
+      "logical_len": "成功5B; 失败3B",
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsPackets.ExchangePaymentItemAccepted5",
+      "wire_layout": "成功: U8(1) + U32(totalRewardCount) = 5B（写入窗口+0x780供结果弹窗0x355展示获得数量）；失败: U8(0) + U16(errorCode: 0x69=105背包满, 0xD2=210安全锁, 1=通用失败) = 3B。",
+      "notes": "成功后同步推送普通背包增量(N14)与账号共用库存(N13 list=45, 如490714283梦境结晶)。",
+      "verified_source": "DNF.exe 0x21a6a0/0x21d21f/0x21d370/0x21d487 + Client110FestivalItemsPackets.cs",
+      "client_rvas": [
+        "0x21a6a0",
+        "0x21d370"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1767,
+      "name_cn": "110CN 战令任务操作/单领/一键领取",
+      "name_en": "BATTLE_PASS_MISSION",
+      "domain": "event_mall",
+      "logical_len": "29B (slot 3, bs=16)",
+      "server_status": "implemented",
+      "server_handler": "Client110MallGiftModule.BattlePassHandler",
+      "wire_layout": "13B head + U8 action(0=shop,1=claim,2=claimAll) + U16 id + I32 arg(0=Daily,2=Season,3=Repeat; 1 blocked) + I32 slot + U8(0) + I32(0)",
+      "notes": "110CN repeat missions send arg=3; action=2 is one-click claim all completed missions.",
+      "verified_source": "DNF.exe RVA 0x1d082e0/0x1d08380 & Server/src/Serve100.Protocol/Client110MallGiftPackets.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x1d082e0",
+        "0x1d08380",
+        "0x1d06cc0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1863,
+      "name_cn": "110CN 战令好友助力状态(8B)",
+      "name_en": "NOTI_BATTLE_PASS_INFO_COMMUNITY",
+      "domain": "event_mall",
+      "logical_len": "8B (slot 1, bs=8)",
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule.TryHandleBattlePassSocial1772Async",
+      "wire_layout": "+0 U8 gaveToday + +1 U32 receivedCount (unaligned LE) + +5 U8[3] milestoneClaimed[0..2]",
+      "notes": "Paired with C1772 mode 0(give +10exp)/1(claim 5/10/20 +20/30/40exp)/2(query).",
+      "verified_source": "DNF.exe RVA 0x1d06650 & Server/src/Serve100.Protocol/Client110MallGiftPackets.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x1d06650"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1198,
+      "name_cn": "110CN 神界见面礼每日签到状态(Event 2370, 37B)",
+      "name_en": "NOTI_EVENT_DAILY_ATTENDANCE_2370",
+      "domain": "event_mall",
+      "logical_len": "37B (slot 8, bs=8)",
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule",
+      "wire_layout": "I32(2370) + U8(0) + I32(accDays) + I32[4](tierStates 0/1/2) + I32(displayParam) + I32(todayAttended) + I32(0)",
+      "notes": "Event 2370 status is pushed via N1198 (not N108); N108 only supplies int_data[0]=totalDays and MMDD double days.",
+      "verified_source": "DNF.exe RVA 0x2cf6910/0x2dde110 & Server/src/Serve100.Protocol/Client110AttendanceEventPackets.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x2cf6910",
+        "0x2dde110"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1288,
+      "name_cn": "110CN 神界见面礼每日/累计签到领奖",
+      "name_en": "CMD_EVENT_DAILY_ATTENDANCE_2370",
+      "domain": "event_mall",
+      "logical_len": "21B (slot 0, bs=16)",
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule.DailyAttendance1288Handler",
+      "wire_layout": "13B head + I32(action: 0=daily,1=accumulate) + I32(param: 0 or 0-based tier index 0..2)",
+      "notes": "ACK1288 RVA 0x2ddcb50: success 6B = U8(1)+I32(result)+U8(flag), failure 3B.",
+      "verified_source": "DNF.exe RVA 0x2ddddf0/0x2ddcb50 & Server/src/Serve100.Protocol/Client110AttendanceEventPackets.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x2ddddf0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1294,
+      "name_cn": "110CN 累积在线得好礼(HoneyTime 313, 52B)",
+      "name_en": "NOTI_EVENT_HONEYTIME_313",
+      "domain": "event_mall",
+      "logical_len": "52B (0x34, slot 6, bs=8)",
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule.HandleHoneyTime680Async",
+      "wire_layout": "Group0(I32 dailySec+U8+U32 dailyMask) + Group1(I32 periodDays+U8+U32 periodMask+U8 loop) + Group2(11B) + Tail(U8 upgradeFlag + U32 dailySec + 4*I32 claimed + U8)",
+      "notes": "Paired with C680([313,0] sync / [313,1|5,tier] daily claim / [313,2,tier] period claim); ACK680 failure MUST be 7B.",
+      "verified_source": "DNF.exe RVA 0x2ae7630/0x2ae9a10/0x2f43b18 & Server/src/Serve100.Protocol/Client110AttendanceEventPackets.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x2ae7630",
+        "0x2ae90b0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1084,
+      "name_cn": "110CN 每周签到奔跑状态(Event 2208, 463B)",
+      "name_en": "NOTI_EVENT_TOTAL_ATTENDANCE_2208",
+      "domain": "event_mall",
+      "logical_len": "463B (0x1CF, slot 6, bs=8)",
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule",
+      "wire_layout": "+0x04 I32 totalWeeks + +0x08 I32 totalRewardMask(bit 2/4/6) + +0x19C U8[20] weekIndices + +0x1B4 I32 clears + +0x1BC I32 bonusUsed + +0x1C0 I32 attendedThisWeek + +0x1C4 I32 weeklyMask(bit 1..7) + +0x1C8 I32 currentWeek(1..7) + +0x1CC..0x1CE U8[3] flags",
+      "notes": "Paired with C1107(13B->ACK1107 5B/3B) and C681(16B->ACK681 45B/47B).",
+      "verified_source": "DNF.exe RVA 0x36b9fa0/0x36bc3b0 & Server/src/Serve100.Protocol/Client110AttendanceEventPackets.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x36b9fa0",
+        "0x36bc3b0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1107,
+      "name_cn": "110CN 每周签到奔跑常规/补签(Event 2208)",
+      "name_en": "CMD_EVENT_TOTAL_ATTENDANCE_2208",
+      "domain": "event_mall",
+      "logical_len": "13B (slot 1, bs=8)",
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule.WeeklyAttendance1107Handler",
+      "wire_layout": "13B WriteStruct empty body; ACK1107(0x36b9ec0): success 5B=U8(1)+I32(0), failure 3B",
+      "notes": "Handles both normal weekly attend and bonus attend; server auto-grants 2/4/6 week cumulative rewards.",
+      "verified_source": "DNF.exe RVA 0x36bbd30/0x36b9ec0 & Server/src/Serve100.Protocol/Client110AttendanceEventPackets.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x36bbd30"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 681,
+      "name_cn": "110CN 通用活动特别奖励(Event 2208等)",
+      "name_en": "CMD_EVENT_SPECIAL_REWARD",
+      "domain": "event_mall",
+      "logical_len": "16B (slot 9, bs=16)",
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule.EventSpecialReward681Handler",
+      "wire_layout": "No 13B head: 4*I32 = [eventId, p0, p1, p2]. CRITICAL ACK681(0x3f5b1c0): success 45B = U8(1)+I32(eventId)+10*I32; FAILURE 47B = U8(0)+U16(err)+I32(eventId)+10*I32!",
+      "notes": "ASYMMETRIC FAILURE REDLINE: ACK681 ALWAYS reads eventId + 10*I32 even on failure (47B). Never send 3B or 7B!",
+      "verified_source": "DNF.exe RVA 0x36bbeb1/0x3f5b1c0 & Server/src/Serve100.Protocol/Client110AttendanceEventPackets.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x36bbeb1",
+        "0x3f5b1c0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 2153,
+      "name_cn": "110CN 活动中心页签与消红点(无ACK)",
+      "name_en": "CMD_EVENT_CENTER",
+      "domain": "event_mall",
+      "logical_len": "21B (slot 11, bs=8)",
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule.EventCenter2153Handler",
+      "wire_layout": "13B head + I32(action: 0=tab, 2=dismissRedDot) + I32(param); pushes N2451(U16 tab + U8 n1 + n1*[U32+U8] + U8 n2 + n2*U32)",
+      "notes": "Drives event/eventcenter.etc 15-event calendar and red dot badges.",
+      "verified_source": "DNF.exe RVA 0x713ad0/0x71b730/0x706330 & Server/src/Serve100.Protocol/Client110AttendanceEventPackets.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x713ad0",
+        "0x71b730"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 2171,
+      "name_cn": "角色刷图点数同步",
+      "name_en": "ENUM_NOTIPACKET_CHARACTER_FATIGUE_MILEAGE",
+      "domain": "activity",
+      "logical_len": "4B",
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule.HandleFatigueMileage308Async / ProjectEntryAsync",
+      "wire_layout": "U32(fatigueMileage) (slot 1, bs=8B)",
+      "notes": "角色级刷图点数同步Notice，配合 C507 Action=308([add fatigue mileage]) 与进城投影下发",
+      "verified_source": "DNF.exe RVA 0x3fd1390 + Serve100.Protocol/Client110AttendanceEventPackets.cs",
+      "client_rvas": [
+        "0x3fd1390"
+      ]
     }
   ],
   "functions": [
@@ -1781,6 +2283,40 @@
         "ACK467",
         "C467"
       ]
+    },
+    {
+      "rva": "0x48df260",
+      "name": "CUserCharac::GetExtraPickupRange",
+      "class_or_module": "CUserCharac / AutoPickup",
+      "domain": "dungeon_combat",
+      "summary_cn": "读取角色扩展拾取范围：edx=0 读 [rcx+0x1b84] (X轴宽度)，edx=1 读 [rcx+0x1b88] (Y轴高度)。110CN当前版本客户端无装扮套装写入点，均返回0，由0x49577d0回落至默认脚底范围 48x36px。",
+      "key_offsets": "CUserCharac+0x1b84:extraRangeX; CUserCharac+0x1b88:extraRangeY",
+      "verified_source": "110CN DNF.exe RVA 0x48df260..0x48df273, 0x49579ca..0x4957b73 反汇编",
+      "related_opcodes": [
+        "C43",
+        "N39"
+      ]
+    },
+    {
+      "rva": "0x49577d0",
+      "name": "CDungeonStage::CollectAutoPickupItems",
+      "class_or_module": "CDungeonStage / AutoPickup",
+      "domain": "dungeon_combat",
+      "summary_cn": "玩家帧更新 0x4826c40 调用的自动拾取范围扫描函数：先查 0x48df260 扩展范围，为0则回落默认脚底矩形 (0xb0022a8=48px, 0xb0022ac=36px)；经 0x495cc10 筛选自动拾取目标（默认仅金币/少量任务物，100ms 冷却 0x64，单批上限 10 件）送入红黑树后由 0x4821be0 -> 0x4687870 发 C43。",
+      "key_offsets": "0xb0022a8:defaultRangeX=48; 0xb0022ac:defaultRangeY=36; [r13+0x488]:cooldown100ms",
+      "verified_source": "110CN DNF.exe RVA 0x4826c40, 0x49577d0..0x4957f62, 0x4821be0 反汇编",
+      "related_opcodes": [
+        "C43",
+        "N39",
+        "N38"
+      ]
+    },
+    {
+      "rva": "0x4301710",
+      "name": "dnf110_mode0_equipment_summary_35b",
+      "domain": "entry_assets",
+      "summary_cn": "N2 Mode0/Mode2 35B 装备摘要解析器：reinfFlags >> 1 写入 [rsi+slot*8+0x24](等级)，reinfFlags & 1 写入 [rsi+slot*4+0x284](是否增幅标志)，作用于全普通装备槽位。",
+      "verified_source": "DNF.exe RVA 0x4301710..0x4301960 + Client110EntryPackets.EncodeMode0ReinforcementFlags"
     }
   ],
   "flows": [
@@ -2719,6 +3255,190 @@
         "C34",
         "C117"
       ]
+    },
+    {
+      "flow_id": "avatar_disassembly_delta_n14_and_archer_gift_fixes",
+      "domain": "inventory_assets",
+      "title": "110CN 装扮批量分解/徽章合成轻量 N14 增量同步、弓箭手多职业礼盒与僵尸公会排行过滤",
+      "sequence_summary": "1) 达芙妮批量分解循环(0x52b948d..0x52b9557)对每件装扮连续发送 C202(6B)，服务端 Used 成功回 ACK202 + 轻量 N14(list=0) 增量（不发全量 N13 list=0/list=1，仅 Replay 兜底发 N13），同时允许镶嵌 grade=0 黯淡徽章按 0 分计入；2) C256 徽章合成 Used 成功同样发 ACK256 + 轻量 N14(list=0) 增量（同槽换模板先删后写）；3) LocalPvfItemTemplates.Parse 对含 [archer] 的多职业道具自动设 ArcherPermitted=true，CheckSource/SameBoxSourceTemplate 兼容旧库存 490714331；4) C1499 公会排行榜过滤 MySQL 已不存在的僵尸公会避免点击 C737 报 Guild name is absent。",
+      "pitfalls": "1) C202 每次若发全量 N13(list=0 ~17KB + list=1 ~9KB = 26KB)，批量分解 24+ 件将灌入 624KB~1MB+ 并反复重建客户端背包 CItem* 指针，直接导致主线程卡顿、44 次 Disassembly target changed 及 Connection reset by peer 断线；2) LocalItemTemplate.UsableJobs 仅 16 位(job 0..15)，多职业含 [archer] 礼盒(如 490714331 晴空之岚 UsableJobs=10753)必须保留 ArcherPermitted 且 CheckSource 须调用 LocalItemRules.PermitsJob(LocalItemTemplate, job) 重载。",
+      "verified_source": "DNF.exe + 云服日志 c1a989ad/a63e474b + Client110ConsumablesModule.cs + LocalAvatarDisassemblyCatalog.cs + LocalPvfItemTemplates.cs + LocalGiftFailure.cs + Client110GuildSocialExtModule.cs",
+      "related_opcodes": [
+        "C202",
+        "ACK202",
+        "C256",
+        "ACK256",
+        "C160",
+        "C1499",
+        "C737",
+        "N14"
+      ],
+      "related_rvas": [
+        "0x4685210",
+        "0x3f7af40",
+        "0x52b9526",
+        "0x4676850",
+        "0x1d92390",
+        "0x3f98300"
+      ]
+    },
+    {
+      "flow_id": "client110_skin_storage_full_pipeline",
+      "domain": "inventory_assets",
+      "title": "110CN 皮肤仓库全类型入库、进城同步、切换与他人可见全流程",
+      "sequence_summary": "1.进城/切角/切频道(Client110EntrySyncPipeline)严格先发N1545(mode=8: 0,1,2,3,4,5,7含角色段与账号段及内置默认项)，再发N1546(mode=8: 0,1,2,3,4,6,7，其中type=0为4*U32=16B)，随后按需发N2251与N1547；2.C507 Action=200/264入库严格按N1545(type)->N1547->ACK507->N14顺序下发；3.C1565切换type=0主边框或type=4武器幻化后，经LocalActorProjection写入N2 Mode 0 196B头部+0x3e/+0x6f并经LocalTownAppearance向本人及同区域在线玩家广播",
+      "pitfalls": "1)110CN N1546 case 0固定读4个U32(16B)，绝不可发100级的2个U32(9B)；2)N1545 type=4角色段每条4B而账号段8B；3)N1545必须在N1546之前且内置默认ID(20000/50000/60000/80000/30000/1/70000)必须包含在N1545中；4)队友伤害字体由客户端P2P UDP 0xa7原生同步，type=6仅本地生效",
+      "verified_source": "DNF.exe静态反汇编 + Script.pvf全量888条.skn与801件券实测 + Client110SkinStorageTests",
+      "related_opcodes": [
+        "C507",
+        "N1545",
+        "N1546",
+        "N1547",
+        "C1565",
+        "ACK1565",
+        "C1591",
+        "ACK1591",
+        "C1551",
+        "N1523",
+        "C2038",
+        "N2251",
+        "C2139",
+        "N2434",
+        "C254",
+        "C1724",
+        "N1767",
+        "N2"
+      ],
+      "related_rvas": [
+        "0x32ba120",
+        "0x32bc2c0",
+        "0x32b9fb0",
+        "0x32bb4b0",
+        "0x32b9ee0",
+        "0x32bcb90",
+        "0x32b6430",
+        "0x2ea95b0",
+        "0x43075c3",
+        "0x43071e1"
+      ]
+    },
+    {
+      "flow_id": "client110_exchange_payment_item_2687",
+      "domain": "events_misc",
+      "title": "110CN 节日礼包道具材料兑换闭环 (Event 2687 / C2100 / ACK2100)",
+      "sequence_summary": "1) 进城 N108 必须包含 EventId=2687(0xA7F)，否则 NPC [exchange payment item] 点击后 0x21ca30 直接返回无反应；2) 客户端 0x5ed4870 读取 PVF Live/Else/Chn/Common/package/Change/ExchangePaymentItemEvent.cos 获取 [reward item index] 与 [exchange table]；3) 确认后发 C2100(53B=13B头+5*(I32 slot, I32 count))；4) 服务端原子扣减普通背包(Location=0)槽位并发放总计奖励至账号共用库存(list=45)，回 ACK2100(5B成/3B败)+N14+N13(list=45)。",
+      "pitfalls": "C2100 含 13B 未初始化栈头且密文块补零至 64B，须在 Client110PacketCodec.TrimKnownC2SPadding 注册 53B；奖励材料 490714283(梦境结晶) 带 [stack in account common item inventory] 必须走共用库存 list=45；ACK2100 成功必须多发 4B totalRewardCount(总5B)，否则 0x21a795 读穿流。",
+      "verified_source": "DNF.exe 反汇编 + Live/Else/Chn/Common/package/Change/ExchangePaymentItemEvent.cos + Client110ExchangePaymentItemTests",
+      "related_opcodes": [
+        "N108",
+        "C2100",
+        "ACK2100",
+        "N13",
+        "N14"
+      ],
+      "related_rvas": [
+        "0x21ca30",
+        "0x21c748",
+        "0x21ced0",
+        "0x21a6a0",
+        "0x21d370",
+        "0x5ed4870"
+      ]
+    },
+    {
+      "flow_id": "battlepass_and_attendance_110cn",
+      "domain": "event_mall",
+      "title": "110CN 战令(2520/10014)、神界见面礼(2370)、累积在线(313)、每周奔跑(2208)与活动中心全流程",
+      "sequence_summary": "Entry: N108(2520+10014+2370+313+2208 & params) -> BattlePass Refresh(CountLogin=true) -> N68/N1850/N1851(419B)/N1852(25B) -> N1198(37B)/N1294(52B)/N1084(463B)/N2451; Claim: C1767(arg=3/action=2), C1772(0/1/2)->N1863(8B), C507(243), C1288->N1198+ACK1288(6B), C680(313)->N1294+ACK680(45B/7B), C1107->N1084+ACK1107(5B), C681(2208)->N1084+ACK681(45B/47B), C2153->N2451",
+      "pitfalls": "1) Permanent BattlePass MUST emit synthetic endsAt in N108(2520); 2) N1851 Repeat +8 is I32 claimableCount; 3) ACK680 failure=7B, ACK681 failure=47B; 4) Event 2370 state is N1198(37B), C1288 acc param is 0-based index 0/1/2; 5) BattlePass voucher 490714125 C507 action=243.",
+      "verified_source": "DNF.exe & Script.pvf & Server/tests/Serve100.Tests/Client110BattlePassAndAttendanceTests.cs",
+      "related_opcodes": [
+        "N108",
+        "C507",
+        "C680",
+        "C681",
+        "N1084",
+        "C1107",
+        "N1198",
+        "C1288",
+        "N1294",
+        "C1767",
+        "C1768",
+        "C1772",
+        "N1850",
+        "N1851",
+        "N1852",
+        "N1863",
+        "C2153",
+        "N2451"
+      ],
+      "related_rvas": [
+        "0x1d066f0",
+        "0x1d082e0",
+        "0x1d08380",
+        "0x1d06650",
+        "0x2cf6910",
+        "0x2ddddf0",
+        "0x2ae7630",
+        "0x36b9fa0",
+        "0x36bbd30",
+        "0x3f5b1c0",
+        "0x713ad0",
+        "0x706330"
+      ]
+    },
+    {
+      "flow_id": "client110_avatar_auto_pickup_n39_server_driven",
+      "domain": "dungeon_combat",
+      "title": "110CN 稀有/神器 8 件套装扮服务端自动拾物闭环（N39 主动推送）",
+      "sequence_summary": "1) 装扮判定：按 Location=3, Slot 0..7 实时查询 PVF [grade]（Client110AvatarGradeCatalog，3=稀有/天空，4=神器/龙袍，含透明克隆，不含皮肤8/光环9/武器装扮10）；8件神器->Artifact档，稀有+神器合计8件->Rare档。2) 击杀 N38 下发后延迟触发（Rare 1200ms / Artifact 450ms），在 LocalSessionProjectionGate（组队本锁队长）内二次校验 RunId/Room/Alive/GroundDrops，走权威事务 LocalDungeonPickupBatchCommand（未央逐件单交，组队共享本走 coordinator），下发原生 N39(WireDrop110 SceneSlot) + N14/N13。3) Artifact 档在 C45 切房前同步扫光本房残留掉落；Rare/Artifact 档在玩家手动/踩金币 C43 成功后连锁扫光本房剩余掉落；C37 进图每局提示一次。",
+      "pitfalls": "1) 服务端主动自动拾物严禁下发伪 ACK43(Class=1,Op=43)，仅发 N39 + N14/N13（0x3fd9dd0 原生独立移除地面对象并播音效/提示）。2) 严禁对已离房或已手动拾取的掉落补发 N39，否则 0x3fda227 找不到地面对象跳过 13B 触发 C217(0,39)。3) 背包满/负重满/金币达上限时静默跳过留地不吞物，每局最多公告提示 1 次。",
+      "verified_source": "110CN DNF.exe 反汇编 + Client110AvatarAutoPickupRules.cs / Client110AvatarGradeCatalog.cs / Client110AvatarAutoPickup.cs + Client110AvatarAutoPickupTests",
+      "related_opcodes": [
+        "N38",
+        "N39",
+        "C43",
+        "C45",
+        "C37",
+        "N14",
+        "N13",
+        "N488"
+      ],
+      "related_rvas": [
+        "0x3fd9dd0",
+        "0x4958800",
+        "0x48df260",
+        "0x49577d0",
+        "0x4826c40",
+        "0x4821be0"
+      ]
+    },
+    {
+      "flow_id": "activity_reward_actions_149_308",
+      "domain": "activity",
+      "title": "活动奖励 C507 Action=149 账号金库升级工具与 Action=308 刷图点数",
+      "sequence_summary": "1. 账号金库升级工具(490714210, [upgrade account cargo]): 右键确认框0x692 -> C507(Action=149, arg0=0, arg1=0) -> ACK507(8B成/3B败) + N14(188B扣道具) + N13(list=12 账号金库新容量全量); 2. 刷图点数券([add fatigue mileage] N): C507(Action=308, arg0=0, arg1=0) -> ACK507(8B成/3B败) + N14(188B) + N2171(4B U32 fatigueMileage), 进城同步 N2171(4B)",
+      "pitfalls": "1) 490714210 走 C507 Action=149 而非 C306/C400，且允许直接跳过金币/材料/点券升级到 Stages 下一阶段(须已开通账号金库); 2) 原版 110CN Script.pvf 中 chn_490031252.stk 遗漏 [use action packet] 1，未补该行时客户端右键无发包，服务端已按标准 Action=308+N2171 就绪; 3) 2024 固定过期活动药水与玲珑徽章重铸器须在 LocalPotions/LocalPetEvolution 统一使用 LocalFixedExpirationPolicy",
+      "verified_source": "DNF.exe RVA 0x458fd40/0x5d436b8/0x3fd1390 + Client110AttendanceEvents.cs + RealPvfActivityRewardsAllEightFixesProbe",
+      "related_opcodes": [
+        "C507",
+        "ACK507",
+        "N13",
+        "N14",
+        "N2171"
+      ],
+      "related_rvas": [
+        "0x458fd40",
+        "0x5d436b8",
+        "0x3fd1390"
+      ]
+    },
+    {
+      "flow_id": "client110_entry_n19_before_mode1_and_amp_display",
+      "domain": "entry_assets",
+      "title": "110CN 进城 N19 先于 N2 Mode1 防脱武器及装备面板增幅双字段铁律",
+      "sequence_summary": "1) 110CN 进城(含城镇/特殊大厅/团本/决斗)帧序必须为 N362 -> N2 Mode0 -> N376+N19 -> N2 Mode1 -> N124：因 N2 Mode1(0x4305140)对本机角色跳过内嵌技能树，本机技能只认 N19(0x3feaeb0)，若 Mode1 先于 N19 到达则剑魂/剑帝/武神/缪斯/旅人查不到武器精通被动，进城 65ms 内自动发 C19 卸武器。2) 装备面板显示增幅需同时满足 Mode0 35B reinfFlags bit0=1 (0x4301955) 与 CreateData+0x20(AmplificationType 1..4) + CreateData+0x24(AmplificationValue>0, 0x3f89cae/0x5460490)。",
+      "verified_source": "DNF.exe 0x4305140/0x4301949/0x3f89c94/0x5460490 + 云服 MySQL/events.jsonl 实证 + LocalEntryModule.cs + Client110EntryPackets.cs + LocalEquipmentCraft.cs"
     }
   ]
 }

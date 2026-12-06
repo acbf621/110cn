@@ -49,8 +49,7 @@ public static class LocalAvatarAbilityChangeRules
         var definition=catalog.GetSource(source.Template.TemplateId)??throw new InvalidDataException("Avatar ability change resource is unavailable");
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||source.Template.FirstBagSlot!=65||!LocalItemQuickSlots.OpenInventory(source,before)
             ||source.Count==0||source.InstanceId==Guid.Empty||source.Attributes.Locked||!LocalItemRules.OrdinaryNew(source)
-            ||!source.Detail.IsEmpty||source.Attributes.ExpiresAt is {} end&&end<=now
-            ||source.Template.ResourceExpiration is {} resourceEnd&&resourceEnd<=now
+            ||!source.Detail.IsEmpty||LocalFixedExpirationPolicy.IsExpired(source,now)
             ||source.Template.TemplateId!=request.SourceTemplate||definition.Grade>4||request.Ability==255
             ||character.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,character.Job))
             throw new InvalidDataException("Avatar ability change source identity or qualification changed");
@@ -59,7 +58,7 @@ public static class LocalAvatarAbilityChangeRules
             ??throw new InvalidDataException("Avatar ability change target is not in the avatar bag");
         var rule=catalog.GetTarget(target.Template.TemplateId)??throw new InvalidDataException("Avatar ability change qualification is unavailable");
         if(target.Template.Kind!=LocalSpecialItemKind.Avatar||target.Avatar is null||target.Attributes.Locked
-            ||target.Attributes.ExpiresAt is {} expiry&&expiry<=now||target.Template.ResourceExpiration is {} resourceEndTarget&&resourceEndTarget<=now
+            ||LocalFixedExpirationPolicy.IsExpired(target,now)
             ||rule.TemplateId!=target.Template.TemplateId||request.AvatarTemplate!=target.Template.TemplateId
             ||rule.ResourceHash!=target.Template.ResourceHash||!rule.Abilities.Contains(request.Ability)
             ||!LocalItemRules.PermitsJob(target.Template.UsableJobs,character.Job)

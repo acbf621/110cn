@@ -24,7 +24,7 @@ public static class LocalPlayerMailValidation
             || mail.Created!=plan.PlannedAt || mail.Gold!=plan.Request.Gold || mail.Body!=plan.Request.Body
             || plan.Fee!=LocalPlayerMailRules.Fee(mail.Gold,mail.Attachments.Length))
             throw new InvalidDataException("Player mail is not one complete append with frozen postage");
-        if(mail.Attachments.Any(a=>a.Asset.Attributes.ExpiresAt is {} expiry && expiry<=DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+        if(mail.Attachments.Any(a=>LocalFixedExpirationPolicy.IsExpired(a.Asset,DateTimeOffset.UtcNow.ToUnixTimeSeconds())))
             throw new InvalidDataException("Player mail attachment expired before the shared commit");
         var expectedQuota=new LocalMailSendQuota(LocalPlayerMailRules.DayId(plan.PlannedAt),checked(
             (sender.Gameplay.MailSendQuota.DayId==LocalPlayerMailRules.DayId(plan.PlannedAt)?sender.Gameplay.MailSendQuota.SentGold:0)+mail.Gold));
@@ -89,7 +89,10 @@ public static class LocalPlayerMailValidation
             new("local",Guid.Empty,0,LocalEntryPhase.Exited,[after with {Gameplay=before.Gameplay}],null));
     private static bool Frozen(LocalItemAsset a,LocalItemAsset b)
     {
-        if(a.Location!=b.Location || a.Slot!=b.Slot || !LocalItemRules.Bytes(a.Raw119,b.Raw119) || !LocalItemRules.Bytes(a.Detail,b.Detail))
+        var normalizedRawA=LocalInventorySortRules.WithoutBagSortLock(a);
+        if(a.Location!=b.Location || a.Slot!=b.Slot
+            || !(LocalItemRules.Bytes(a.Raw119,b.Raw119) || LocalItemRules.Bytes(normalizedRawA.Raw119,b.Raw119))
+            || !LocalItemRules.Bytes(a.Detail,b.Detail))
             return false;
         if(a.Template==b.Template && a.Attributes==b.Attributes)return true;
         // 110CN 跨账号邮寄有限交易物品/可交易司南时，托管实例会推进 1 次 TradeState.Completed。

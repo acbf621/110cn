@@ -244,24 +244,14 @@ internal sealed partial class MySqlStateStore
         }
         else
         {
-            // Single JSON_TABLE parse avoids scanning and parsing gameplay_json multiple times.
-            sql.Append($"""
+            // 直接读取原始 JSON 列在客户端零临时表单遍解析，避免 MySQL 侧 JOIN JSON_TABLE 触发 Select_full_join / 临时表与 ~15ms JSON 解析开销。
+            sql.Append("""
                 SELECT a.owner,a.epoch,a.phase,a.selected_id,a.asset_revision,c.revision,c.level,c.state,c.job,
                     c.bag_expansion,c.gold,c.coin,c.personal_capacity_100,a.cargo_capacity,
                     c.town,c.area,c.x,c.y,c.direction,
-                    COALESCE(JSON_UNQUOTE(gp.initialized),'false'),
-                    COALESCE(CAST(gp.hp AS UNSIGNED),0),
-                    COALESCE(CAST(gp.gold_expansion AS SIGNED),0),
-                    COALESCE(CAST(JSON_EXTRACT(CONVERT(c.stats_json USING utf8mb4),'$.Values.inventory_limit') AS SIGNED),0)
-                    {(checkpointChanged ? ",gp.checkpoint" : "")}
+                    c.gameplay_json,c.stats_json
                 FROM local_entry_accounts a
                 JOIN local_entry_characters c ON c.account=a.account
-                JOIN JSON_TABLE(CAST(CONVERT(c.gameplay_json USING utf8mb4) AS JSON),'$' COLUMNS(
-                    initialized JSON PATH '$.Initialized',
-                    hp JSON PATH '$.Progression.Hp',
-                    gold_expansion JSON PATH '$.GoldExpansion'
-                    {(checkpointChanged ? ",checkpoint JSON PATH '$.DungeonCheckpoint'" : "")}
-                )) gp
                 WHERE a.account=@account AND c.id=@id
                 """);
         }
@@ -357,25 +347,19 @@ internal sealed partial class MySqlStateStore
         }
         else
         {
-            if (reader.GetString(19) != (character.Gameplay.Initialized ? "true" : "false")
-                || reader.GetUInt64(20) != character.Gameplay.Progression.Hp)
+            byte[] gameplayBytes = reader.GetFieldValue<byte[]>(19);
+            byte[] statsBytes = reader.GetFieldValue<byte[]>(20);
+            var gp = ParsePickupGameplayFields(gameplayBytes, checkpointChanged);
+            if (gp.Initialized != character.Gameplay.Initialized || gp.Hp != character.Gameplay.Progression.Hp)
                 throw new LocalEntryLeaseException();
             if (scope.Mode is PickupReadScope.Gold or PickupReadScope.GoldAndBag
-                && reader.GetInt64(21) != character.Gameplay.GoldExpansion)
+                && gp.GoldExpansion != character.Gameplay.GoldExpansion)
                 throw new LocalEntryLeaseException();
             if (scope.Mode != PickupReadScope.Gold
-                && reader.GetInt64(22) != character.Stats.Values.GetValueOrDefault("inventory_limit"))
+                && ParsePickupInventoryLimit(statsBytes) != character.Stats.Values.GetValueOrDefault("inventory_limit"))
                 throw new LocalEntryLeaseException();
-            if (checkpointChanged)
-            {
-                try
-                {
-                    var checkpoint = reader.IsDBNull(23) ? null
-                        : JsonSerializer.Deserialize<LocalDungeonCheckpoint>(reader.GetString(23));
-                    if (checkpoint != character.Gameplay.DungeonCheckpoint) throw new LocalEntryLeaseException();
-                }
-                catch (JsonException error) { throw new InvalidDataException("Stored pickup checkpoint is invalid", error); }
-            }
+            if (checkpointChanged && gp.Checkpoint != character.Gameplay.DungeonCheckpoint)
+                throw new LocalEntryLeaseException();
         }
         if (await reader.ReadAsync(token))
             throw new InvalidDataException("Pickup owner projection is not unique");
@@ -485,5 +469,131 @@ internal sealed partial class MySqlStateStore
         {
             CarryLimits = new(policy, assets.CarryLimits?.MaximumWeight ?? 0, Volatile.Read(ref _weiyangAttributeCatalog))
         };
+    }
+
+    internal readonly record struct PickupGameplayFields(
+        bool Initialized,
+        ulong Hp,
+        long GoldExpansion,
+        LocalDungeonCheckpoint? Checkpoint);
+
+    internal static PickupGameplayFields ParsePickupGameplayFields(ReadOnlySpan<byte> utf8Json, bool readCheckpoint)
+    {
+        bool initialized = false;
+        ulong hp = 0;
+        long goldExpansion = 0;
+        LocalDungeonCheckpoint? checkpoint = null;
+        try
+        {
+            var reader = new Utf8JsonReader(utf8Json, isFinalBlock: true, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                return new(false, 0, 0, null);
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    continue;
+                if (reader.ValueTextEquals("Initialized"u8))
+                {
+                    if (reader.Read())
+                        initialized = reader.TokenType == JsonTokenType.True
+                            || (reader.TokenType == JsonTokenType.String && string.Equals(reader.GetString(), "true", StringComparison.OrdinalIgnoreCase));
+                }
+                else if (reader.ValueTextEquals("GoldExpansion"u8))
+                {
+                    if (reader.Read() && reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out long ge))
+                        goldExpansion = ge;
+                }
+                else if (reader.ValueTextEquals("Progression"u8))
+                {
+                    if (reader.Read() && reader.TokenType == JsonTokenType.StartObject)
+                    {
+                        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+                        {
+                            if (reader.TokenType != JsonTokenType.PropertyName)
+                                continue;
+                            if (reader.ValueTextEquals("Hp"u8))
+                            {
+                                if (reader.Read() && reader.TokenType == JsonTokenType.Number && reader.TryGetUInt64(out ulong parsedHp))
+                                    hp = parsedHp;
+                            }
+                            else
+                            {
+                                reader.Read();
+                                reader.Skip();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
+                }
+                else if (readCheckpoint && reader.ValueTextEquals("DungeonCheckpoint"u8))
+                {
+                    if (reader.Read() && reader.TokenType != JsonTokenType.Null)
+                        checkpoint = JsonSerializer.Deserialize<LocalDungeonCheckpoint>(ref reader);
+                }
+                else
+                {
+                    reader.Read();
+                    reader.Skip();
+                }
+            }
+            return new(initialized, hp, goldExpansion, checkpoint);
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("Stored pickup gameplay JSON is invalid", error);
+        }
+    }
+
+    internal static long ParsePickupInventoryLimit(ReadOnlySpan<byte> statsUtf8Json)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(statsUtf8Json, isFinalBlock: true, state: default);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+                return 0;
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                if (reader.TokenType != JsonTokenType.PropertyName)
+                    continue;
+                if (reader.ValueTextEquals("Values"u8))
+                {
+                    if (reader.Read() && reader.TokenType == JsonTokenType.StartObject)
+                    {
+                        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+                        {
+                            if (reader.TokenType != JsonTokenType.PropertyName)
+                                continue;
+                            if (reader.ValueTextEquals("inventory_limit"u8))
+                            {
+                                if (reader.Read() && reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out long limit))
+                                    return limit;
+                            }
+                            else
+                            {
+                                reader.Read();
+                                reader.Skip();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        reader.Skip();
+                    }
+                }
+                else
+                {
+                    reader.Read();
+                    reader.Skip();
+                }
+            }
+            return 0;
+        }
+        catch (JsonException)
+        {
+            return 0;
+        }
     }
 }

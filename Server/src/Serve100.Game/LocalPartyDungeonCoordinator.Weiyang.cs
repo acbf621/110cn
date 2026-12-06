@@ -33,7 +33,12 @@ public sealed partial class LocalPartyDungeonCoordinator
         {
             LocalWeiyangPartyEntryRules.RequireRequest(command);
             var leader=participants.Single(p=>p.Member.Identity==sender);
-            if(previous is not null)
+            bool clearedWeiyangChain=previous is not null
+                &&previous.Run.WeiyangEntry is not null
+                &&previous.Run.Phase==LocalDungeonPhase.Ready
+                &&previous.Run.DungeonCleared
+                &&participants.All(p=>LocalWeiyangEntryScene.IsClearedWeiyangRun(p.Account,p.Run));
+            if(previous is not null&&!clearedWeiyangChain)
             {
                 if(previous.Run.WeiyangEntry is null||previous.Run.Phase is not (LocalDungeonPhase.Loading or LocalDungeonPhase.Ready))
                     return Rejected(roster,"Another shared dungeon is already active");
@@ -47,8 +52,8 @@ public sealed partial class LocalPartyDungeonCoordinator
                 var replay=new LocalWeiyangDungeonOutcome(LocalWeiyangDungeonStatus.Replayed,leader.Account!,null,leader.Run);
                 return new(true,"Replayed",null,roster,[new(sender,replay)]);
             }
-            if(participants.Any(p=>p.Run.Phase!=LocalDungeonPhase.Idle||!PeerReady(p.Member.Identity)))
-                return Rejected(roster,"Every Weiyang member must be idle with a current P2P registration");
+            if(participants.Any(p=>(!clearedWeiyangChain&&p.Run.Phase!=LocalDungeonPhase.Idle)||!PeerReady(p.Member.Identity)))
+                return Rejected(roster,"Every Weiyang member must be idle or in a cleared Weiyang boss room with a current P2P registration");
 
             var party=LocalWeiyangPartyProof.From(roster);
             var now=_clock.GetUtcNow();

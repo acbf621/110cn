@@ -20,7 +20,9 @@ public static partial class Client110FestivalItemsModule
         Func<LocalQuestTicketDto, ushort, RouteContext, CancellationToken, ValueTask<RouteResult>>? epicOptionCrystalHandler = null,
         Action<uint, uint>? prepareAvatarConversion = null,
         Action<uint>? preparePetSkin = null,
-        Client110MonsterCollectionCatalog? monsterCollectionCatalog = null) : IFrameHandler
+        Client110MonsterCollectionCatalog? monsterCollectionCatalog = null,
+        bool skinStorageEnabled = false,
+        Client110AttendanceEventCatalogData? attendanceCatalog = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -31,20 +33,27 @@ public static partial class Client110FestivalItemsModule
                 return await Client110MonsterCollectionModule.HandleUsePieceItem507Async(dto, packet.Sequence, context, monsterCollectionCatalog, token);
 
             // 110CN 实证 C507 Action ID 偏移：
-            // 65/66=[change avatar], 73=[add mileage](旧72), 191=[jumping lv](旧193), 200=[add skin storage](旧203),
-            // 239=[change bg select character](旧242), 242=[battle pass exp up](旧245)。
+            // 65/66=[change avatar], 73=[add mileage](旧72), 149=[upgrade account cargo], 191=[jumping lv](旧193),
+            // 200=[add skin storage](旧203), 236=[communicator](旧239), 239=[change bg select character](旧242), 242=[battle pass exp up](旧245),
+            // 264=[use emotion expression], 308=[add fatigue mileage]。
             return dto.Action switch
             {
                 58 => await HandleFatigueAsync(dto, packet.Sequence, context, token),
                 65 or 66 => await HandleAvatarConversionAsync(dto, packet.Sequence, context, prepareAvatarConversion, token),
                 72 or 73 => await HandleMileageAsync(dto, packet.Sequence, context, token),
+                149 => await Client110AttendanceEventsModule.HandleAccountCargoUpgrade149Async(dto, packet.Sequence, context, attendanceCatalog, token),
                 191 or 193 => await HandleLevel100CapsuleAsync(dto, packet.Sequence, context, quests, unlockSpecialChannelQuests, token),
+                200 or 203 when skinStorageEnabled => await Client110SkinStorageModule.HandleVoucherAction507Async(dto, packet.Sequence, context, token),
                 200 or 203 => await HandleDamageFontAsync(dto, packet.Sequence, context, token),
                 227 when preparePetSkin is not null => await LocalAuraSkinModule.UsePetTicketAsync(packet, context, token, dto, preparePetSkin),
+                236 => await HandleCommunicatorAsync(dto, packet.Sequence, context, token),
                 239 => await HandleBackgroundAsync(dto, packet.Sequence, context, token),
                 242 => await HandleAmbiguous242Async(dto, packet.Sequence, context, battlePass, battlePassExpCatalog, backgroundCatalog, token),
+                243 => await Client110AttendanceEventsModule.HandleBattlePassTicket243Async(dto, packet.Sequence, context, battlePass, token),
                 245 => await HandleBattlePassExpAsync(dto, packet.Sequence, context, battlePass, token),
+                264 when skinStorageEnabled => await Client110SkinStorageModule.HandleVoucherAction507Async(dto, packet.Sequence, context, token),
                 294 => await HandleWatcherGaugeBoxAsync(dto, packet.Sequence, context, token),
+                308 => await Client110AttendanceEventsModule.HandleFatigueMileage308Async(dto, packet.Sequence, context, attendanceCatalog, token),
                 358 => await HandleOneShotEquipmentBoxAsync(dto, packet.Sequence, context, token),
                 LocalPotionRules.ArbitratorGaugeAction => await HandleArbitratorGaugePotionAsync(dto, packet.Sequence, context, token),
                 _ => await HandleQuestTicketAsync(dto, packet.Sequence, context, quests, unlockSpecialChannelQuests, token)
@@ -153,6 +162,40 @@ public static partial class Client110FestivalItemsModule
                 Revision = outcome.Assets?.Revision
             }));
             return new("Client110AvatarConversion" + outcome.Result, outcome.Reason);
+        }
+
+        private static async ValueTask<RouteResult> HandleCommunicatorAsync(
+            LocalQuestTicketDto dto, ushort sequence, RouteContext context, CancellationToken token)
+        {
+            var effect = await context.Session.SubmitAsync(
+                new LocalCommunicatorCommand(dto.Slot, dto.List, dto.Reserved, dto.Action, dto.Argument0, dto.Argument1), token);
+            var outcome = effect.Outcome as LocalCommunicatorOutcome
+                ?? throw new ProtocolException("Communicator returned an unexpected owner result");
+            if (outcome.Result == LocalCommunicatorStatus.LeaseLost)
+                throw new ProtocolException("Communicator account lease lost");
+
+            bool success = outcome.Result is LocalCommunicatorStatus.Used or LocalCommunicatorStatus.Replay;
+            var bodies = new List<(byte Class, ushort Opcode, byte[] Body)>
+            {
+                (1, Client110FestivalItemsPackets.ItemActionOpcode,
+                    success ? LocalQuestTicketPackets.Accepted(dto) : LocalQuestTicketPackets.Rejected(dto))
+            };
+            if (success && outcome.Account.Selected is { } character)
+            {
+                var actor = LocalEntryModule.View(character);
+                bodies.Add((0, 23, Client110EntryPackets.Area(actor)));
+                bodies.Add((0, 24, Client110EntryPackets.Town(actor)));
+            }
+
+            await SendAllAsync(context, sequence, bodies, token);
+            await context.RecordResultAsync("Client110Communicator" + outcome.Result, JsonSerializer.Serialize(new
+            {
+                dto.Slot,
+                dto.Action,
+                outcome.Reason,
+                Revision = outcome.Account.Selected?.Revision
+            }));
+            return new("Client110Communicator" + outcome.Result, outcome.Reason);
         }
 
         private static async ValueTask<RouteResult> HandleAmbiguous242Async(
@@ -790,7 +833,7 @@ public static partial class Client110FestivalItemsModule
 
     // ======================== C874 宠物进化/道具转化 (10B -> 6B ACK874) ========================
 
-    private sealed class PetEvolution874Handler : IFrameHandler
+    private sealed class PetEvolution874Handler(Action<uint, uint>? preparePetEvolution = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -811,6 +854,14 @@ public static partial class Client110FestivalItemsModule
                 await SendAckAsync(context, Client110FestivalItemsPackets.PetEvolutionOpcode, packet.Sequence,
                     Client110FestivalItemsPackets.Rejected3B(22), token);
                 return new("Client110PetEvolutionRejected", "Unsupported transformation target container or identity");
+            }
+
+            if (preparePetEvolution is not null
+                && context.Session.Snapshot.Get<LocalAssetsSnapshot>() is { } snap
+                && LocalItemRules.All(snap).SingleOrDefault(r => r.Location == 0 && r.Slot == dto.SourceSlot) is { } src)
+            {
+                try { preparePetEvolution(src.Template.TemplateId, dto.TemplateId); }
+                catch (InvalidDataException) { }
             }
 
             var command = new LocalPetEvolutionCommand(packet.Sequence, dto.SourceSlot, 0, 0, 0, dto.List, dto.Slot)

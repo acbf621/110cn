@@ -339,14 +339,29 @@ public static class Client110GuildSocialExtModule
             }
 
             DateTimeOffset now = clock();
-            if (TryCaptureCharacter(context, out var account, out var character)
-                && character.Gameplay.Guild is { Id: > 0 } membership)
+            LocalAccountSnapshot? capturedAccount = null;
+            if (TryCaptureCharacter(context, out var account, out var character))
             {
-                var coreGuild = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
-                EnsureCurrentGuildSynced(extStore, membership, coreGuild, now);
+                capturedAccount = account;
+                if (character.Gameplay.Guild is { Id: > 0 } membership)
+                {
+                    var coreGuild = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
+                    EnsureCurrentGuildSynced(extStore, membership, coreGuild, now);
+                }
             }
 
             var ranking = ComputeGlobalGuildRanking(extStore, now, req.RankCategory);
+            if (ranking.Count > 0 && capturedAccount is not null && guilds is ILocalGuildPanelStore panelStore)
+            {
+                var existingIds = await ReadExistingGuildIdsSafeAsync(panelStore, capturedAccount, token);
+                if (existingIds is not null)
+                {
+                    ranking = ranking
+                        .Where(r => existingIds.Contains(r.GuildId))
+                        .Select((r, idx) => r with { Rank = (uint)(idx + 1) })
+                        .ToList();
+                }
+            }
             ushort totalPages;
             List<Client110GuildRankingEntryView> pageEntries;
 
@@ -1095,6 +1110,30 @@ public static class Client110GuildSocialExtModule
         {
             var snapshot = await guilds.ReadGuildAsync(account, token);
             return snapshot is not null && snapshot.Id == expectedGuildId ? snapshot : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async ValueTask<HashSet<uint>?> ReadExistingGuildIdsSafeAsync(
+        ILocalGuildPanelStore panelStore,
+        LocalAccountSnapshot account,
+        CancellationToken token)
+    {
+        try
+        {
+            var ids = new HashSet<uint>();
+            for (byte page = 0; page < 10; page++)
+            {
+                var dir = await panelStore.ReadGuildDirectoryAsync(account, new LocalGuildSearch(2, "", 0, page), token);
+                foreach (var entry in dir.Guilds)
+                    ids.Add(entry.Id);
+                if (dir.Guilds.Length < LocalGuildSearch.PageSize || ids.Count >= dir.Total)
+                    break;
+            }
+            return ids;
         }
         catch
         {

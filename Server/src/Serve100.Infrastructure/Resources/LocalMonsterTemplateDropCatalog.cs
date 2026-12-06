@@ -43,13 +43,38 @@ public sealed class LocalMonsterTemplateDropCatalog
     }
     private static IEnumerable<Row> Rows(MonsterPools p)=>p.Ordinary.Concat(p.Champion).Concat(p.SuperChampion).Concat(p.Boss);
 
+    private sealed record CachedMonsterPools(Dictionary<uint,MonsterPools> Monsters);
+
     public static LocalMonsterTemplateDropCatalog Prepare(PvfResourceProvider resources,LocalPvfItemTemplates items)
     {
-        ResourceIndex sourceIndex;
-        try{sourceIndex=resources.ReadIndex("monster",1024*1024);}
-        catch(FileNotFoundException){return new(ImmutableDictionary<uint,MonsterPools>.Empty,ImmutableDictionary<uint,LocalItemTemplate>.Empty);}
-        var index=sourceIndex.Entries;
-        var monsters=Read(index.OrderBy(p=>p.Key).Select(p=>(checked((uint)p.Key),resources.ReadText(p.Value,1024*1024))));
+        var cached=resources.Cached("monster-template-drops-v5","all",()=>
+        {
+            ResourceIndex sourceIndex;
+            try{sourceIndex=resources.ReadIndex("monster",1024*1024);}
+            catch(FileNotFoundException){return new CachedMonsterPools(new Dictionary<uint,MonsterPools>());}
+            var entries=sourceIndex.Entries.OrderBy(p=>p.Key).ToArray();
+            var dict=new Dictionary<uint,MonsterPools>();
+            var seen=new HashSet<uint>();
+            (uint Monster,MonsterPools? Pools) ParseOne(KeyValuePair<long,string> pair)
+            {
+                uint monster=checked((uint)pair.Key);
+                string text=resources.ReadText(pair.Value,1024*1024);
+                if(monster==0||text.Length>1024*1024)
+                    throw new InvalidDataException("Monster-local drop source identity or size is invalid");
+                var pools=new MonsterPools(Pool(text,"item"),Pool(text,"common champion drop item"),
+                    Pool(text,"super champion drop item"),Pool(text,"boss drop item"),Restricted(text),Named(text));
+                return Rows(pools).Any()||pools.Restrictions!=0||pools.Named is not null?(monster,pools):(monster,null);
+            }
+            void Merge((uint Monster,MonsterPools? Pools) item)
+            {
+                if(!seen.Add(item.Monster))throw new InvalidDataException("Monster-local drop source identity or size is invalid");
+                if(item.Pools is not null)dict.Add(item.Monster,item.Pools);
+            }
+            if(entries.Length>128)ResourcePreparationBatch.Run(entries,ParseOne,Merge);
+            else foreach(var pair in entries)Merge(ParseOne(pair));
+            return new CachedMonsterPools(dict);
+        });
+        var monsters=cached.Monsters.ToImmutableDictionary();
         var ids=monsters.Values.SelectMany(Rows).Where(r=>r.Probability>0).Select(r=>r.Item).Distinct().Order().ToArray();
         var templates=LocalMonsterDropItemTemplates.Prepare(resources,items,ids);
         return new(monsters,templates);

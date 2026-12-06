@@ -141,8 +141,7 @@ public static partial class LocalWatcherRules
         bool Source(LocalItemAsset item,LocalWatcherPass pass)=>item.InstanceId!=Guid.Empty&&item.Template.TemplateId==pass.Item
             &&item.Template.ResourceHash==pass.ResourceHash&&item.Template.Kind==LocalItemKind.Stackable&&LocalItemRules.OrdinaryNew(item)
             &&LocalItemQuickSlots.OpenInventory(item,assets)&&!item.Attributes.Locked&&item.Count>0
-            &&(item.Attributes.ExpiresAt is null||item.Attributes.ExpiresAt>when)
-            &&(item.Template.ResourceExpiration is null||item.Template.ResourceExpiration>when);
+            &&!LocalFixedExpirationPolicy.IsExpired(item,when);
     }
 
     public static ushort RequireClear(LocalAccountSnapshot account,LocalAssetsSnapshot assets,LocalDungeonState run)

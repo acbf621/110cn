@@ -72,7 +72,7 @@ def rewrite_fatigue_product(tokens):
         elif name == 'name':
             values = [(6, '抗疲劳秘药（156点，无次数限制）')]
         elif name == 'explain':
-            values = [(6, '使用后恢复156点疲劳值。不限使用次数，无冷却；城镇内使用，恢复后不能超过156点。')]
+            values = [(6, '使用后恢复至156点疲劳值。不限使用次数，无冷却；城镇与赛丽亚房间内未满疲劳时均可使用。')]
         elif name == 'price':
             values = [(0, 1)]
             has_price = True

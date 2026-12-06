@@ -42,7 +42,7 @@ public static class LocalAuraSkinRules
             ||template.Kind!=LocalItemKind.Stackable
             ||!LocalItemRules.SameBoxSourceTemplate(source.Template,template)||!LocalItemQuickSlots.OpenInventory(source,before)
             ||source.InstanceId==Guid.Empty||source.Count<1||source.Attributes.Locked||!LocalItemRules.OrdinaryNew(source)||!source.Detail.IsEmpty
-            ||source.Attributes.ExpiresAt is {} end&&end<=now||template.ResourceExpiration is {} deadline&&deadline<=now
+            ||LocalFixedExpirationPolicy.IsExpired(source,now)||LocalFixedExpirationPolicy.EffectiveResourceExpiration(template) is {} deadline&&deadline<=now
             ||character.Level<template.MinimumLevel||!LocalItemRules.PermitsJob(template.UsableJobs,character.Job))
             throw new InvalidDataException("Aura skin ticket identity, resource or qualification changed");
         var changed=character with {Gameplay=request.Target==11?character.Gameplay with {AuraSkinUnlocked=true}:character.Gameplay with {PetSkinUnlocked=true}};

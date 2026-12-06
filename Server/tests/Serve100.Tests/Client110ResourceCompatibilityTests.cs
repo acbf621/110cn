@@ -27,6 +27,8 @@ public static class Client110ResourceCompatibilityTests
             ShopPurchaseCountC707RemoteFatigueMileageNpc400001265);
         yield return ("110CN 2023 Labor/Summer/Autumn packages, sub-boxes, collect boxes (#14/#15/#16), NPC paths and shops stay isolated from 100-cap",
             Festival2023PackagesBoxesCollectBoxesAndNpcShopsContract);
+        yield return ("110CN 2023 Labor/Summer/Autumn multi-buy rewards match official tiers and tails",
+            Festival2023MultiBuyRewardsMatchOfficialTiersAndTails);
     }
 
     private static Task NoireAndWhiteNightCinematicAicLayerPropagation()
@@ -633,8 +635,10 @@ public static class Client110ResourceCompatibilityTests
     {
         // 1) festival_catalog_110.json includes 2023 Labor/Summer/Autumn/Ultraman packages, events and Box#14/15/16
         var festCatalog = Client110FestivalCatalog.LoadFromDirectory(Path.Combine(Program.Root, "Data", "110CN"));
-        foreach (uint pkgId in new uint[] { 490713141u, 490713193u, 490713345u, 490713631u, 490713787u, 490713788u, 490712740u, 490713430u, 490713657u, 490713666u })
+        foreach (uint pkgId in new uint[] { 490713141u, 490713193u, 490713345u, 490713631u, 490713787u, 490713788u, 490712740u, 490712744u, 490712747u, 490712686u, 490713430u, 490713657u, 490713666u, 490713644u })
             Check.True(festCatalog.IsSpringPackageAllowed(pkgId), $"2023 festival package {pkgId} must be whitelisted");
+        Check.True(!festCatalog.IsSpringPackageAllowed(490712743u), "Legacy Guilty Gear draft tier-4 box 490712743 must not be whitelisted");
+        Check.True(!festCatalog.IsSpringPackageAllowed(490712746u), "Legacy Guilty Gear draft tier-6 box 490712746 must not be whitelisted");
         foreach (byte boxId in new byte[] { 10, 11, 14, 15, 16 })
             Check.True(festCatalog.IsCollectBoxEnabled(boxId), $"Collect box {boxId} must be enabled in festival_catalog_110.json");
         var activeEvents = festCatalog.GetActiveEventIds();
@@ -871,6 +875,142 @@ public static class Client110ResourceCompatibilityTests
 """;
         Check.True(LocalPvfNpcShopCatalog.ParseProducts(snackShopScript, 0, isClient110: true).Contains(490032729));
         Check.Throws<InvalidDataException>(() => LocalPvfNpcShopCatalog.ParseProducts(snackShopScript, 0, isClient110: false));
+
+        return Task.CompletedTask;
+    }
+
+    private static Task Festival2023MultiBuyRewardsMatchOfficialTiersAndTails()
+    {
+        const string unitRates = "[repair cost rate by upgrade level]\n" +
+            "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 " +
+            "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 " +
+            "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1\n" +
+            "[/repair cost rate by upgrade level]\n";
+        const string boxStk = "[usable job]\n`[all]`\n[/usable job]\n[attach type]\n`[free]`\n[minimum level]\n1\n[stackable type]\n`[booster]` 0\n[stack limit]\n1000\n";
+        const string materialTokenStk = "[usable job]\n`[all]`\n[/usable job]\n[attach type]\n`[account]`\n[minimum level]\n1\n[stackable type]\n`[material]` 0\n[stack in account common item inventory]\n";
+        const string pkgStk = "[usable job]\n`[all]`\n[/usable job]\n[attach type]\n`[account]`\n[minimum level]\n1\n[stackable type]\n`[usable cera package]` 0\n[package data]\n490712686 1\n[/package data]\n";
+        const string goldLimits = "[gold limit from level]\n0 500\n1 500\n2 500\n3 500\n4 500\n5 500\n6 500\n7 500\n8 500\n9 500\n10 500\n" +
+            "11 500\n12 500\n13 500\n14 500\n15 500\n16 500\n17 500\n18 500\n19 500\n20 500\n" +
+            "21 500\n22 500\n23 500\n24 500\n25 500\n26 500\n27 500\n28 500\n29 500\n30 500\n" +
+            "31 500\n32 500\n33 500\n34 500\n35 500\n36 500\n37 500\n38 500\n39 500\n40 500\n" +
+            "41 500\n42 500\n43 500\n44 500\n45 500\n46 500\n47 500\n48 500\n49 500\n50 500\n" +
+            "51 500\n52 500\n53 500\n54 500\n55 500\n56 500\n57 500\n58 500\n59 500\n60 500\n" +
+            "61 500\n62 500\n63 500\n64 500\n65 500\n66 500\n67 500\n68 500\n69 500\n70 500\n" +
+            "71 500\n72 500\n73 500\n74 500\n75 500\n76 500\n77 500\n78 500\n79 500\n80 500\n" +
+            "81 500\n82 500\n83 500\n84 500\n85 500\n86 500\n87 500\n88 500\n89 500\n90 500\n" +
+            "91 500\n92 500\n93 500\n94 500\n95 500\n96 500\n97 500\n98 500\n99 500\n100 500\n[/gold limit from level]\n";
+
+        var stackableIds = new uint[]
+        {
+            10u, 11u,
+            490713141u, 490713193u, 490713345u, 490713631u,
+            490712740u, 490712741u, 490712742u, 490712743u, 490712744u, 490712745u, 490712746u, 490712747u, 490712686u,
+            490713430u,
+            490713657u, 490713658u, 490713659u, 490713660u, 490713661u, 490713662u, 490713663u, 490713664u, 490713665u, 490713666u, 490713644u
+        };
+        var entries = new List<(string Path, byte[] Body, int Type)>
+        {
+            ("list/equipment.lst", System.Text.Encoding.ASCII.GetBytes("20 `equipment/main.equ`\n"), 0),
+            ("equipment/main.equ", System.Text.Encoding.ASCII.GetBytes("[value]\n100\n[grade]\n10\n[durability]\n45\n[rarity]\n0\n[repair price]\n30\n"), 0),
+            ("list/stackable.lst", System.Text.Encoding.ASCII.GetBytes(string.Join('\n', stackableIds.Select(id => $"{id} `stackable/s_{id}.stk`")) + "\n"), 0),
+            ("list/town.lst", System.Text.Encoding.ASCII.GetBytes("38 `town/local.twn`\n"), 0),
+            ("town/local.twn", System.Text.Encoding.ASCII.GetBytes("[area]\n0 `local.map`\n[/area]\n"), 0),
+            ("map/local.map", System.Text.Encoding.ASCII.GetBytes("[NPC]\n1 `[left]` 100 100 0\n[/NPC]\n"), 0),
+            ("list/npc.lst", System.Text.Encoding.ASCII.GetBytes("1 `npc/local.npc`\n"), 0),
+            ("npc/local.npc", System.Text.Encoding.ASCII.GetBytes("[role]\n`[disjoint item]` 0\n[/role]\n"), 0),
+            ("list/itemshop.lst", System.Text.Encoding.ASCII.GetBytes("1 `itemshop/local.shp`\n"), 0),
+            ("list/quest.lst", System.Text.Encoding.ASCII.GetBytes("1 `quest/local.qst`\n"), 0),
+            ("quest/local.qst", System.Text.Encoding.ASCII.GetBytes("\n"), 0),
+            ("etc/(r)cerashop.etc", System.Text.Encoding.ASCII.GetBytes(
+                "[recoveryitem]\n99 999 3 0 0 7 `unsupported` 0 0\n[/recoveryitem]\n" +
+                "[package]\n" +
+                "900001 490713141 0 0 26800 `labor2023` 0 0 -1 -1 0\n" +
+                "900002 490713193 0 0 26800 `labor2023_archer` 0 0 -1 -1 0\n" +
+                "900003 490713345 0 0 27800 `summer2023` 0 0 -1 -1 0\n" +
+                "900004 490713631 0 0 33800 `autumn2023` 0 0 -1 -1 0\n" +
+                "[/package]\n"), 0),
+            ("etc/chn_coupon.etc", System.Text.Encoding.ASCII.GetBytes("\n"), 0),
+            ("etc/chn_cerashop_multibonus.etc", System.Text.Encoding.ASCII.GetBytes("\n"), 0),
+            ("equipment/pricetable.tbl", System.Text.Encoding.ASCII.GetBytes("[rate]\n200\n[repair cost]\n0.5\n"), 0),
+            ("etc/upgrade.etc", System.Text.Encoding.ASCII.GetBytes(unitRates), 0),
+            ("etc/amplifyupgrade.etc", System.Text.Encoding.ASCII.GetBytes(unitRates), 0),
+            ("etc/disjoint.etc", System.Text.Encoding.ASCII.GetBytes(
+                "[cube creation const]\n100 2\n[cube index]\n`[no element]` 10\n[/cube index]\n[additional result]\n1 11\n[additional result const]\n1 1 100 0\n"), 0),
+            ("etc/goldlimitbylevel.etc", System.Text.Encoding.ASCII.GetBytes(goldLimits), 0)
+        };
+        foreach (uint id in stackableIds)
+        {
+            string body = id switch
+            {
+                490713141u or 490713193u or 490713345u or 490713631u => pkgStk,
+                490713644u => materialTokenStk,
+                _ => boxStk
+            };
+            entries.Add(($"stackable/s_{id}.stk", System.Text.Encoding.ASCII.GetBytes(body), 0));
+        }
+
+        string pvfPath = ResourceCacheTests.Write("festival-2023-multibuy", entries.ToArray());
+        using var provider = new PvfResourceProvider(pvfPath, null, null, null, true, ResourceBudgetPolicy.Client110);
+        var commerce = new LocalCommerceCatalog(provider);
+        commerce.Prepare();
+
+        var buyer = new LocalCharacter(1, 0, "Tester", 0, 110, 0, 0, new(ImmutableDictionary<string, long>.Empty), 38, 0, 0, 0, 0, 0, "");
+
+        // 1) 2023 耕耘 (490713141 / 490713193): 第 1~6 套官方礼盒（第 4 套 490712744、第 6 套 490712747）+ 第 7 套起每套 1 个 490712686
+        var mainOffer = commerce.ResolveCash(buyer, 900001u);
+        var archerOffer = commerce.ResolveCash(buyer, 900002u);
+        Check.True(mainOffer.FestivalBonus is not null, "490713141 must attach 2023 labor festival bonus");
+        Check.True(archerOffer.FestivalBonus is not null, "490713193 must attach 2023 labor festival bonus");
+        Check.True(LocalFestivalPurchaseBonusRules.Same(mainOffer.FestivalBonus!, archerOffer.FestivalBonus!));
+        Check.Equal(20235u, mainOffer.FestivalBonus!.Campaign);
+        Check.True(commerce.Client110CashTemplates.Any(t => t.TemplateId == 490712686u), "490712686 mystery box must be preloaded in Client110CashTemplates");
+
+        uint[] expectedLabor = [490712740u, 490712741u, 490712742u, 490712744u, 490712745u, 490712747u, 490712686u, 490712686u];
+        var purchases = ImmutableDictionary<uint, LocalCashPurchaseCount>.Empty;
+        for (int i = 0; i < expectedLabor.Length; i++)
+        {
+            var (counter, nextCount, rewards) = LocalFestivalPurchaseBonusRules.Advance(mainOffer.FestivalBonus!, purchases);
+            purchases = purchases.SetItem(counter, nextCount);
+            Check.Equal((uint)(i + 1), nextCount.Count);
+            Check.Equal(1, rewards.Length);
+            Check.Equal(expectedLabor[i], rewards[0].TemplateId);
+            Check.Equal(1u, rewards[0].Count);
+        }
+
+        // 2) 2023 夏日 (490713345): 仅首购送 490713430，第 2 套起无额外阶梯礼盒（游乐券在礼包内容物中）
+        var summerOffer = commerce.ResolveCash(buyer, 900003u);
+        Check.True(summerOffer.FestivalBonus is not null && summerOffer.FestivalBonus.Campaign == 20237u);
+        var (sCounter1, sCount1, sRewards1) = LocalFestivalPurchaseBonusRules.Advance(summerOffer.FestivalBonus!, purchases);
+        purchases = purchases.SetItem(sCounter1, sCount1);
+        Check.Equal(1, sRewards1.Length);
+        Check.Equal(490713430u, sRewards1[0].TemplateId);
+        Check.Equal(1u, sRewards1[0].Count);
+        var (_, sCount2, sRewards2) = LocalFestivalPurchaseBonusRules.Advance(summerOffer.FestivalBonus!, purchases);
+        Check.Equal(2u, sCount2.Count);
+        Check.Equal(0, sRewards2.Length);
+
+        // 3) 2023 金秋 (490713631): 第 1~10 套 490713657..490713666 + 第 11 套起每套固定 100 个金秋花篮特别凭证 490713644
+        var autumnOffer = commerce.ResolveCash(buyer, 900004u);
+        Check.True(autumnOffer.FestivalBonus is not null && autumnOffer.FestivalBonus.Campaign == 20239u);
+        var autumnTokenTpl = commerce.Client110CashTemplates.SingleOrDefault(t => t.TemplateId == 490713644u);
+        Check.True(autumnTokenTpl is not null, "490713644 autumn special voucher must be preloaded in Client110CashTemplates");
+        Check.True(autumnTokenTpl!.AccountCommonInventory && autumnTokenTpl.FirstBagSlot == 121 && autumnTokenTpl.LastBagSlot == 176 && autumnTokenTpl.StackLimit >= 100);
+
+        (uint TemplateId, uint Count)[] expectedAutumn =
+        [
+            (490713657u, 1u), (490713658u, 1u), (490713659u, 1u), (490713660u, 1u), (490713661u, 1u),
+            (490713662u, 1u), (490713663u, 1u), (490713664u, 1u), (490713665u, 1u), (490713666u, 1u),
+            (490713644u, 100u), (490713644u, 100u)
+        ];
+        for (int i = 0; i < expectedAutumn.Length; i++)
+        {
+            var (counter, nextCount, rewards) = LocalFestivalPurchaseBonusRules.Advance(autumnOffer.FestivalBonus!, purchases);
+            purchases = purchases.SetItem(counter, nextCount);
+            Check.Equal((uint)(i + 1), nextCount.Count);
+            Check.Equal(1, rewards.Length);
+            Check.Equal(expectedAutumn[i].TemplateId, rewards[0].TemplateId);
+            Check.Equal(expectedAutumn[i].Count, rewards[0].Count);
+        }
 
         return Task.CompletedTask;
     }

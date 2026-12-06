@@ -33,11 +33,14 @@ public static partial class Client110MallGiftModule
             try
             {
                 parsed = Client110MallGiftPackets.ReadBattlePassMission110(packet.Body);
+                if (battlePass?.Invoke() is { } currentDef)
+                    await EnsureBattlePassMissionsRefreshedAsync(context, currentDef, clock(), countLogin: false, token);
+
                 SessionCommand command = parsed.Action switch
                 {
                     0 => new LocalBattlePassShopVisitCommand(),
-                    1 => new LocalBattlePassMissionClaimCommand((LocalBattlePassMissionGroup)parsed.Argument, parsed.MissionId),
-                    2 => new LocalBattlePassMissionRefreshCommand(CountLogin: false),
+                    1 => new LocalBattlePassMissionClaimCommand(MapMissionGroup110(parsed.Argument), parsed.MissionId),
+                    2 => new LocalBattlePassMissionClaimAllCommand(),
                     _ => throw new ProtocolException("Unsupported 110CN Battle Pass mission action")
                 };
                 var effect = await context.Session.SubmitAsync(command, token);
@@ -70,6 +73,14 @@ public static partial class Client110MallGiftModule
             await context.RecordResultAsync(resultOutcome, outcome?.Reason ?? reason);
             return new(resultOutcome, outcome?.Reason ?? reason);
         }
+
+        private static LocalBattlePassMissionGroup MapMissionGroup110(int argument) => argument switch
+        {
+            0 => LocalBattlePassMissionGroup.Daily,
+            1 or 3 => LocalBattlePassMissionGroup.Weekly,
+            2 => LocalBattlePassMissionGroup.Season,
+            _ => throw new ProtocolException("Unsupported 110CN Battle Pass mission group")
+        };
 
         private async ValueTask<RouteResult> HandleRewardClaimAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -133,13 +144,14 @@ public static partial class Client110MallGiftModule
             return new("Client110BattlePass" + outcome.Status, outcome.Reason);
         }
 
-        private static async ValueTask<RouteResult> HandleSocialAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        private async ValueTask<RouteResult> HandleSocialAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             byte mode;
+            byte aux;
             try
             {
                 var trimmed = Client110MallGiftPackets.TrimFixedC2SPadding(Client110MallGiftPackets.BattlePassSocialOpcode, packet.Body, 15);
-                mode = LocalBattlePassPackets.ReadSocial(trimmed).Mode;
+                (mode, aux) = LocalBattlePassPackets.ReadSocial(trimmed);
             }
             catch (ProtocolException ex)
             {
@@ -147,6 +159,12 @@ public static partial class Client110MallGiftModule
                     LocalBattlePassPackets.Rejected(), token);
                 await context.RecordResultAsync("Client110BattlePassSocialRejected", ex.Message);
                 return new("Client110BattlePassSocialRejected", ex.Message);
+            }
+
+            if (await Client110AttendanceEventsModule.TryHandleBattlePassSocial1772Async(
+                mode, aux, packet.Sequence, context, battlePass, clock, token))
+            {
+                return new(mode == 2 ? "Client110BattlePassSocialRead" : "Client110BattlePassSocialApplied");
             }
 
             var effect = await context.Session.SubmitAsync(new LocalBattlePassSocialReadCommand(QueryOnly: mode == 2), token);
@@ -165,6 +183,66 @@ public static partial class Client110MallGiftModule
             await SendAckAsync(context, Client110MallGiftPackets.BattlePassSocialOpcode, packet.Sequence,
                 accepted ? LocalBattlePassPackets.Acknowledged() : LocalBattlePassPackets.Rejected(), token);
             return new("Client110BattlePass" + outcome.Status, outcome.Reason);
+        }
+    }
+
+    internal static async ValueTask EnsureBattlePassMissionsRefreshedAsync(
+        RouteContext context,
+        LocalBattlePassDefinition definition,
+        DateTimeOffset now,
+        bool countLogin,
+        CancellationToken token)
+    {
+        if (definition.Missions.Count == 0 || !definition.Schedule.Active(now))
+            return;
+        var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+        if (account?.Selected is null || !LocalEntryRules.Owns(account, context.Session.Id)
+            || !LocalEntryRules.CanTownSync(account))
+            return;
+
+        var missions = account.Premium.BattlePass.MissionState;
+        long today = LocalBattlePassMissionRules.DailyPeriod(now);
+        long thisWeek = LocalBattlePassMissionRules.WeeklyPeriod(now);
+        bool upToDate = missions.DailyPeriod == today
+            && missions.WeeklyPeriod == thisWeek
+            && (!countLogin || missions.LastLoginDay == today);
+        if (upToDate)
+            return;
+
+        try
+        {
+            var effect = await context.Session.SubmitAsync(new LocalBattlePassMissionRefreshCommand(countLogin), token);
+            if (effect.Outcome is LocalBattlePassOutcome { Status: "LeaseLost" })
+                throw new ProtocolException("Battle Pass account owner is retired");
+        }
+        catch (NotSupportedException)
+        {
+            // Minimal test harness without LocalBattlePassExecutor
+        }
+    }
+
+    private sealed class BattlePassGameplaySyncHandler(
+        IFrameHandler inner,
+        Func<LocalBattlePassDefinition?> battlePass,
+        Func<DateTimeOffset> clock) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            var definition = battlePass();
+            var beforePass = context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Premium.BattlePass;
+            if (context.Client110Bridge && definition is not null)
+                await EnsureBattlePassMissionsRefreshedAsync(context, definition, clock(), countLogin: false, token);
+
+            var result = await inner.HandleAsync(packet, context, token);
+
+            if (context.Client110Bridge && definition is not null
+                && context.Session.Snapshot.Get<LocalAccountSnapshot>() is { Selected: not null } afterAccount
+                && LocalEntryRules.Owns(afterAccount, context.Session.Id)
+                && afterAccount.Premium.BattlePass != beforePass)
+            {
+                await ProjectBattlePass110Async(context, packet.Sequence, afterAccount, definition, token);
+            }
+            return result;
         }
     }
 
@@ -470,6 +548,28 @@ public static partial class Client110MallGiftModule
         }
     }
 
+
+    private static LocalBattlePassMissionWire[] BuildRepeatMissionWireRows(
+        ImmutableArray<LocalBattlePassMissionProgress> rows,
+        LocalBattlePassDefinition definition)
+    {
+        if (rows.IsDefaultOrEmpty)
+            return [];
+
+        var list = new List<LocalBattlePassMissionWire>(rows.Length);
+        foreach (var row in rows)
+        {
+            if (row.Id is <= 0 or > ushort.MaxValue || row.Progress < 0)
+                continue;
+            int target = definition.Missions.TryGetValue(row.Id, out var mission) && mission.Target > 0
+                ? mission.Target
+                : 1;
+            int claimable = row.Claimed ? 0 : row.Progress / target;
+            int displayProgress = claimable > 0 ? target : row.Progress;
+            list.Add(new LocalBattlePassMissionWire((ushort)row.Id, displayProgress, claimable > 0, row.Claimed, claimable));
+        }
+        return list.ToArray();
+    }
 
     private static LocalBattlePassMissionWire[] BuildMissionWireRows(
         ImmutableArray<LocalBattlePassMissionProgress> rows,

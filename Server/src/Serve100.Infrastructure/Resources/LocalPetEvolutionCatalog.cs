@@ -23,12 +23,38 @@ public sealed class LocalPetEvolutionCatalog : ILocalPetEvolutionCatalog
         lock (_gate)
         {
             if (_equipTemplates.TryGetValue(id, out var cached)) return cached;
-            if (_resources.TryResolve("equipment", id) is not { } path) return null;
-            string text = _resources.Text(path);
-            var parsed = LocalPvfItemTemplates.Parse(id, true, text, _resources.Hash(path));
-            _equipTemplates[id] = parsed;
-            return parsed;
+            if (_resources.TryResolve("equipment", id) is { } eqPath)
+            {
+                string text = _resources.Text(eqPath);
+                var parsed = LocalPvfItemTemplates.Parse(id, true, text, _resources.Hash(eqPath));
+                _equipTemplates[id] = parsed;
+                return parsed;
+            }
+            if (_resources.TryResolve("stackable", id) is { } stkPath)
+            {
+                string text = _resources.Text(stkPath);
+                var parsed = LocalPvfGiftItemTemplates.Parse(id, false, text, _resources.Hash(stkPath));
+                _equipTemplates[id] = parsed;
+                return parsed;
+            }
+            return null;
         }
+    }
+
+    public void PrepareAny(uint sourceId, uint inputId)
+    {
+        if (!IsCandidate(sourceId))
+            return;
+        var def = GetEvolution(sourceId);
+        if (def is null)
+            return;
+        if (def.IsEquipmentConverter)
+        {
+            foreach (var (outId, _) in def.EquipmentOutputs)
+                _ = GetEquipmentTemplate(outId);
+            return;
+        }
+        Prepare(sourceId, inputId);
     }
 
     public bool IsCandidate(uint sourceId)

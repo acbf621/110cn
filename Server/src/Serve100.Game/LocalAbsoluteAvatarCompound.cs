@@ -41,7 +41,7 @@ public static class LocalAbsoluteAvatarRules
         if(definition.Count!=request.Inputs.Length||definition.Grade is not (1 or 2)
             ||!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||source.Count==0||source.InstanceId==Guid.Empty
             ||source.Attributes.Locked||!LocalItemQuickSlots.OpenInventory(source,before)||!LocalItemRules.OrdinaryNew(source)||!source.Detail.IsEmpty
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=time||source.Template.ResourceExpiration is {} end&&end<=time
+            ||LocalFixedExpirationPolicy.IsExpired(source,time)
             ||c.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,c.Job))
             throw new InvalidDataException("Absolute compound source, quantity or permission changed");
         var state=c.Gameplay.SpecialAssets;LocalSpecialAssetsRules.Validate(state);

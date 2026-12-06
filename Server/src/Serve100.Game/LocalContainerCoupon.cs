@@ -32,8 +32,7 @@ public static class LocalContainerCouponRules
         if(definition.Cargo!=request.Cargo||!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Template)
             ||source.Attributes.Locked||!LocalItemRules.OrdinaryNew(source)||source.Count==0
             ||!LocalItemRules.Position(source,before)||!LocalItemQuickSlots.OpenInventory(source,before)
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=now
-            ||source.Template.ResourceExpiration is {} deadline&&deadline<=now
+            ||LocalFixedExpirationPolicy.IsExpired(source,now)
             ||character.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,character.Job))
             throw new InvalidDataException("Container coupon identity, lifetime or qualification differs");
         var next=LocalAssetsRules.Consume(account,before,new LocalAssetDebit(source.InstanceId,1,source));

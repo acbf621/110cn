@@ -46,7 +46,7 @@ public static partial class LocalAssetsRules
             {
                 if(!byId.Remove(row.InstanceId,out var old))return false;
                 if(LocalItemRules.Same(old,row))continue;
-                if(!LocalInventorySortRules.IsOnlyBagSortLockChange(old,row))return false;
+                if(!LocalInventorySortRules.IsOnlyBagSortLockChange(old,row)&&!LocalItemLockRules.IsOnlyItemLockChange(old,row))return false;
                 lockChanges++;
             }
             return lockChanges>0&&byId.Count==0;

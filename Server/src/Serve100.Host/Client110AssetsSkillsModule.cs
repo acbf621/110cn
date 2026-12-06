@@ -47,13 +47,19 @@ public static class Client110AssetsSkillsModule
         Action<IEnumerable<uint>>? prepareClones = null,
         bool unlockSpecialChannelQuests = false)
     {
-        // Inventory / equipment / special assets (avatar/pet/artifact/talisman/weiyang jade) / sort / discard
+        // Inventory / equipment / special assets (avatar/pet/artifact/talisman/weiyang jade) / sort / discard / drop / item-lock
         yield return Route(Client110AssetsPackets.DiscardCommandOpcode, new DiscardHandler(quests, unlockSpecialChannelQuests));
+        yield return Route(Client110ItemLockPackets.DropItemOpcode, new DropItem47Handler(quests, unlockSpecialChannelQuests));
         yield return Route(19, new MoveHandler(prepareClones, quests, unlockSpecialChannelQuests));
         yield return Route(Client110AssetsPackets.SortCommandOpcode, new SortHandler());
         var bagSortLock = new BagSortLockHandler();
         yield return Route(Client110AssetsPackets.BagSortLockOpcode, bagSortLock);
         yield return Route(Client110AssetsPackets.BagSortUnlockOpcode, bagSortLock);
+        var itemLock = new ItemLockHandler();
+        yield return Route(Client110ItemLockPackets.ItemLockOpcode, itemLock);
+        yield return Route(Client110ItemLockPackets.ItemUnlockOpcode, itemLock);
+        yield return Route(Client110ItemLockPackets.ItemUnlockCancelOpcode, itemLock);
+        yield return Route(Client110ItemLockPackets.UseLimitCubeOpcode, new UseLimitCube338Handler());
         var runeSocketHandler = new RuneSocketHandler110();
         yield return Route(1651, runeSocketHandler);
         yield return Route(1652, runeSocketHandler);
@@ -154,8 +160,7 @@ public static class Client110AssetsSkillsModule
                 return;
 
             var character = selected;
-            bool preProjectedSkills = character.Gameplay.Initialized
-                && result.Outcome != "LocalEntryDuelLoading";
+            bool preProjectedSkills = character.Gameplay.Initialized;
             if (!character.Gameplay.Initialized || character.Gameplay.Progression.Hp == 0)
             {
                 var initialized = await context.Session.SubmitAsync(new LocalGameplayInitializeCommand(), token);
@@ -178,6 +183,7 @@ public static class Client110AssetsSkillsModule
                     assets = cleaned;
             }
             await ProjectBagAsync(context, packet.Sequence, assets, token);
+            await ProjectItemLocksOnEntryAsync(context, packet.Sequence, assets, token);
             var currentAccount = context.Session.Snapshot.Get<LocalAccountSnapshot>() ?? account;
             if (currentAccount.Selected is not null)
                 await ProjectMailbox110Async(context, packet.Sequence, currentAccount, token, reset: true);
@@ -315,6 +321,14 @@ public static class Client110AssetsSkillsModule
                         var clearedWorn = wornSlots.Except(wornRows.Select(item => item.Slot)).ToArray();
                         await NoticeAsync(context, packet.Sequence, 14,
                             Client110AssetsPackets.OrdinaryBagDelta(3, wornRows, clearedWorn), token);
+                    }
+
+                    foreach (byte cargoList in new[] { command.SourceList, command.DestinationList }
+                        .Distinct()
+                        .Where(list => list is 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation))
+                    {
+                        await NoticeAsync(context, packet.Sequence, Client110EntryPackets.CargoNoticeOpcode,
+                            CargoPacket110(checkedAssets, cargoList), token);
                     }
                 }
                 return new("Client110Assets" + outcome.Result, outcome.Reason);
@@ -587,7 +601,10 @@ public static class Client110AssetsSkillsModule
                 else if (rows.All(r => r.Action == 2))
                     command = new LocalSkillMaterialConsumeCommand(packet.Sequence, discard.List, discard.Context, discard.State, rows) { AllowClient110 = true };
                 else if (rows.All(r => r.Action == 1))
-                    command = new LocalInventoryDiscardCommand(packet.Sequence, discard.List, discard.Context, discard.State, rows);
+                    command = new LocalInventoryDiscardCommand(packet.Sequence, discard.List, discard.Context, discard.State, rows)
+                    {
+                        AllowClient110Lists = true
+                    };
                 else
                     throw new ProtocolException("Unsupported 110CN inventory discard/material operation");
             }
@@ -659,7 +676,8 @@ public static class Client110AssetsSkillsModule
                     skillMaterial.Rows.Select(r => new LocalDiscardRow(r.Action, r.Slot, r.Template, r.Count)).ToArray(),
                     allowClient110Materials: true),
                 LocalInventoryDiscardCommand discardCmd => LocalInventoryDiscardPackets.Accepted(
-                    discardCmd.Rows.Select(r => new LocalDiscardRow(r.Action, r.Slot, r.Template, r.Count)).ToArray()),
+                    discardCmd.Rows.Select(r => new LocalDiscardRow(r.Action, r.Slot, r.Template, r.Count)).ToArray(),
+                    discardCmd.List),
                 _ => throw new ProtocolException("Unsupported 110CN discard command")
             };
 
@@ -667,6 +685,17 @@ public static class Client110AssetsSkillsModule
             await ProjectOrdinaryBagDeltaAndFull110Async(context, packet.Sequence, beforeAssets, assets, token);
             await ProjectCommonInventoryChange110Async(context, packet.Sequence, beforeAssets, assets, token);
             await ProjectWeiyangInventoryChanges110Async(context, packet.Sequence, beforeAssets, assets, token);
+            if (command is LocalInventoryDiscardCommand specialDiscard && outcome.Account.Selected is { } discardChar)
+            {
+                if (specialDiscard.List == 7)
+                    await ProjectPetBagAndCreatures110Async(context, packet.Sequence, discardChar, assets, token);
+                else if (specialDiscard.List == 1)
+                    await NoticeAsync(context, packet.Sequence, Client110EntryPackets.CargoNoticeOpcode,
+                        AvatarBagPacket110(discardChar.Gameplay.SpecialAssets), token);
+                else if (specialDiscard.List == 46)
+                    await NoticeAsync(context, packet.Sequence, Client110EntryPackets.CargoNoticeOpcode,
+                        RuneBagPacket110(discardChar), token);
+            }
             return new("Client110Discard" + outcome.Result);
         }
 
@@ -687,6 +716,274 @@ public static class Client110AssetsSkillsModule
                     _ => "当前物品状态不满足操作条件，请重新确认物品数量及所在位置。"
                 };
             return "丢弃失败：" + reason;
+        }
+    }
+
+    private static async ValueTask ProjectItemLocksOnEntryAsync(
+        RouteContext context,
+        ushort sequence,
+        LocalAssetsSnapshot assets,
+        CancellationToken token)
+    {
+        long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var selected = context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+        bool hasExpired = LocalItemRules.All(assets).Any(item => item.Attributes.Locked && item.Attributes.UnlockAt is { } at && at <= nowUnix)
+            || (selected is not null && selected.Gameplay.SpecialAssets.Items.Any(item => item.Attributes.Locked && item.Attributes.UnlockAt is { } at && at <= nowUnix));
+        if (hasExpired)
+        {
+            var expireEffect = await context.Session.SubmitAsync(new LocalClient110ItemLockExpireCommand(nowUnix), token);
+            if (expireEffect.Outcome is LocalAssetsOutcome { Result: LocalAssetsStatus.Projected } expireOutcome)
+            {
+                if (expireOutcome.Assets is { } updatedAssets)
+                    assets = updatedAssets;
+                foreach (var (list, slot) in expireOutcome.UnlockedItemSlots)
+                {
+                    await NoticeAsync(context, sequence, Client110ItemLockPackets.ItemUnlockNoticeOpcode,
+                        Client110ItemLockPackets.ItemUnlockNotice(list, slot), token);
+                }
+            }
+            selected = context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+        }
+
+        var entries = new List<Client110ItemLockEntry>();
+        foreach (var item in LocalItemRules.All(assets))
+        {
+            if (!item.Attributes.Locked)
+                continue;
+            byte state = item.Attributes.UnlockAt is { } at && at > nowUnix ? (byte)2 : (byte)1;
+            uint unlockUnix = state == 2 ? (uint)Math.Clamp(item.Attributes.UnlockAt!.Value, 0L, uint.MaxValue) : 0u;
+            entries.Add(new Client110ItemLockEntry(item.Location, item.Slot, state, unlockUnix));
+        }
+
+        if (selected is not null)
+        {
+            foreach (var special in selected.Gameplay.SpecialAssets.Items)
+            {
+                if (!special.Attributes.Locked)
+                    continue;
+                byte state = special.Attributes.UnlockAt is { } at && at > nowUnix ? (byte)2 : (byte)1;
+                uint unlockUnix = state == 2 ? (uint)Math.Clamp(special.Attributes.UnlockAt!.Value, 0L, uint.MaxValue) : 0u;
+                entries.Add(new Client110ItemLockEntry(special.Location, special.Slot, state, unlockUnix));
+            }
+        }
+
+        if (entries.Count > 0)
+        {
+            await NoticeAsync(context, sequence, Client110ItemLockPackets.ItemLockListNoticeOpcode,
+                Client110ItemLockPackets.ItemLockListNotice(entries), token);
+        }
+    }
+
+    private sealed class ItemLockHandler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            var op = packet.Opcode switch
+            {
+                Client110ItemLockPackets.ItemLockOpcode => LocalItemLockOperation.Lock,
+                Client110ItemLockPackets.ItemUnlockOpcode => LocalItemLockOperation.Unlock,
+                Client110ItemLockPackets.ItemUnlockCancelOpcode => LocalItemLockOperation.CancelUnlock,
+                _ => throw new ProtocolException("Unsupported item lock opcode")
+            };
+
+            Client110ItemLockRequest req;
+            try
+            {
+                req = Client110ItemLockPackets.ReadLockRequest(packet.Body);
+            }
+            catch (ProtocolException ex)
+            {
+                byte[] fail = op == LocalItemLockOperation.Unlock
+                    ? Client110ItemLockPackets.UnlockRejected7(0x16)
+                    : Client110ItemLockPackets.LockRejected3(0x16);
+                await ReplyAsync(context, packet.Opcode, packet.Sequence, fail, token);
+                return new("Client110ItemLockRejected", ex.Message);
+            }
+
+            long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var effect = await context.Session.SubmitAsync(
+                new LocalClient110ItemLockCommand(req.List, req.Slot, op, nowUnix), token);
+            var outcome = effect.Outcome as LocalAssetsOutcome
+                ?? throw new ProtocolException("Item lock owner omitted its outcome");
+            if (outcome.Result == LocalAssetsStatus.LeaseLost)
+                throw new ProtocolException("Item lock account owner is retired");
+
+            bool accepted = outcome.Result == LocalAssetsStatus.Projected;
+            if (!accepted)
+            {
+                byte[] fail = op switch
+                {
+                    LocalItemLockOperation.Unlock => Client110ItemLockPackets.UnlockRejected7(0x11),
+                    LocalItemLockOperation.CancelUnlock => Client110ItemLockPackets.UnlockCancelRejected3(0x11),
+                    _ => Client110ItemLockPackets.LockRejected3(0x11)
+                };
+                await ReplyAsync(context, packet.Opcode, packet.Sequence, fail, token);
+                await context.RecordResultAsync("Client110ItemLockRejected", JsonSerializer.Serialize(new
+                {
+                    packet.Opcode,
+                    Operation = op.ToString(),
+                    req.List,
+                    req.Slot,
+                    outcome.Reason
+                }));
+                return new("Client110ItemLockRejected", outcome.Reason);
+            }
+
+            if (op == LocalItemLockOperation.Unlock && outcome.ItemImmediatelyUnlocked)
+            {
+                await NoticeAsync(context, packet.Sequence, Client110ItemLockPackets.ItemUnlockNoticeOpcode,
+                    Client110ItemLockPackets.ItemUnlockNotice(req.List, req.Slot), token);
+                await ReplyAsync(context, packet.Opcode, packet.Sequence,
+                    Client110ItemLockPackets.UnlockAccepted8(req.List, req.Slot, (uint)Math.Clamp(nowUnix, 0L, uint.MaxValue)), token);
+            }
+            else
+            {
+                byte[] ack = op switch
+                {
+                    LocalItemLockOperation.Lock => Client110ItemLockPackets.LockAccepted4(req.List, req.Slot),
+                    LocalItemLockOperation.Unlock => Client110ItemLockPackets.UnlockAccepted8(
+                        req.List, req.Slot, (uint)Math.Clamp(outcome.ItemUnlockAt ?? nowUnix, 0L, uint.MaxValue)),
+                    _ => Client110ItemLockPackets.UnlockCancelAccepted4(req.List, req.Slot)
+                };
+                await ReplyAsync(context, packet.Opcode, packet.Sequence, ack, token);
+            }
+
+            await context.RecordResultAsync("Client110ItemLockAccepted", JsonSerializer.Serialize(new
+            {
+                packet.Opcode,
+                Operation = op.ToString(),
+                req.List,
+                req.Slot,
+                outcome.ItemUnlockAt,
+                outcome.ItemImmediatelyUnlocked
+            }));
+            return new("Client110ItemLockAccepted");
+        }
+    }
+
+    private sealed class DropItem47Handler(ILocalQuestCatalog? quests, bool unlockSpecialChannelQuests) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            if (context.Client110Bridge)
+                await Client110DungeonModule.EnsureTownRecoveryConfirmedAsync(context, packet.Sequence, quests, token, "Town C47", unlockSpecialChannelQuests);
+
+            Client110DropItemRequest req;
+            try
+            {
+                req = Client110ItemLockPackets.ReadDropItem(packet.Body);
+            }
+            catch (ProtocolException ex)
+            {
+                await ReplyAsync(context, Client110ItemLockPackets.DropItemOpcode, packet.Sequence,
+                    Client110ItemLockPackets.DropItemRejected3(0x11), token);
+                return new("Client110DropItemRejected", ex.Message);
+            }
+
+            var beforeAssets = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
+            var beforeAccount = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+            uint templateId = 0;
+            if (req.List == 0 || (req.List == 7 && req.Slot is >= 216 and <= 271))
+            {
+                if (beforeAssets is not null)
+                    templateId = LocalItemRules.All(beforeAssets)
+                        .SingleOrDefault(r => r.Location == req.List && r.Slot == req.Slot)?.Template.TemplateId ?? 0u;
+            }
+            else if (req.List is 1 or 7 or 46)
+            {
+                templateId = beforeAccount?.Selected?.Gameplay.SpecialAssets.Items
+                    .SingleOrDefault(r => r.Location == req.List && r.Slot == req.Slot)?.Template.TemplateId ?? 0u;
+            }
+
+            if (templateId == 0 || req.Count == 0)
+            {
+                await ReplyAsync(context, Client110ItemLockPackets.DropItemOpcode, packet.Sequence,
+                    Client110ItemLockPackets.DropItemRejected3(0x11), token);
+                await context.RecordResultAsync("Client110DropItemRejected", JsonSerializer.Serialize(new
+                {
+                    req.List,
+                    req.Slot,
+                    req.Count,
+                    Reason = "Drop source is absent or unsupported container"
+                }));
+                return new("Client110DropItemRejected", "Drop source is absent");
+            }
+
+            var command = new LocalInventoryDiscardCommand(
+                packet.Sequence, req.List, 0, 0, [new LocalInventoryDiscardLine(1, req.Slot, templateId, req.Count)])
+            {
+                AllowClient110Lists = true
+            };
+            var result = await context.Session.SubmitAsync(command, token);
+            var outcome = result.Outcome as LocalCommerceOutcome
+                ?? throw new ProtocolException("Commerce owner omitted its drop result");
+            if (outcome.Result == LocalCommerceStatus.LeaseLost)
+                throw new ProtocolException("Commerce account owner is retired");
+
+            if (outcome.Result is LocalCommerceStatus.Rejected or LocalCommerceStatus.PersistenceFailure)
+            {
+                await ReplyAsync(context, Client110ItemLockPackets.DropItemOpcode, packet.Sequence,
+                    Client110ItemLockPackets.DropItemRejected3(0x11), token);
+                await context.RecordResultAsync("Client110DropItemRejected", JsonSerializer.Serialize(new
+                {
+                    req.List,
+                    req.Slot,
+                    TemplateId = templateId,
+                    req.Count,
+                    outcome.Reason
+                }));
+                return new("Client110DropItemRejected", outcome.Reason);
+            }
+
+            var assets = outcome.Assets ?? throw new ProtocolException("Drop result omitted its committed assets");
+            await ReplyAsync(context, Client110ItemLockPackets.DropItemOpcode, packet.Sequence,
+                Client110ItemLockPackets.DropItemAccepted8(req.List, req.Slot, req.Count), token);
+            await ProjectOrdinaryBagDeltaAndFull110Async(context, packet.Sequence, beforeAssets, assets, token);
+            if (outcome.Account.Selected is { } dropChar)
+            {
+                if (req.List == 7)
+                    await ProjectPetBagAndCreatures110Async(context, packet.Sequence, dropChar, assets, token);
+                else if (req.List == 1)
+                    await NoticeAsync(context, packet.Sequence, Client110EntryPackets.CargoNoticeOpcode,
+                        AvatarBagPacket110(dropChar.Gameplay.SpecialAssets), token);
+                else if (req.List == 46)
+                    await NoticeAsync(context, packet.Sequence, Client110EntryPackets.CargoNoticeOpcode,
+                        RuneBagPacket110(dropChar), token);
+            }
+            await context.RecordResultAsync("Client110DropItemAccepted", JsonSerializer.Serialize(new
+            {
+                req.List,
+                req.Slot,
+                TemplateId = templateId,
+                req.Count
+            }));
+            return new("Client110DropItemAccepted");
+        }
+    }
+
+    private sealed class UseLimitCube338Handler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            Client110UseLimitCubeRequest? parsed = null;
+            try
+            {
+                parsed = Client110ItemLockPackets.ReadUseLimitCube(packet.Body);
+            }
+            catch (ProtocolException) { }
+
+            await ReplyAsync(context, Client110ItemLockPackets.UseLimitCubeOpcode, packet.Sequence,
+                Client110ItemLockPackets.UseLimitCubeRejected3(0x16), token);
+            await NoticeAsync(context, packet.Sequence, LocalServerNoticePackets.Opcode,
+                LocalServerNoticePackets.Announcement("当前版本暂未开放该限次魔盒/装备转换功能。"), token);
+            await context.RecordResultAsync("Client110UseLimitCubeRejected", JsonSerializer.Serialize(new
+            {
+                parsed?.SourceSlot,
+                parsed?.SourceTemplateId,
+                parsed?.TargetSlot,
+                parsed?.Flag
+            }));
+            return new("Client110UseLimitCubeRejected", "Unsupported limit cube operation");
         }
     }
 

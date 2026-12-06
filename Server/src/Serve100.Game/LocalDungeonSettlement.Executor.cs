@@ -84,6 +84,11 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                     if(LocalWatcherRules.Supported(run.Definition.Id))LocalWatcherRules.RequireClear(account,skipAssets,run);
                     else LocalWisdomRules.RequireClear(account,skipAssets,run);
                 }
+                else if(run.Definition is { } skipDef && (Client110AdvancedClearCards.UsesPvfEplpButtonMap(skipDef.Id)
+                    || Client110AdvancedClearCards.SupportsReturnToTownOnlyRechallenge(skipDef.Id)))
+                {
+                    skipAssets=await ReadAssetsAsync(context,account,token);
+                }
                 return new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(LocalDungeonSettlementStatus.CardSkipObserved,
                     account,run,old with {CardSkipReported=true},skipAssets,Apply:!old.CardSkipReported)
                     {Rechallenge=skipAssets is null?null:LocalDungeonSettlementRules.Rechallenge(account.Selected!,skipAssets,run.Definition,_time.GetUtcNow())});
@@ -665,7 +670,10 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
             new LocalDungeonSettlementOutcome(LocalDungeonSettlementStatus.FreeCard,owner,run,claimed,committed,result,true)
             {
                 HopeMissionClaimed=hopeMissionClaimed,
-                Rechallenge=Client110AdvancedClearCards.SupportsClearCards(run.Definition?.Id??0u)
+                Rechallenge=(run.Definition is { } freeDef
+                    && (Client110AdvancedClearCards.SupportsClearCards(freeDef.Id)
+                        || Client110AdvancedClearCards.UsesPvfEplpButtonMap(freeDef.Id)
+                        || Client110AdvancedClearCards.SupportsReturnToTownOnlyRechallenge(freeDef.Id)))
                     ?LocalDungeonSettlementRules.Rechallenge(owner.Selected!,committed,run.Definition,_time.GetUtcNow()):null
             });
         if(result.OculusReward is {} oculusReward)

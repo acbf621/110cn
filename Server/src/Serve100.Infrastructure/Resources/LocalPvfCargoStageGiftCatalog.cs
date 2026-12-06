@@ -6,11 +6,30 @@ public sealed class LocalPvfCargoStageGiftCatalog(PvfResourceProvider provider):
 {
     internal const string Client110SourceHash="9AB80CAB2AA3E77992D93864E79447C04E790BB11A33AD079532E7ABE694ADF6";
     private readonly CommerceResourceTexts _resources=new(provider);
+    private readonly Dictionary<uint,LocalItemTemplate> _sources=[];
     public LocalItemTemplate? Source {get;private set;}
+    public LocalItemTemplate? GetSource(uint templateId)=>_sources.GetValueOrDefault(templateId)??(Source?.TemplateId==templateId?Source:null);
     public void Prepare()
     {
         string path=_resources.Resolve("stackable",LocalCargoStageGiftRules.SourceId);
         Source=Parse(_resources.Text(path),_resources.Hash(path),_resources.BudgetPolicy.IsClient110);
+        _sources[LocalCargoStageGiftRules.SourceId]=Source;
+        if(_resources.BudgetPolicy.IsClient110&&_resources.TryResolve("stackable",LocalCargoStageGiftRules.Client110SourceId) is {} path110)
+        {
+            _sources[LocalCargoStageGiftRules.Client110SourceId]=ParseClient110(_resources.Text(path110),_resources.Hash(path110));
+        }
+    }
+    public static LocalItemTemplate ParseClient110(string text,string hash)
+    {
+        var script=new GiftResourceScript(text);
+        if(script.Section("stackable type")!="`[booster]` 0"
+            ||script.Section("etc")!=$"1 {LocalCargoStageGiftRules.Client110ServiceId} 30000 1"
+            ||script.Section("hide booster info")!="1")
+            throw new InvalidDataException("110CN cargo stage gift definition differs");
+        var template=LocalPvfGiftItemTemplates.Parse(LocalCargoStageGiftRules.Client110SourceId,false,text,hash);
+        if(template.Kind!=LocalItemKind.Stackable||template.FirstBagSlot!=65||template.LastBagSlot!=120)
+            throw new InvalidDataException("110CN cargo stage gift source metadata is incomplete");
+        return template;
     }
     public static LocalItemTemplate Parse(string text,string hash,bool isClient110=false)
     {

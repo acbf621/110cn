@@ -70,6 +70,7 @@ public static partial class Client110MallGiftModule
 
             var command = new LocalCashBuyCommand(packet.Sequence, cash.Select(row => row.Commodity).ToImmutableArray())
             {
+                AllowAnyDeathRevivalCoinSku = true,
                 Selections = cash.Select(row => new LocalCashBuySelection(row.Commodity, row.AvatarFlag, row.AbilityId, row.PurchaseModel)
                 {
                     CouponTemplate = row.CouponTemplate,
@@ -170,7 +171,9 @@ public static partial class Client110MallGiftModule
                 await SendNoticeAsync(effectiveContext, Client110MallGiftPackets.PremiumNoticeOpcode, packet.Sequence,
                     LocalPremiumPackets.CharacterSlots(LocalCharacterSlots.Capacity(assets.Premium)), token);
             }
-            if (outcome.PremiumChanged || beforeAssets?.Premium.Services != assets.Premium.Services)
+            if (outcome.PremiumChanged
+                || beforeAssets?.Premium.Services != assets.Premium.Services
+                || beforeAssets?.Premium.BattlePass != assets.Premium.BattlePass)
             {
                 await ProjectPremiumContractsAsync(effectiveContext, packet.Sequence, assets.Premium, now,
                     includeZeroCharSlots: false, token,
@@ -351,7 +354,7 @@ public static partial class Client110MallGiftModule
                 LocalCashOffer offer;
                 try
                 {
-                    offer = commerce.ResolveCash(buyer, line.Commodity);
+                    offer = commerce.ResolveCash(buyer, line.Commodity, line.CouponTemplate);
                 }
                 catch (InvalidDataException)
                 {

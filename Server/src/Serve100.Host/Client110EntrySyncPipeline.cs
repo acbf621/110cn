@@ -1,4 +1,5 @@
 ﻿using Serve100.Game;
+using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
 namespace Serve100.Host;
@@ -43,7 +44,13 @@ internal static class Client110EntrySyncPipeline
         bool adventureCollectionEnabled = false,
         IClient110DungeonAndLifeStore? dungeonAndLifeStore = null,
         Client110MonsterCollectionCatalog? monsterCollectionCatalog = null,
-        bool itemDictionaryBookmarkEnabled = false)
+        bool itemDictionaryBookmarkEnabled = false,
+        bool skinStorageEnabled = false,
+        Client110AttendanceEventCatalogData? attendanceCatalog = null,
+        Client110FestivalCatalog? festivalCatalog = null,
+        Func<LocalBattlePassDefinition?>? battlePass = null,
+        Func<DateTimeOffset>? clock = null,
+        Client110GrowthSupportCatalogData? growthSupportCatalog = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(mallGiftProjector);
@@ -65,7 +72,8 @@ internal static class Client110EntrySyncPipeline
                         unlockSpecialChannelQuests,
                         enableAuctionState,
                         returnCatalog, achievementEnabled, stormCastleAdventureFame, adventureCollectionEnabled,
-                        dungeonAndLifeStore, monsterCollectionCatalog, itemDictionaryBookmarkEnabled));
+                        dungeonAndLifeStore, monsterCollectionCatalog, itemDictionaryBookmarkEnabled, skinStorageEnabled,
+                        attendanceCatalog, festivalCatalog, battlePass, clock, growthSupportCatalog));
                 IFrameHandler guildWrapped = guildLifecycle is null && guildExtStore is null
                     ? gatedCore
                     : new GuildRestoreHandler(guildLifecycle, guildExtStore, guildStore, gatedCore);
@@ -117,7 +125,13 @@ internal static class Client110EntrySyncPipeline
         uint? stormCastleAdventureFame, bool adventureCollectionEnabled,
         IClient110DungeonAndLifeStore? dungeonAndLifeStore,
         Client110MonsterCollectionCatalog? monsterCollectionCatalog,
-        bool itemDictionaryBookmarkEnabled) : IFrameHandler
+        bool itemDictionaryBookmarkEnabled,
+        bool skinStorageEnabled,
+        Client110AttendanceEventCatalogData? attendanceCatalog,
+        Client110FestivalCatalog? festivalCatalog,
+        Func<LocalBattlePassDefinition?>? battlePass,
+        Func<DateTimeOffset>? clock,
+        Client110GrowthSupportCatalogData? growthSupportCatalog) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -170,6 +184,24 @@ internal static class Client110EntrySyncPipeline
                     effectiveContext, packet.Sequence, valorTrace.Counts(traceAssets, DateTimeOffset.UtcNow), token);
             }
             await festivalProjector(packet, effectiveContext, result, token);
+            if (attendanceCatalog is not null && festivalCatalog is not null
+                && (LocalEntryModule.IsInitialTownProjection(result)
+                    || result.Outcome == "LocalEntrySpecialLobbyLoading"
+                    || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            {
+                await Client110AttendanceEventsModule.ProjectEntryAsync(
+                    effectiveContext, packet.Sequence, attendanceCatalog, festivalCatalog,
+                    battlePass, clock ?? (() => DateTimeOffset.UtcNow), token);
+            }
+            if (growthSupportCatalog is not null && festivalCatalog is not null
+                && (LocalEntryModule.IsInitialTownProjection(result)
+                    || result.Outcome == "LocalEntrySpecialLobbyLoading"
+                    || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            {
+                await Client110GrowthSupportModule.ProjectEntryAsync(
+                    effectiveContext, packet.Sequence, growthSupportCatalog, festivalCatalog,
+                    clock ?? (() => DateTimeOffset.UtcNow), token);
+            }
             await Client110DungeonModule.ProjectSpecialRewardEntryAsync(packet, effectiveContext, result, token);
             if (achievementEnabled && (LocalEntryModule.IsInitialTownProjection(result)
                 || beforeAccount?.Phase != LocalEntryPhase.TownReady))
@@ -189,6 +221,10 @@ internal static class Client110EntrySyncPipeline
             if (dungeonAndLifeStore is not null && (LocalEntryModule.IsInitialTownProjection(result)
                 || beforeAccount?.Phase != LocalEntryPhase.TownReady))
                 await Client110DungeonAndLifeModule.ProjectEntryAsync(effectiveContext, packet.Sequence, dungeonAndLifeStore, token);
+            if (skinStorageEnabled && (LocalEntryModule.IsInitialTownProjection(result)
+                || result.Outcome == "LocalEntrySpecialLobbyLoading"
+                || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+                await Client110SkinStorageModule.ProjectTownEntryAsync(effectiveContext, packet.Sequence, token);
             if (result.Outcome is "LocalEntryTownLoading" or "LocalEntryTownEntered" or "LocalEntryTownReady"
                 or "LocalEntrySpecialLobbyReady")
             {

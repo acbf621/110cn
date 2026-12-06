@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.RegularExpressions;
 using Serve100.Game;
 
 namespace Serve100.Infrastructure.Resources;
@@ -47,7 +48,7 @@ public sealed partial class LocalEquipmentCraftCatalog
             ||script.Fields.Count(field=>field.Name=="action type")!=1||script.Section("action type")!="`[transformation mythology]` 283"
             ||script.Section("stackable type")!="`[waste]` 0"
             ||script.Fields.Count(field=>field.Name=="except input item")!=1||script.Section("except input item").Length!=0
-            ||script.Section("action usable place")!="`[seria room]` `[village]`")
+            ||!Regex.IsMatch(script.Section("action usable place"),@"^`\[(?:seria room|village|dont use assult)\]`(?:\s+`\[(?:seria room|village|dont use assult)\]`)*$"))
             throw new InvalidDataException("Unsupported mythology voucher metadata or exclusions");
         if(script.Fields.Count(field=>field.Name=="transformation mythology info")!=1
             ||script.Fields.Count(field=>field.Name=="/transformation mythology info")!=1)

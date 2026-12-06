@@ -227,11 +227,10 @@ public static partial class LocalEquipmentCraftRules
     }
     private static bool SelectionPaymentRow(LocalItemAsset row,LocalAssetsSnapshot assets,ILocalItemTemplates templates)
         =>row.Template.Kind==LocalItemKind.Stackable&&!row.Attributes.Locked
-            &&(row.Attributes.ExpiresAt is null||row.Attributes.ExpiresAt>DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            &&(row.Template.ResourceExpiration is null||row.Template.ResourceExpiration>DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            &&!LocalFixedExpirationPolicy.IsExpired(row,DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             &&LocalItemQuickSlots.OpenInventory(row,assets)&&LocalItemRules.OrdinaryNew(row)
             &&templates.Get(row.Template.TemplateId) is {} prepared
-            &&(prepared.ResourceExpiration is null||prepared.ResourceExpiration>DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            &&(LocalFixedExpirationPolicy.EffectiveResourceExpiration(prepared) is not {} preparedEnd||preparedEnd>DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             &&(LocalItemRules.SameBoxSourceTemplate(row.Template,prepared)
                 // Fate reward boxes deliberately persisted this one voucher with a zero lifetime core.
                 // Compare only that legacy acquisition shape; never rewrite the saved instance.

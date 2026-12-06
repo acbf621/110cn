@@ -590,14 +590,14 @@ public static class Client110MallGiftPackets
         return writer.Bytes();
     }
 
-    // Native NOTI 1851 consumer (0x1d066f0) + UI readers (0x1d06f50 / 0x1d0715c): strictly 419 bytes (0x1A3):
+    // Native NOTI 1851 consumer (0x1d066f0) + UI readers (0x1d06f50 / 0x1d0715c / 0x6c884b / 0x6c8b5c): strictly 419 bytes (0x1A3):
     //   [0x000..0x02F]  48B  3 * 16B daily mission rows ([0..1] U16 id, [4..7] I32 progress, [8] U8 complete, [9] U8 claimed)
     //   [0x030..0x05F]  48B  3 * 16B auxiliary/weekly mission rows (zeroed in 110CN repeat-mission seasons)
     //   [0x060..0x0FF] 160B 10 * 16B season mission rows ([0..1] U16 id, [4..7] I32 progress, [8] U8 complete, [9] U8 claimed)
     //   [0x100..0x19B] 156B 13 * 12B repeat mission progress rows:
-    //                        [0..1] U16(id), [2..3] U16(0), [4..7] I32(progress), [8] U8(complete), [9] U8(claimed), [10..11] U16(0)
-    //   [0x19C..0x19F]   4B  I32(stageValue)
-    //   [0x1A0..0x1A1]   2B  U16(seasonParam)
+    //                        [0..1] U16(id), [2..3] U16(0), [4..7] I32(progress), [8..11] I32(claimableCount)
+    //   [0x19C..0x19F]   4B  I32(weeklyGainedExp)
+    //   [0x1A0..0x1A1]   2B  U16(currentWeekIndex)
     //   [0x1A2]          1B  U8(weeklyBlocked)
     public static byte[] BattlePassMissions419(
         IReadOnlyList<LocalBattlePassMissionWire> missions,
@@ -607,7 +607,7 @@ public static class Client110MallGiftPackets
     {
         ArgumentNullException.ThrowIfNull(missions);
         byte[] body = new byte[BattlePassMissionsBytes];
-        WriteMissionRows(body, BattlePassMissionRowsOffset, 12, BattlePassMissionRowSlots, missions);
+        WriteRepeatMissionRows(body, BattlePassMissionRowsOffset, BattlePassMissionRowSlots, missions);
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(BattlePassMissionStageOffset, 4), stageValue);
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(BattlePassMissionSeasonParamOffset, 2), seasonParam);
         body[BattlePassMissionWeeklyBlockedOffset] = weeklyBlocked ? (byte)1 : (byte)0;
@@ -628,7 +628,7 @@ public static class Client110MallGiftPackets
         byte[] body = new byte[BattlePassMissionsBytes];
         WriteMissionRows(body, 0x000, 16, 3, daily);
         WriteMissionRows(body, 0x060, 16, 10, season);
-        WriteMissionRows(body, BattlePassMissionRowsOffset, 12, BattlePassMissionRowSlots, weekly);
+        WriteRepeatMissionRows(body, BattlePassMissionRowsOffset, BattlePassMissionRowSlots, weekly);
         BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(BattlePassMissionStageOffset, 4), stageValue);
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(BattlePassMissionSeasonParamOffset, 2), seasonParam);
         body[BattlePassMissionWeeklyBlockedOffset] = weeklyBlocked ? (byte)1 : (byte)0;
@@ -653,6 +653,28 @@ public static class Client110MallGiftPackets
             BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(offset + 4, 4), row.Progress);
             body[offset + 8] = row.Complete ? (byte)1 : (byte)0;
             body[offset + 9] = row.Claimed ? (byte)1 : (byte)0;
+        }
+    }
+
+    // 110CN repeat mission rows (0x100..0x19B, 13 * 12B):
+    //   +0 U16 id, +2 U16 0, +4 I32 progress, +8 I32 claimableCount (verified against 0x1d066f0 & 0x6c884b).
+    private static void WriteRepeatMissionRows(
+        byte[] body,
+        int baseOffset,
+        int maxSlots,
+        IReadOnlyList<LocalBattlePassMissionWire> rows)
+    {
+        int count = Math.Min(rows.Count, maxSlots);
+        for (int i = 0; i < count; i++)
+        {
+            var row = rows[i];
+            if (row.Id == 0 || row.Progress < 0 || row.ClaimableCount < 0)
+                throw new ProtocolException("110CN Battle Pass repeat mission row has invalid id, progress or claimable count");
+            int offset = baseOffset + i * 12;
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(offset, 2), row.Id);
+            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(offset + 4, 4), row.Progress);
+            int claimable = row.ClaimableCount > 0 ? row.ClaimableCount : (row.Complete && !row.Claimed ? 1 : 0);
+            BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(offset + 8, 4), claimable);
         }
     }
 
@@ -695,8 +717,9 @@ public static class Client110MallGiftPackets
         return body;
     }
 
-    // Native C1767 producers (0x1d0827b / 0x1d08339 / 0x1d08380): 29B (slot 3, BS=16, padded to 32B).
-    // Supports 100-cap action=0 (shop visit), action=1 (claim), and 110CN action=2 (0x1d08380, [14..28]=0).
+    // Native C1767 producers (0x1d0827b / 0x1d082e0 / 0x1d08380): 29B (slot 3, BS=16, padded to 32B).
+    // Supports 100-cap action=0 (shop visit), action=1 (single claim: arg=0 daily, 1 legacy weekly, 2 season, 3 110CN repeat),
+    // and 110CN action=2 (0x1d08380 claim all completed missions, [14..28]=0).
     public static Client110BattlePassMissionRequest ReadBattlePassMission110(ReadOnlySpan<byte> body)
     {
         var trimmed = TrimFixedC2SPadding(BattlePassMissionOpcode, body, 29);
@@ -715,12 +738,27 @@ public static class Client110MallGiftPackets
 
         if (action == 0 && (id != 2 || argument <= 0 || slot != 0))
             throw new ProtocolException("Invalid 110CN Battle Pass shop-visit mission fields");
-        if (action == 1 && (id == 0 || argument is < 0 or > 2 || slot is < 0 or > 12))
+        if (action == 1 && (id == 0 || argument is < 0 or > 3 || slot is < 0 or > 29))
             throw new ProtocolException("Invalid 110CN Battle Pass claim mission fields");
         if (action == 2 && (argument < 0 || slot < 0))
             throw new ProtocolException("Invalid 110CN Battle Pass action=2 mission fields");
 
         return new Client110BattlePassMissionRequest(action, id, argument, slot);
+    }
+
+    // Native NOTI 1863 consumer (0x1d06650): strictly 8B:
+    //   +0x00 U8 gaveToday
+    //   +0x01 U32 receivedCount (unaligned LE)
+    //   +0x05..+0x07 U8[3] milestoneClaimed[0..2] (5 / 10 / 20 received boosts)
+    public static byte[] BattlePassCommunityNotice8(bool gaveToday, uint receivedCount, bool claimed0, bool claimed1, bool claimed2)
+    {
+        byte[] body = new byte[8];
+        body[0] = gaveToday ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(1, 4), receivedCount);
+        body[5] = claimed0 ? (byte)1 : (byte)0;
+        body[6] = claimed1 ? (byte)1 : (byte)0;
+        body[7] = claimed2 ? (byte)1 : (byte)0;
+        return body;
     }
 
     // Native ACK 1767 consumer (0x1d06d00): 17B = U8(1) + request[13..29].
@@ -757,7 +795,6 @@ public static class Client110MallGiftPackets
             return null;
 
         int maxPad = Math.Min(Math.Max(0, blockSize - 1), body.Length - 14);
-        int? best = null;
         for (int pad = 0; pad <= maxPad; pad++)
         {
             if (pad > 0 && body[^pad..].IndexOfAnyExcept((byte)0) >= 0)
@@ -765,18 +802,59 @@ public static class Client110MallGiftPackets
 
             int candidateLength = body.Length - pad;
             if (HasValidGiftSelectionShape(body[..candidateLength]))
-                best = candidateLength; // Prefer maximal legal zero-pad strip (smallest valid logical length).
+                return candidateLength;
         }
-        return best;
+        return null;
     }
 
     // Tolerates both already-trimmed C160 payloads and raw 8B block-padded C160 payloads.
+    // Preserves every structurally valid zero-pad trim candidate so the domain owner can
+    // select the unique match by PVF selection count (prevents 19B avatar ability=0 frames
+    // with low IDs like 42601/41282 from being mis-trimmed into a bogus 18B count=2 shape).
     public static LocalGiftBoxUseRequest ReadGiftBoxUse110(ReadOnlySpan<byte> body)
     {
         int bs = Client110PacketCrypto.BlockSize(GiftBoxUseOpcode);
+        if (body.Length >= 14)
+        {
+            ushort slot = BinaryPrimitives.ReadUInt16LittleEndian(body);
+            uint opens = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(2, 4));
+            if (LocalItemUsePackets.ConsumableSlot(slot) && opens == 1)
+            {
+                int maxPad = Math.Min(Math.Max(0, bs - 1), body.Length - 14);
+                var merged = new List<LocalGiftBoxChoiceSet>();
+                var dedup = new HashSet<string>(StringComparer.Ordinal);
+                for (int pad = 0; pad <= maxPad; pad++)
+                {
+                    if (pad > 0 && body[^pad..].IndexOfAnyExcept((byte)0) >= 0)
+                        break;
+
+                    int candidateLength = body.Length - pad;
+                    if (!HasValidGiftSelectionShape(body[..candidateLength]))
+                        continue;
+
+                    var parsed = LocalCommercePackets.ReadGiftBoxUse(body[..candidateLength]);
+                    foreach (var choice in parsed.Candidates)
+                    {
+                        string key = GiftChoiceKey(choice);
+                        if (dedup.Add(key))
+                            merged.Add(choice);
+                    }
+                }
+                if (merged.Count > 0)
+                    return new LocalGiftBoxUseRequest(slot, opens, body[6], body[7], false, merged.ToArray());
+            }
+        }
         if (TryGiftBoxUseLength(body, bs) is int logicalLength && logicalLength < body.Length)
             return LocalCommercePackets.ReadGiftBoxUse(body[..logicalLength]);
         return LocalCommercePackets.ReadGiftBoxUse(body);
+    }
+
+    private static string GiftChoiceKey(LocalGiftBoxChoiceSet choice)
+    {
+        var items = string.Join(",", choice.Items);
+        var attrs = string.Join(",", choice.Attributes.Select(a => $"{a.TemplateId}:{a.Ability}"));
+        var runes = string.Join(",", choice.Runes.Select(r => $"{r.TemplateId}:{r.First}:{r.Second}:{r.Third}"));
+        return $"{items}|{attrs}|{runes}";
     }
 
     // Strips trailing cipher zero block padding (< BlockSize) when the transport layer has not yet trimmed it.

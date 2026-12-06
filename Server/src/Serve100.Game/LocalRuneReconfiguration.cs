@@ -72,8 +72,7 @@ public static class LocalRuneReconfigurationRules
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,prepared)||source.Template.FirstBagSlot!=65
             ||!LocalItemQuickSlots.OpenInventory(source,before)||source.Count==0||source.InstanceId==Guid.Empty
             ||source.Attributes.Locked||!LocalItemRules.OrdinaryNew(source)||!source.Detail.IsEmpty
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=now
-            ||source.Template.ResourceExpiration is {} resourceExpiry&&resourceExpiry<=now
+            ||LocalFixedExpirationPolicy.IsExpired(source,now)
             ||character.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,character.Job))
             throw new InvalidDataException("Talisman reconfiguration source identity or qualification changed");
         LocalSpecialAssetsRules.Validate(character.Gameplay.SpecialAssets);
@@ -82,7 +81,7 @@ public static class LocalRuneReconfigurationRules
         if(target.Template.Kind!=LocalSpecialItemKind.RuneTotem||rune is null||facts is null
             ||facts.Job!=character.Job||facts.GrowType!=(character.Gameplay.Progression.GrowType&15)
             ||character.Level<target.Template.MinimumLevel||target.Attributes.Locked
-            ||target.Attributes.ExpiresAt is {} targetExpiry&&targetExpiry<=now)
+            ||LocalFixedExpirationPolicy.IsExpired(target,now))
             throw new InvalidDataException("Talisman reconfiguration target is locked, expired or from another profession");
         switch(request)
         {

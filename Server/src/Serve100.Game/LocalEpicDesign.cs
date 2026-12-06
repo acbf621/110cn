@@ -34,8 +34,7 @@ public static class LocalEpicDesignRules
         var definition=catalog.Source(source.Template.TemplateId)??throw new InvalidDataException("Epic design source resource is unavailable");
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||source.Template.FirstBagSlot!=65
             ||!LocalItemQuickSlots.OpenInventory(source,before)||!LocalItemRules.OrdinaryNew(source)||source.InstanceId==Guid.Empty||source.Count==0
-            ||source.Attributes.Locked||!source.Detail.IsEmpty||source.Attributes.ExpiresAt is {} end&&end<=now
-            ||source.Template.ResourceExpiration is {} resourceEnd&&resourceEnd<=now
+            ||source.Attributes.Locked||!source.Detail.IsEmpty||LocalFixedExpirationPolicy.IsExpired(source,now)
             ||character.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,character.Job))
             throw new InvalidDataException("Epic design source identity or qualification changed");
         var target=LocalItemRules.All(before).SingleOrDefault(x=>x.Location==request.TargetList&&x.Slot==request.TargetSlot)

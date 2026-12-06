@@ -54,11 +54,18 @@ public static class LocalActorProjection
         if(account?.Selected?.Id==character.Id)
         {
             var bonuses=account.MarriageBonuses;
+            var skinSnap=recipient.Client110Bridge?subject.Get<Client110SkinStorageSnapshot>():null;
+            uint partyFrame=skinSnap is not null&&skinSnap.CharacterId==character.Id&&skinSnap.Character.PartyFrame!=Client110SkinStorageRules.DefaultPartyFrame
+                ?skinSnap.Character.PartyFrame:character.PartyFrameId;
+            uint weaponSkin=skinSnap is not null&&skinSnap.CharacterId==character.Id&&skinSnap.Character.WeaponSkin!=0
+                ?skinSnap.Character.WeaponSkin:character.WeaponSkinId;
             character=character with {AdventureName=account.Adventure.Name,
                 MarriageBonuses=bonuses==null?null:new(bonuses.RingLevel,bonuses.RoomScore),
                 Fame=recipient.Client110Bridge&&character.Fame==0
                     ?ResolveClient110Fame(account,account.Selected,subject.Get<LocalAssetsSnapshot>())
-                    :character.Fame};
+                    :character.Fame,
+                PartyFrameId=partyFrame,
+                WeaponSkinId=weaponSkin};
         }
         var decorated = Bind(recipient, LocalUniqueAvatarActionModule.Decorate(subject, recipient.NativeTownProfile140,
             LocalDisguiseModule.Decorate(subject, character)));
@@ -80,13 +87,20 @@ public static class LocalActorProjection
         if(account?.Selected?.Id==character.Id)
         {
             var bonuses=account.MarriageBonuses;
+            var skinSnap=subject.Get<Client110SkinStorageSnapshot>();
+            uint partyFrame=skinSnap is not null&&skinSnap.CharacterId==character.Id&&skinSnap.Character.PartyFrame!=Client110SkinStorageRules.DefaultPartyFrame
+                ?skinSnap.Character.PartyFrame:character.PartyFrameId;
+            uint weaponSkin=skinSnap is not null&&skinSnap.CharacterId==character.Id&&skinSnap.Character.WeaponSkin!=0
+                ?skinSnap.Character.WeaponSkin:character.WeaponSkinId;
             character=character with
             {
                 AdventureName=account.Adventure.Name,
                 MarriageBonuses=bonuses==null?null:new(bonuses.RingLevel,bonuses.RoomScore),
                 Fame=character.Fame==0
                     ?ResolveClient110Fame(account,account.Selected,subject.Get<LocalAssetsSnapshot>())
-                    :character.Fame
+                    :character.Fame,
+                PartyFrameId=partyFrame,
+                WeaponSkinId=weaponSkin
             };
         }
         byte channel=recipient.ChannelId is >=0 and <=byte.MaxValue?(byte)recipient.ChannelId:(byte)0;

@@ -51,7 +51,7 @@ public static class LocalPetRenameRules
         var definition=catalog.GetCard(source.Template.TemplateId)??throw new InvalidDataException("Rename card resource is unavailable");
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||!source.Template.PetConsumable||!LocalItemRules.Position(source,before)
             ||source.Count==0||source.InstanceId==Guid.Empty||source.Attributes.Locked||!LocalItemRules.OrdinaryNew(source)||!source.Detail.IsEmpty
-            ||source.Attributes.ExpiresAt is {} end&&end<=now/1000||source.Template.ResourceExpiration is {} resourceEnd&&resourceEnd<=now/1000
+            ||LocalFixedExpirationPolicy.IsExpired(source,now/1000)
             ||character.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,character.Job)
             ||definition.MinimumPetLevel is <1 or >100||definition.CooldownMilliseconds>int.MaxValue)
             throw new InvalidDataException("Rename card identity, lifetime or qualification changed");
@@ -60,7 +60,7 @@ public static class LocalPetRenameRules
             ??throw new InvalidDataException("Rename requires an equipped pet");
         var petRule=catalog.GetPet(target.Template.TemplateId)??throw new InvalidDataException("Active pet resource is unavailable");
         if(target.Template.Kind!=LocalSpecialItemKind.Pet||target.Pet is not {} detail||target.Attributes.Locked||target.Attributes.Binding!=0
-            ||target.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000||target.Template.ResourceExpiration is {} petEnd&&petEnd<=now/1000
+            ||LocalFixedExpirationPolicy.IsExpired(target,now/1000)
             ||target.Template.ResourceHash!=petRule.ResourceHash||target.Template.TemplateId!=petRule.TemplateId||detail.Level<definition.MinimumPetLevel)
             throw new InvalidDataException("Equipped pet identity, lifetime or qualification changed");
         string name=request.Name=="没有名字"?petRule.DefaultName:request.Name;RequireName(name);

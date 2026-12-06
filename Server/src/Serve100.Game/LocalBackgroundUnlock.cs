@@ -44,7 +44,8 @@ public static partial class LocalBackgroundRules
             ??throw new InvalidDataException("Background token source slot is empty");
         var definition=catalog.GetSource(source.Template.TemplateId)??throw new InvalidDataException("Background token source is not prepared");
         if(definition.Group!=1||!catalog.Contains(definition.Group,definition.Id)||definition.Places.IsDefaultOrEmpty
-            ||definition.Places.Any(place=>place is not("village" or "seria room"))
+            ||definition.Places.Any(place=>place is not("village" or "seria room" or "dont use assult"))
+            ||!definition.Places.Any(place=>place is "village" or "seria room")
             ||!LocalItemRules.ValidTemplate(definition.Template)||definition.Template.Kind!=LocalItemKind.Stackable
             ||definition.Template.FirstBagSlot!=65||definition.Template.LastBagSlot!=120
             ||!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Template)||source.InstanceId==Guid.Empty||source.Count==0

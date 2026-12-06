@@ -16,8 +16,32 @@ public static class LocalFatigueItemModule
     {
         if(heartbeat.RefreshedFatigueAssets is null)return;
         var character=heartbeat.State.Selected!;
-        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,36,sequence,
-            LocalEntryPackets.Fatigue(LocalEntryModule.View(character))),token);
+        byte[] body=context.Client110Bridge
+            ?Client110EntryPackets.Fatigue(LocalEntryModule.View(character))
+            :LocalEntryPackets.Fatigue(LocalEntryModule.View(character));
+        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,36,sequence,body),token);
+    }
+
+    internal static async ValueTask<bool> TryAutoRefreshOnlineDailyFatigueAsync(RouteContext context,DateTimeOffset now,CancellationToken token)
+    {
+        var snapshot=context.Session.Snapshot;
+        if(!snapshot.Active||snapshot.Get<LocalDungeonState>() is {Phase:not LocalDungeonPhase.Idle})return false;
+        var account=snapshot.Get<LocalAccountSnapshot>();
+        if(account?.Selected is not {Gameplay.Initialized:true} character||!LocalEntryRules.Owns(account,context.Session.Id))
+            return false;
+        if(snapshot.Get<LocalChannelState>() is not {Ready:true})return false;
+        long today=LocalProgressionRules.DayKey(now);
+        if(character.Gameplay.Progression.FatigueDay<=0||character.Gameplay.Progression.FatigueDay>=today)
+            return true;
+        try
+        {
+            var refreshed=await HeartbeatAsync(context,character.Id,token);
+            await ProjectRefreshAsync(refreshed,context,0,token);
+            return refreshed.RefreshedFatigueAssets is not null
+                || (refreshed.State.Selected?.Gameplay.Progression.FatigueDay??0)>=today;
+        }
+        catch(ProtocolException) { return false; }
+        catch(InvalidOperationException) { return false; }
     }
 
     public static IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> Routes(IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> inner)

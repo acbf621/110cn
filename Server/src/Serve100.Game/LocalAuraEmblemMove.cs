@@ -43,8 +43,8 @@ public static class LocalAuraEmblemMoveRules
         if(template.TemplateId!=SourceTemplate||!LocalItemRules.ValidTemplate(template)||template.Kind!=LocalItemKind.Stackable
             ||template.FirstBagSlot!=65||template.LastBagSlot!=120||!LocalItemRules.SameBoxSourceTemplate(coupon.Template,template)
             ||coupon.InstanceId==Guid.Empty||coupon.Count==0||coupon.Attributes.Locked||!coupon.Detail.IsEmpty||!LocalItemRules.OrdinaryNew(coupon)
-            ||!LocalItemQuickSlots.OpenInventory(coupon,before)||coupon.Attributes.ExpiresAt is {} end&&end<=now
-            ||template.ResourceExpiration is {} resourceEnd&&resourceEnd<=now||c.Level<template.MinimumLevel||!LocalItemRules.PermitsJob(template.UsableJobs,c.Job)
+            ||!LocalItemQuickSlots.OpenInventory(coupon,before)||LocalFixedExpirationPolicy.IsExpired(coupon,now)
+            ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(template) is {} resourceEnd&&resourceEnd<=now||c.Level<template.MinimumLevel||!LocalItemRules.PermitsJob(template.UsableJobs,c.Job)
             ||definition.Places.IsDefaultOrEmpty||definition.Places.Any(x=>x is not ("village" or "seria room" or "dont use assult"))
             ||(townScene is {IsClient110Scene:true}?!definition.Places.Contains("village")&&!definition.Places.Contains("seria room"):!definition.Places.Contains(towns.IsRoom(c.Town,c.Area)?"seria room":"village")))
             throw new InvalidDataException("Aura transfer ticket is locked expired or unqualified");
@@ -55,9 +55,9 @@ public static class LocalAuraEmblemMoveRules
                 ??throw new InvalidDataException("Aura transfer requires both items in the avatar bag");
             var resource=catalog.Aura(item.Template.TemplateId)??throw new InvalidDataException("Aura transfer item resource is unavailable");
             if(item.Template.Kind!=LocalSpecialItemKind.Avatar||item.Template.WornSlot!=9||item.Avatar is null
-                ||item.Attributes.Locked||item.Attributes.ExpiresAt is {} expiry&&expiry<=now
+                ||item.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(item,now)
                 ||resource.Kind!=LocalSpecialItemKind.Avatar||resource.WornSlot!=9||resource.ResourceHash!=item.Template.ResourceHash
-                ||resource.ResourceExpiration is {} deadline&&deadline<=now||c.Level<resource.MinimumLevel||!LocalItemRules.PermitsJob(resource.UsableJobs,c.Job))
+                ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(resource) is {} deadline&&deadline<=now||c.Level<resource.MinimumLevel||!LocalItemRules.PermitsJob(resource.UsableJobs,c.Job))
                 throw new InvalidDataException("Aura transfer requires unlocked unexpired matching aura items");
             return item;
         }

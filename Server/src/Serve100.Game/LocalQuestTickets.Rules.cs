@@ -79,8 +79,7 @@ public static class LocalQuestTicketRules
         return assets is not null&&LocalItemRules.All(assets).Any(item=>item.InstanceId!=Guid.Empty
             &&item.Template.TemplateId==490016791&&item.Template.Kind==LocalItemKind.Stackable&&item.Count>0
             &&LocalItemQuickSlots.OpenInventory(item,assets)&&LocalItemRules.OrdinaryNew(item)&&!item.Attributes.Locked
-            &&(item.Attributes.ExpiresAt is null||item.Attributes.ExpiresAt>now)
-            &&(item.Template.ResourceExpiration is null||item.Template.ResourceExpiration>now));
+            &&!LocalFixedExpirationPolicy.IsExpired(item,now));
     }
 
     public static IEnumerable<ushort> DplCandidates(LocalCharacter character,ILocalQuestTicketCatalog catalog,LocalAssetsSnapshot? assets=null)

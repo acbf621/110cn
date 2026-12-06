@@ -261,6 +261,8 @@ public static partial class Program
             executor = new Client110MonsterCollectionExecutor(monsterCollectionStore, executor);
         if (planningAssets is null && assets is IClient110ItemDictionaryBookmarkStore bookmarkStore)
             executor = new Client110ItemDictionaryBookmarkExecutor(bookmarkStore, executor);
+        if (planningAssets is null && assets is IClient110SkinStorageStore skinStorageStore)
+            executor = new Client110SkinStorageExecutor(skinStorageStore, executor);
         if (planningAssets is null && assets is ILocalAradGabrielStore aradGabrielStore
             && services.GetService<LocalAradGabrielSupport>()?.Catalog is { Enabled: true })
             executor = new LocalAradGabrielExecutor(aradGabrielStore, executor);
@@ -273,6 +275,33 @@ public static partial class Program
         if (planningAssets is null && assets is IClient110CardLotteryStore cardLotteryStore
             && services.GetService<Client110CardLotterySupport>()?.Catalog is { } cardLottery)
             executor = new Client110CardLotteryExecutor(assets, cardLotteryStore, cardLottery, executor);
+        if (planningAssets is null && assets is IClient110AttendanceEventsStore attendanceEventsStore)
+        {
+            var attendanceCatalog = services.GetService<Client110AttendanceEventsSupport>()?.Catalog
+                ?? Client110AttendanceEventCatalogData.Empty;
+            var commerceConcrete = services.GetService<LocalCommerceCatalog>();
+            executor = new Client110AttendanceEventsExecutor(
+                assets,
+                attendanceEventsStore,
+                attendanceCatalog,
+                commerceConcrete is null ? null : () => commerceConcrete.BattlePass,
+                services.GetService<ILocalItemTemplates>(),
+                executor,
+                accountCargo: commerceConcrete is null ? null : () => commerceConcrete.AccountCargo);
+        }
+        if (planningAssets is null && assets is IClient110GrowthSupportStore growthSupportStore)
+        {
+            var growthSupportCatalog = services.GetService<Client110GrowthSupportSupport>()?.Catalog
+                ?? Client110GrowthSupportCatalogData.Empty;
+            executor = new Client110GrowthSupportExecutor(
+                assets,
+                growthSupportStore,
+                growthSupportCatalog,
+                services.GetService<ILocalItemTemplates>(),
+                executor);
+        }
+        if (planningAssets is null && services.GetService<Client110ExchangePaymentItemSupport>()?.Catalog is { } exchangePaymentItem)
+            executor = new Client110ExchangePaymentItemExecutor(assets, exchangePaymentItem, executor);
         return new ChannelEntryExecutor(new LocalMailboxPresentationExecutor(executor));
     }
 }

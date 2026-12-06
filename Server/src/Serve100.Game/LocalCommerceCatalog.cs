@@ -20,6 +20,7 @@ public sealed record LocalCashOffer(uint Commodity,uint TemplateId,uint Count,ui
     public LocalPremiumOffer? Premium { get; init; }
     public bool NativeFreePointOnly { get; init; }
     public System.Collections.Immutable.ImmutableArray<LocalCashBonus> BonusItems { get; init; }=[];
+    public bool AllowCouponBonusItems { get; init; }
     public uint OriginalCommodity { get; init; }
     public System.Collections.Immutable.ImmutableArray<LocalItemTemplate> RequiredCouponTemplates { get; init; }=[];
     public ushort TargetBagExpansion { get; init; }

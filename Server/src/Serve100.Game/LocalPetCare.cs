@@ -130,7 +130,7 @@ public static class LocalPetCareRules
             if(source.Template.TemplateId!=feed.TemplateId||!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)
                 ||!source.Template.PetConsumable||!LocalItemRules.Position(source,before)||source.InstanceId==Guid.Empty
                 ||source.Count==0||source.Attributes.Locked||!LocalItemRules.OrdinaryNew(source)||!source.Detail.IsEmpty
-                ||source.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000||source.Template.ResourceExpiration is {} end&&end<=now/1000
+                ||LocalFixedExpirationPolicy.IsExpired(source,now/1000)
                 ||!LocalItemRules.PermitsJob(source.Template.UsableJobs,next.Job)||next.Level<source.Template.MinimumLevel)
                 throw new InvalidDataException("Feed source identity, lifetime or qualification changed");
             var target=next.Gameplay.SpecialAssets.Items.SingleOrDefault(x=>x.Location==3&&x.Slot==26)

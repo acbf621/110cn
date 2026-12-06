@@ -60,6 +60,7 @@ public sealed partial class LocalGmOperatorService
     {
         using var effective = EffectiveConfiguration.Load(root);
         LocalFixedExpirationPolicy.DisableFixedExpirations = effective.Settings.GetValue<bool>("Gameplay:DisableFixedExpirations");
+        LocalFixedExpirationPolicy.DisableAllItemExpirations = effective.ResourceBudget.IsClient110 && LocalFixedExpirationPolicy.DisableFixedExpirations;
         LocalFixedExpirationPolicy.ExtendFixedExpirationsOnWire = effective.ResourceBudget.IsClient110
             || effective.Settings.GetValue<bool>("Server:Client110BridgeEnabled");
         var policy = new LocalGmPolicy(effective.Settings.GetSection("Gameplay:GmAccounts").Get<string[]>() ?? [],

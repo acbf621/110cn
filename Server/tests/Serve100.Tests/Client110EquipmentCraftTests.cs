@@ -572,6 +572,15 @@ public static class Client110EquipmentCraftTests
         var wornAfter = LocalItemRules.All(bookPlan.Assets).Single(r => r.Location == 3 && r.Slot == 14);
         Check.Equal((byte)10, wornAfter.Attributes.Reinforcement);
         Check.Equal((byte)2, wornAfter.Attributes.AmplificationType);
+        Check.Equal(catalog.InitialAmpVal, wornAfter.Attributes.AmplificationValue);
+        Check.Equal(catalog.InitialAmpVal, bookPlan.Result.AmplificationValue);
+        byte[] ack205 = Client110FestivalItemsPackets.AmplifyBookAccepted110(
+            2, 65, 1, 14, 2, 10, extraValue: 0, amplifyValue: wornAfter.Attributes.AmplificationValue);
+        Check.Equal(catalog.InitialAmpVal, BinaryPrimitives.ReadUInt16LittleEndian(ack205.AsSpan(15, 2)));
+        // 存量历史红字装备（AmplificationType=3 但 AmplificationValue=0）经 LocalAssetsModule 投影自动补正非零值
+        var legacyZeroAmp = LocalEquipmentCraftRules.WithAttributes(wornCoat, wornCoat.Attributes with { Reinforcement = 12, AmplificationType = 3, AmplificationValue = 0 });
+        Check.True(LocalAssetsModule.ItemView(legacyZeroAmp).AmplificationValue > 0, "Legacy amplified item wire projection must carry nonzero AmplificationValue");
+        Check.True(LocalAssetsModule.EquipmentView(legacyZeroAmp).AmplificationValue > 0, "Legacy amplified worn equipment wire projection must carry nonzero AmplificationValue");
 
         // 2) 验证穿戴栏 (SourceList==3) 装备继承到背包 105 装备通过 ValidateTransition，不再硬编码 Location==0
         var inhCatalog = new InheritanceSyntheticCatalog(catalog);

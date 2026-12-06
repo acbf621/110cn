@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using Serve100.Game;
@@ -13,6 +14,7 @@ internal static class Client110StartupCacheTests
         yield return ("ExpertJob linear field scanner preserves boundaries and batches disassembly cache", ExpertJobLinearScannerAndDisassemblyCache);
         yield return ("PVF archive identity is deterministic and corrupt index.v1.bin safely falls back", ArchiveIdentityAndIndexSnapshotFallback);
         yield return ("CashAvatar boxes, Dye/AbilityChange and EquipmentCraft pruning and batch caches preserve exact semantics", CashAvatarBoxPruningAndEquipmentCraftBatchCache);
+        yield return ("110CN Archer 2024 rare avatar box bypasses stale gift/ordinary/cash-avatar caches and opens from legacy saved item", ArcherRareAvatarBoxBypassesStaleCacheVersions);
     }
 
     private static Task ExpertJobLinearScannerAndDisassemblyCache()
@@ -275,6 +277,142 @@ internal static class Client110StartupCacheTests
             VerifyRun(warm, expectCacheHits: true);
         }
         return Task.CompletedTask;
+    }
+
+    private sealed record StaleGiftTemplateCachePayload(LocalItemTemplate? Template, string? Error, byte? AttachType, string? AttachError, bool NeedsScriptBody);
+    private sealed record StaleOrdinaryTemplateCachePayload(LocalItemTemplate? Template);
+
+    private static Task ArcherRareAvatarBoxBypassesStaleCacheVersions()
+    {
+        string cacheDir = Path.Combine(Path.GetTempPath(), "serve100-archer-cache-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string archerCap =
+                "[name]\n`archer rare cap`\n[grade]\n1\n[rarity]\n4\n" +
+                "[usable job]\n`[archer]`\n[/usable job]\n" +
+                "[attach type]\n`[trade]`\n[minimum level]\n1\n" +
+                "[equipment type]\n`[hat avatar]` 0\n" +
+                "[avatar type select]\n0 0 0 0 0 0 0\n0 0 0 0 0 0 0\n0 0 0 0 0 0 0\n[/avatar type select]\n" +
+                "[avatar select ability]\n0 `[MAGICAL_ATTACK]` `+` 55\n[/avatar select ability]\n";
+            const string rareBox490714331 =
+                "[name]\n`2024 rare avatar set box`\n[grade]\n1\n[rarity]\n4\n" +
+                "[usable job]\n`[swordman]` `[demonic swordman]` `[at swordman]` `[demonic lancer]` `[archer]`\n[/usable job]\n" +
+                "[attach type]\n`[account]`\n[minimum level]\n1\n" +
+                "[stackable type]\n`[booster selection]` 0\n[stack limit]\n10\n" +
+                "[booster category num]\n1 1\n[booster selection num]\n0\n" +
+                "[booster select category]\n3 0\n[avatar]\n417550104 1 3 0\n[/avatar]\n[/booster select category]\n";
+            const string rareBox490714378 =
+                "[name]\n`2024 rare avatar set box tradeable`\n[grade]\n1\n[rarity]\n4\n" +
+                "[usable job]\n`[swordman]` `[demonic swordman]` `[at swordman]` `[demonic lancer]` `[archer]`\n[/usable job]\n" +
+                "[attach type]\n`[free]`\n[trade limit]\n1 `[account]`\n[minimum level]\n1\n" +
+                "[stackable type]\n`[booster selection]` 0\n[stack limit]\n10\n" +
+                "[booster category num]\n1 1\n[booster selection num]\n0\n" +
+                "[booster select category]\n3 0\n[avatar]\n417550104 1 3 0\n[/avatar]\n[/booster select category]\n";
+            string source = ResourceCacheTests.Write("archer-2024-rare-cache-bump",
+                Entry("list/equipment.lst", "417550104 `equipment/character/archer/avatar/cap/417550104.equ`\n"),
+                Entry("list/stackable.lst",
+                    "490714331 `stackable/cash/chn_490714331.stk`\n" +
+                    "490714378 `stackable/cash/chn_490714378.stk`\n"),
+                Entry("equipment/character/archer/avatar/cap/417550104.equ", archerCap),
+                Entry("stackable/cash/chn_490714331.stk", rareBox490714331),
+                Entry("stackable/cash/chn_490714378.stk", rareBox490714378),
+                Entry("etc/(r)cerashop.etc", "[avatar]\n[/avatar]\n[buy restrict item]\n[/buy restrict item]\n[discount list]\n[/discount list]\n[buy only cera point]\n[/buy only cera point]\n"),
+                Entry("etc/chn_coupon.etc", "[coupon]\n[/coupon]\n"),
+                Entry("etc/chn_cerashop_multibonus.etc", "\n"),
+                Entry("skill/abilitydatas.dat", "\n"),
+                Entry("etc/epicpieceinfo.etc", "[equipment piece drop info]\n[piece list]\n999 900\n[/piece list]\n[/equipment piece drop info]\n"));
+            string sha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source)));
+
+            // 1) 预先向旧缓存键写入不含 ArcherPermitted=true 的毒化缓存，复现云服升级前落盘的旧条目。
+            using (var poison = new PvfResourceProvider(source, null, cacheDir, sha, budgetPolicy: ResourceBudgetPolicy.Client110))
+            {
+                string boxHash = poison.Probe("stackable/cash/chn_490714331.stk").Sha256;
+                var poisonedTemplate = new LocalItemTemplate(
+                    490714331u, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 10, 0, 1, 10753, boxHash)
+                { PvfGiftItem = true, ArcherPermitted = false };
+                _ = poison.Cached("gift-template-v5", "490714331|stackable/cash/chn_490714331.stk",
+                    () => new StaleGiftTemplateCachePayload(poisonedTemplate, null, 5, null, true));
+                _ = poison.Cached("ordinary-template-110-v6", "490714331|stackable/cash/chn_490714331.stk",
+                    () => new StaleOrdinaryTemplateCachePayload(poisonedTemplate));
+                poison.FlushPreparationCache();
+            }
+
+            // 2) 冷读加载（存在旧毒化缓存）：必须绕过旧缓存键并产出 ArcherPermitted=true。
+            LocalGiftBoxDefinition boxDef;
+            using (var cold = new PvfResourceProvider(source, null, cacheDir, sha, budgetPolicy: ResourceBudgetPolicy.Client110))
+            {
+                var gifts = new LocalPvfGiftBoxCatalog(cold);
+                gifts.Prepare([490714331u, 490714378u]);
+                boxDef = gifts.Get(490714331u) ?? throw new InvalidOperationException("490714331 missing");
+                Check.Equal((ushort)10753, boxDef.Template.UsableJobs);
+                Check.True(boxDef.Template.ArcherPermitted, "gift-template-v6 must bypass stale gift-template-v5 and set ArcherPermitted=true");
+                Check.True(LocalItemRules.PermitsJob(boxDef.Template, 16), "Archer(Job=16) must be permitted on 490714331");
+
+                var tradeableDef = gifts.Get(490714378u) ?? throw new InvalidOperationException("490714378 missing");
+                Check.True(tradeableDef.Template.ArcherPermitted, "490714378 must also set ArcherPermitted=true");
+
+                var ordinary = new LocalPvfItemTemplates(cold);
+                ordinary.Prepare([490714331u, 490714378u]);
+                Check.True(ordinary.Get(490714331u)!.ArcherPermitted, "ordinary-template-110-v7 must preserve ArcherPermitted=true");
+
+                var avatars = new LocalCashAvatarCatalog(cold);
+                avatars.Prepare();
+                avatars.PrepareGiftBoxes([490714331u, 490714378u]);
+                Check.True(avatars.FindBox(490714331u)!.Source.ArcherPermitted, "cash-avatar-boxes-v3 must preserve ArcherPermitted=true");
+                cold.FlushPreparationCache();
+            }
+
+            // 3) 暖启加载：命中新缓存键后依然保持 ArcherPermitted=true。
+            using (var warm = new PvfResourceProvider(source, null, cacheDir, sha, budgetPolicy: ResourceBudgetPolicy.Client110))
+            {
+                var gifts = new LocalPvfGiftBoxCatalog(warm);
+                gifts.Prepare([490714331u, 490714378u]);
+                var warmDef = gifts.Get(490714331u)!;
+                Check.True(warmDef.Template.ArcherPermitted, "Warm hit on gift-template-v6 must retain ArcherPermitted=true");
+                Check.True(warm.PreparationCacheInfo.Hits >= 2, "Warm load should hit upgraded preparation cache");
+                boxDef = warmDef;
+            }
+
+            // 4) 端到端验证：旅人(Job=16)背包中存量旧存档(ArcherPermitted=false)通过 LocalGiftBoxRules.Plan 正常开启。
+            var legacySavedSource = boxDef.Template with { ArcherPermitted = false };
+            var sourceItem = new LocalItemAsset(
+                Guid.NewGuid(), legacySavedSource, 1, 0, 99, new(0, 0), new byte[119].ToImmutableArray(), []);
+            var (rawAcc, beforeAssets) = Client110ItemsAndGrowthTests.BuildTownSessionState(Guid.NewGuid(), [sourceItem]);
+            var character = rawAcc.Selected! with { Job = 16, Level = 110 };
+            var account = rawAcc with { Selected = character, Characters = [character] };
+            var now = new DateTimeOffset(2026, 12, 6, 4, 15, 0, TimeSpan.Zero);
+
+            // 若 definition 本身被毒化（ArcherPermitted=false），重现线上 LocalGiftFailure.Job 拒包。
+            var poisonedDef = boxDef with { Template = boxDef.Template with { ArcherPermitted = false } };
+            bool rejectedJob = false;
+            try
+            {
+                _ = LocalGiftBoxRules.Plan(account, beforeAssets, 99,
+                    [new LocalGiftBoxSelection(417550104u, 0)], poisonedDef, now,
+                    categoryIndex: 3, categorySubIndex: 0,
+                    attributes: [new LocalGiftBoxAttributeSelection(417550104u, 0)]);
+            }
+            catch (InvalidDataException ex) when (ex.Data[nameof(LocalGiftFailure)] is LocalGiftFailure.Job)
+            {
+                rejectedJob = true;
+            }
+            Check.True(rejectedJob, "Poisoned definition without ArcherPermitted must reproduce LocalGiftFailure.Job");
+
+            // 使用升级缓存后的正确定义：旅人(Job=16)可直接开启旧存档 490714331 并获得弓箭手装扮。
+            var plan = LocalGiftBoxRules.Plan(account, beforeAssets, 99,
+                [new LocalGiftBoxSelection(417550104u, 0)], boxDef, now,
+                categoryIndex: 3, categorySubIndex: 0,
+                attributes: [new LocalGiftBoxAttributeSelection(417550104u, 0)]);
+            Check.Equal(1, plan.Character.Gameplay.SpecialAssets.Items.Length);
+            Check.Equal(417550104u, plan.Character.Gameplay.SpecialAssets.Items[0].Template.TemplateId);
+            Check.Equal(0, LocalItemRules.All(plan.Assets).Count(r => r.Location == 0 && r.Slot == 99));
+            return Task.CompletedTask;
+        }
+        finally
+        {
+            if (Directory.Exists(cacheDir))
+                try { Directory.Delete(cacheDir, recursive: true); } catch { }
+        }
     }
 
     private static (string Path, byte[] Body, int Type) Entry(string path, string value)

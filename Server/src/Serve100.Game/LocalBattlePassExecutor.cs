@@ -6,6 +6,7 @@ public sealed record LocalBattlePassClaimCommand(LocalBattlePassClaim Request):S
 public sealed record LocalBattlePassSocialReadCommand(bool QueryOnly=false):SessionCommand;
 public sealed record LocalBattlePassMissionRefreshCommand(bool CountLogin=false):SessionCommand;
 public sealed record LocalBattlePassMissionClaimCommand(LocalBattlePassMissionGroup Group,int MissionId):SessionCommand;
+public sealed record LocalBattlePassMissionClaimAllCommand:SessionCommand;
 public sealed record LocalBattlePassShopVisitCommand:SessionCommand;
 public sealed record LocalBattlePassOutcome(string Status,LocalAccountSnapshot Account,LocalAssetsSnapshot? Assets,string? Reason=null):IModuleOutcome
 {
@@ -17,7 +18,7 @@ public sealed partial class LocalBattlePassExecutor(ILocalAssetsStore store,Loca
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
         if(command is LocalBattlePassExperienceItemCommand experience)return await UseExperienceItemAsync(experience,context,token);
-        if(command is not (LocalBattlePassClaimCommand or LocalBattlePassSocialReadCommand or LocalBattlePassMissionRefreshCommand or LocalBattlePassMissionClaimCommand or LocalBattlePassShopVisitCommand))return await inner.ExecuteAsync(command,context,token);
+        if(command is not (LocalBattlePassClaimCommand or LocalBattlePassSocialReadCommand or LocalBattlePassMissionRefreshCommand or LocalBattlePassMissionClaimCommand or LocalBattlePassMissionClaimAllCommand or LocalBattlePassShopVisitCommand))return await inner.ExecuteAsync(command,context,token);
         var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
         var assets=context.Snapshot.Get<LocalAssetsSnapshot>();
         CommandEffect Reject(string status,string? reason=null)=>new("LocalBattlePass",new LocalBattlePassOutcome(status,account,assets,reason));
@@ -58,6 +59,12 @@ public sealed partial class LocalBattlePassExecutor(ILocalAssetsStore store,Loca
             else if(command is LocalBattlePassMissionClaimCommand mission)
             {
                 var plan=LocalBattlePassMissionRules.PlanClaim(account,assets,definition,mission.Group,mission.MissionId,now,townScene);
+                planned=plan.Assets;status="MissionClaimed";
+                write=await store.PrepareBattlePassMissionAsync(account,assets,plan,token);
+            }
+            else if(command is LocalBattlePassMissionClaimAllCommand)
+            {
+                var plan=LocalBattlePassMissionRules.PlanClaimAll(account,assets,definition,now,townScene);
                 planned=plan.Assets;status="MissionClaimed";
                 write=await store.PrepareBattlePassMissionAsync(account,assets,plan,token);
             }

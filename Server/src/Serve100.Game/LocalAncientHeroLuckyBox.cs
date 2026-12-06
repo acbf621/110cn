@@ -6,7 +6,7 @@ public sealed record LocalAncientHeroLuckyBoxOpenCommand(ushort Sequence,byte Mo
 public sealed record LocalAncientHeroLuckyBoxResult(byte BoxType,byte ResultGrade,uint TemplateId,uint Count,uint LimitedTemplateId,uint LimitedCount);
 public sealed record LocalAncientHeroLuckyBoxPlan(LocalCharacter Character,LocalAssetsSnapshot Assets,LocalAncientHeroLuckyBoxOpenCommand Request,
     LocalAncientHeroLuckyBoxDefinition Definition,ImmutableArray<LocalAncientHeroLuckyBoxResult> Results,ImmutableArray<LocalAssetDebit> Debits,
-    DateTimeOffset Now,LocalContractGrantProof? ContractGrant=null);
+    DateTimeOffset Now,LocalContractGrantProof? ContractGrant=null,LocalChannelTownScene? TownScene=null);
 public enum LocalAncientHeroLuckyBoxStatus { Opened,Replay,Rejected,LeaseLost,PersistenceFailure }
 public sealed record LocalAncientHeroLuckyBoxReplay(Guid Owner,long Epoch,int Character,LocalAncientHeroLuckyBoxOpenCommand Request,
     long Revision,long AccountRevision):IModuleState;
@@ -22,10 +22,10 @@ public static class LocalAncientHeroLuckyBoxRules
 {
     private const long ProbabilityScale=100000;
     public static LocalAncientHeroLuckyBoxPlan Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAncientHeroLuckyBoxOpenCommand request,
-        ILocalAncientHeroLuckyBoxCatalog catalog,ILocalTownRoutes towns,DateTimeOffset now,Func<long,long>? random=null)
+        ILocalAncientHeroLuckyBoxCatalog catalog,ILocalTownRoutes towns,DateTimeOffset now,Func<long,long>? random=null,LocalChannelTownScene? townScene=null)
     {
         var definition=catalog.FindLuckyBox(request.SourceTemplateId)??throw new InvalidDataException("Complete lucky-box resources are unavailable");
-        var source=RequireSource(account,before,request,definition,towns,now);
+        var source=RequireSource(account,before,request,definition,towns,now,townScene);
         random??=Random.Shared.NextInt64;
         long Draw(long maximum)
         {long value=random(maximum);if(value<0||value>=maximum)throw new InvalidDataException("Lucky-box random result is outside its requested range");return value;}
@@ -69,13 +69,13 @@ public static class LocalAncientHeroLuckyBoxRules
         }
         var frozen=results.ToImmutable();var debits=ImmutableArray.Create(new LocalAssetDebit(source.InstanceId,(uint)count,source));
         var (next,contractGrant)=BuildAssets(account,before,request,definition,frozen,debits,now);
-        var plan=new LocalAncientHeroLuckyBoxPlan(account.Selected!,next,request,definition,frozen,debits,now,contractGrant);
+        var plan=new LocalAncientHeroLuckyBoxPlan(account.Selected!,next,request,definition,frozen,debits,now,contractGrant,townScene);
         ValidatePlan(account,before,plan,towns);return plan;
     }
 
     public static void ValidatePlan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAncientHeroLuckyBoxPlan plan,ILocalTownRoutes towns)
     {
-        var source=RequireSource(account,before,plan.Request,plan.Definition,towns,plan.Now);
+        var source=RequireSource(account,before,plan.Request,plan.Definition,towns,plan.Now,plan.TownScene);
         uint count=plan.Request.Mode==0?1u:10u;
         if(!LocalAssetsRules.SameAccountFacts(account,account with {Selected=plan.Character})
             ||plan.Debits.Length!=1||plan.Debits[0].InstanceId!=source.InstanceId
@@ -92,11 +92,12 @@ public static class LocalAncientHeroLuckyBoxRules
     }
 
     private static LocalItemAsset RequireSource(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAncientHeroLuckyBoxOpenCommand request,
-        LocalAncientHeroLuckyBoxDefinition definition,ILocalTownRoutes towns,DateTimeOffset now)
+        LocalAncientHeroLuckyBoxDefinition definition,ILocalTownRoutes towns,DateTimeOffset now,LocalChannelTownScene? townScene=null)
     {
         LocalAssetsRules.Validate(before,account);if(!before.Current(account))throw new LocalEntryLeaseException();
-        LocalEquipmentCraftRules.RequireTown(account);var character=account.Selected!;
-        if((!definition.AllowTown&&!towns.IsRoom(character.Town,character.Area))||!towns.AllowsPosition(character,LocalTownRules.Point(character)))
+        LocalEquipmentCraftRules.RequireTown(account,townScene);var character=account.Selected!;
+        if(townScene is not {IsClient110Scene:true}
+            &&((!definition.AllowTown&&!towns.IsRoom(character.Town,character.Area))||!towns.AllowsPosition(character,LocalTownRules.Point(character))))
             throw new InvalidDataException("Lucky-box opening requires Seria's resource-backed room");
         if(request.Mode>1||request.Mode==0&&request.SelectedBoxIndex!=0||request.Mode==1&&request.SelectedBoxIndex is <0 or >=10
             ||request.SourceTemplateId!=definition.Source.TemplateId||definition.Source.Kind!=LocalItemKind.Stackable
@@ -265,12 +266,12 @@ public sealed class LocalAncientHeroLuckyBoxExecutor(ILocalAssetsStore store,ILo
         if(!LocalEntryRules.Owns(account,context.SessionId))return Reject(LocalAncientHeroLuckyBoxStatus.LeaseLost);
         try
         {
-            LocalNativeItemSceneRules.RequireOrdinaryTown(context,account,towns);
+            var townScene=LocalNativeItemSceneRules.RequireOrdinaryTownOrClient110Lobby(context,account,towns);
             assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();
             if(context.Snapshot.Get<LocalAncientHeroLuckyBoxReplay>() is {} old&&old.Owner==account.OwnerGuid&&old.Epoch==account.Epoch
                 &&old.Character==account.Selected!.Id&&old.Request==request&&old.Revision==assets.Revision&&old.AccountRevision==assets.AccountRevision)
                 return Reject(LocalAncientHeroLuckyBoxStatus.Replay);
-            var plan=LocalAncientHeroLuckyBoxRules.Plan(account,assets,request,catalog,towns,(clock??(()=>DateTimeOffset.UtcNow))(),random);
+            var plan=LocalAncientHeroLuckyBoxRules.Plan(account,assets,request,catalog,towns,(clock??(()=>DateTimeOffset.UtcNow))(),random,townScene);
             token.ThrowIfCancellationRequested();
             var write=await store.PrepareAncientHeroLuckyBoxAsync(account,assets,plan,towns,token);
             try

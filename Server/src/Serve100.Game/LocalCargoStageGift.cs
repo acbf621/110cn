@@ -3,7 +3,11 @@ using System.Text.Json;
 
 namespace Serve100.Game;
 
-public interface ILocalCargoStageGiftCatalog { LocalItemTemplate? Source { get; } }
+public interface ILocalCargoStageGiftCatalog
+{
+    LocalItemTemplate? Source { get; }
+    LocalItemTemplate? GetSource(uint templateId) => Source?.TemplateId == templateId ? Source : null;
+}
 public sealed record LocalCargoStageGiftPlan(LocalCashPackageOpenCommand Request,long UsedAt,
     LocalCharacter Character,LocalAssetsSnapshot Assets,ILocalCargoStageGiftCatalog Catalog,
     LocalChannelTownScene? TownScene=null);
@@ -11,19 +15,24 @@ public static class LocalCargoStageGiftRules
 {
     public const uint SourceId=490709682;
     public const uint ServiceId=490709687;
+    public const uint Client110SourceId=490714205;
+    public const uint Client110ServiceId=490705297;
+    public static bool IsSupportedSource(uint templateId)=>templateId is SourceId or Client110SourceId;
     public static LocalCargoStageGiftPlan Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,
         LocalCashPackageOpenCommand request,ILocalCargoStageGiftCatalog catalog,long now,LocalChannelTownScene? townScene=null)
     {
         LocalAssetsRules.Validate(before,account);
         var character=account.Selected??throw new InvalidDataException("Cargo stage gift requires a selected character");
-        var template=catalog.Source??throw new InvalidDataException("Cargo stage gift resource unavailable");
         if(!LocalChannelTownScene.ReadyTownOrClient110Lobby(account,townScene)||now<=0||request.RequestOpcode!=160||!request.RandomRequest
             ||request.Category!=0||request.Subcategory!=0||request.Selections.IsDefault||!request.Selections.IsEmpty
-            ||request.Candidates.IsDefault||!request.Candidates.IsEmpty
-            ||template.TemplateId!=SourceId)
+            ||request.Candidates.IsDefault||!request.Candidates.IsEmpty)
             throw new InvalidDataException("Cargo stage gift requires its exact single booster request");
         var source=LocalItemRules.All(before).SingleOrDefault(x=>x.Location==0&&x.Slot==request.Slot)
             ??throw new InvalidDataException("Cargo stage gift source absent");
+        var template=catalog.GetSource(source.Template.TemplateId)
+            ??throw new InvalidDataException("Cargo stage gift resource unavailable");
+        if(!IsSupportedSource(template.TemplateId))
+            throw new InvalidDataException("Cargo stage gift requires its exact single booster request");
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,template)||source.Attributes.Locked
             ||!LocalItemRules.OrdinaryNew(source)||source.Count==0||!LocalItemRules.Position(source,before)
             ||!LocalItemQuickSlots.OpenInventory(source,before)
@@ -59,7 +68,8 @@ public sealed class LocalCargoStageGiftExecutor(ILocalAssetsStore store,ILocalCa
         string scene=$"cargo-stage:{account.OwnerGuid:N}:{account.Epoch}:{account.Selected?.Id}";
         var replay=context.Snapshot.Get<LocalCommerceReplay>();
         bool repeating=replay is not null&&replay.Request==request&&replay.Scene==scene&&replay.Result.CargoStageGiftApplied;
-        if(!repeating&&(assets is null||!LocalItemRules.All(assets).Any(x=>x.Location==0&&x.Slot==open.Slot&&x.Template.TemplateId==LocalCargoStageGiftRules.SourceId)))
+        var matchedSource=assets is null?null:LocalItemRules.All(assets).FirstOrDefault(x=>x.Location==0&&x.Slot==open.Slot&&LocalCargoStageGiftRules.IsSupportedSource(x.Template.TemplateId));
+        if(!repeating&&matchedSource is null)
             return await inner.ExecuteAsync(command,context,token);
         CommandEffect Reject(LocalCommerceStatus status,string? reason=null)=>new("LocalCommerce",new LocalCommerceOutcome(status,account,assets,Reason:reason,Error:4));
         if(!LocalEntryRules.Owns(account,context.SessionId))return Reject(LocalCommerceStatus.LeaseLost);
@@ -70,12 +80,13 @@ public sealed class LocalCargoStageGiftExecutor(ILocalAssetsStore store,ILocalCa
             if(repeating&&replay!.Revision==assets.Revision&&replay.AccountRevision==assets.AccountRevision)
                 return new("LocalCommerce",replay.Result with {Account=account,Assets=assets,Apply=false,Replay=null});
             var plan=LocalCargoStageGiftRules.Plan(account,assets,open,catalog,(clock??(()=>DateTimeOffset.UtcNow.ToUnixTimeSeconds()))(),townScene);
+            uint openedTemplateId=LocalItemRules.All(assets).Single(x=>x.Location==0&&x.Slot==open.Slot).Template.TemplateId;
             var write=await store.PrepareCargoStageGiftAsync(account,assets,plan,token);
             try
             {
                 LocalPreparedGameplayProof.Validate(write,account,assets,plan.Character,plan.Assets);
                 var result=new LocalCommerceOutcome(LocalCommerceStatus.PackageOpened,write.ProposedAccount,write.ProposedAssets,Grants:[],Apply:true)
-                    {OpenedBoxTemplate=LocalCargoStageGiftRules.SourceId,CargoStageGiftApplied=true,RefreshPersonalCargo=true};
+                    {OpenedBoxTemplate=openedTemplateId,CargoStageGiftApplied=true,RefreshPersonalCargo=true};
                 result=result with {Replay=new(request,write.ProposedAssets.Revision,write.ProposedAssets.AccountRevision,result){Scene=scene}};
                 return new("LocalCommerce",Prepared:new LocalDungeonPreparedEffect(write,new("LocalCommerce",result),Reject(LocalCommerceStatus.PersistenceFailure,"Commit rolled back")));
             }

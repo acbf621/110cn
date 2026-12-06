@@ -386,7 +386,14 @@ public static class Client110ConsumablesModule
             }
 
             var bodies = new List<(byte Class, ushort Opcode, byte[] Body)> { (1, 202, ack) };
-            if (result.Result is LocalAvatarCompoundStatus.Used or LocalAvatarCompoundStatus.Replay)
+            if (result.Result == LocalAvatarCompoundStatus.Used && before is not null && result.Assets is { } afterAssets)
+            {
+                // 110CN ACK202 (0x3f7af40) 原生在 0x3f7b29a 直接删除 sourceSlot 装扮并更新奖励槽。
+                // 仅补发轻量 N14(list=0) 增量同步产出徽章槽，避免批量分解时重复灌发 17KB N13(list=0) + 9KB N13(list=1)
+                // 全量重建背包导致客户端卡死、队列积压断线及后续批量 C202 目标失步。
+                AppendOrdinaryBagDelta(bodies, before, afterAssets);
+            }
+            else if (result.Result is LocalAvatarCompoundStatus.Used or LocalAvatarCompoundStatus.Replay)
             {
                 bodies.Add((0, 13, Client110FestivalItemsModule.OrdinaryBagPacket188(result.Assets!)));
                 bodies.Add((0, 13, Client110FestivalItemsModule.AvatarBagPacket188(result.Account.Selected!)));
@@ -644,6 +651,7 @@ public static class Client110ConsumablesModule
                 }
             }
 
+            var before = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
             var effect = await context.Session.SubmitAsync(new LocalEmblemCompoundCommand(
                 packet.Sequence, rows.Select(r => new LocalEmblemCompoundInput(r.Slot, r.Template)).ToImmutableArray()), token);
             var result = effect.Outcome as LocalEmblemCompoundOutcome
@@ -657,12 +665,51 @@ public static class Client110ConsumablesModule
                     ? LocalEmblemCompoundPackets.Accepted(result.Rewards.Select(g => (g.Template, g.Count)))
                     : Client110FestivalItemsPackets.Rejected3B(19))
             };
-            if (result.Result is LocalAvatarCompoundStatus.Used or LocalAvatarCompoundStatus.Replay && result.Assets is { } saved)
+            if (result.Result == LocalAvatarCompoundStatus.Used && before is not null && result.Assets is { } savedUsed)
+                AppendOrdinaryBagDelta(bodies, before, savedUsed);
+            else if (result.Result is LocalAvatarCompoundStatus.Used or LocalAvatarCompoundStatus.Replay && result.Assets is { } saved)
                 bodies.Add((0, 13, Client110FestivalItemsModule.OrdinaryBagPacket188(saved)));
 
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
             return new("Client110EmblemCompound" + result.Result, result.Reason);
         }
+    }
+
+    private static void AppendOrdinaryBagDelta(
+        List<(byte Class, ushort Opcode, byte[] Body)> bodies,
+        LocalAssetsSnapshot before,
+        LocalAssetsSnapshot after)
+    {
+        var oldRows = LocalItemRules.All(before)
+            .Where(row => row.Location == 0)
+            .ToDictionary(row => row.Slot);
+        var newRows = LocalItemRules.All(after)
+            .Where(row => row.Location == 0)
+            .ToDictionary(row => row.Slot);
+
+        var replacedTemplateSlots = new List<ushort>();
+        var updates = new List<LocalBagItemView>();
+        foreach (var (slot, row) in newRows.OrderBy(kv => kv.Key))
+        {
+            if (oldRows.TryGetValue(slot, out var prior))
+            {
+                if (LocalItemRules.Same(prior, row))
+                    continue;
+                if (prior.Template.TemplateId != row.Template.TemplateId)
+                    replacedTemplateSlots.Add(slot);
+            }
+            updates.Add(LocalAssetsModule.ItemView(row));
+        }
+
+        var removed = oldRows.Keys
+            .Where(slot => !newRows.ContainsKey(slot))
+            .Order()
+            .ToArray();
+
+        if (replacedTemplateSlots.Count > 0)
+            bodies.Add((0, 14, Client110AssetsPackets.OrdinaryBagDelta(0, [], replacedTemplateSlots)));
+        if (updates.Count > 0 || removed.Length > 0)
+            bodies.Add((0, 14, Client110AssetsPackets.OrdinaryBagDelta(0, updates, removed)));
     }
 
     // ======================== C1788 灿烂徽章升级 ========================

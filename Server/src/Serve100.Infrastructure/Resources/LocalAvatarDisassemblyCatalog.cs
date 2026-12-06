@@ -38,7 +38,13 @@ public sealed class LocalAvatarDisassemblyCatalog(PvfResourceProvider provider,L
                 if(emblemPoints.ContainsKey(emblem))continue;
                 string et=resources.Text(resources.Resolve("stackable",emblem));var es=new GiftResourceScript(et);
                 var eg=GiftResourceScript.Integers(es.Section("grade"));
-                if(es.Section("stackable type")!="`[avatar emblem]` 0"||eg.Length!=1||!emblemGrades.TryGetValue(eg[0],out int point))throw new InvalidDataException("Unknown embedded emblem point grade");
+                if(es.Section("stackable type")!="`[avatar emblem]` 0"||eg.Length!=1)throw new InvalidDataException("Unknown embedded emblem point grade");
+                int point;
+                if(!emblemGrades.TryGetValue(eg[0],out point))
+                {
+                    if(eg[0]==0)point=0; // 110CN 黯淡徽章(grade=0)未列于 avatardisjointinfo_chn.etc，按 0 分计入而非拒绝分解
+                    else throw new InvalidDataException("Unknown embedded emblem point grade");
+                }
                 emblemPoints.Add(emblem,point);
             }
             if(targets.TryGetValue(id,out var existing)){targets[id]=existing with {Emblems=emblemPoints.ToImmutable()};return;}

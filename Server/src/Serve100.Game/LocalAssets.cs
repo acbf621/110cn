@@ -60,6 +60,9 @@ public sealed record LocalAssetsOutcome(LocalAssetsStatus Result, LocalAccountSn
     LocalAssetMoveResult? Move=null, bool Apply=false, bool ApplyAccount=false, string? Reason=null) : IModuleOutcome
 {
     public bool ReassertMoveSlots {get;init;}
+    public long? ItemUnlockAt {get;init;}
+    public bool ItemImmediatelyUnlocked {get;init;}
+    public ImmutableArray<(byte List, ushort Slot)> UnlockedItemSlots {get;init;}=[];
     public string Status=>Result.ToString();
     public ImmutableArray<IModuleState> StateChanges=>!Apply || Assets is null ? [] : ApplyAccount ? [Account,Assets] : [Assets];
 }
@@ -206,6 +209,8 @@ public partial interface ILocalAssetsStore
         =>throw new NotSupportedException("Quality box requires its dedicated atomic implementation");
     ValueTask<IPreparedLocalAssetsWrite> PrepareClient110GrowthAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalClient110GrowthPlan plan,CancellationToken token)
         =>throw new NotSupportedException("110CN equipment growth requires its dedicated atomic implementation");
+    ValueTask<IPreparedLocalAssetsWrite> PrepareClient110ExchangePaymentItemAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,Client110ExchangePaymentItemPlan plan,CancellationToken token)
+        =>throw new NotSupportedException("110CN exchange payment item requires its dedicated atomic implementation");
     ValueTask<IPreparedLocalAssetsWrite> PrepareTeleportAsync(LocalAccountSnapshot expected,
         LocalAssetsSnapshot before,LocalTeleportPlan plan,CancellationToken token)
         =>throw new NotSupportedException("This store does not support the teleport transaction");
@@ -440,7 +445,7 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
-        if(command is not (LocalAssetsReadCommand or LocalAssetsMoveCommand or LocalInventorySortCommand or LocalClient110PermutationSortCommand or LocalClient110BagSortLockCommand or LocalSharedMaterialImportCommand or LocalLegacyRuneImportCommand or LocalInventoryExpiryCommand))return await inner.ExecuteAsync(command,context,token);
+        if(command is not (LocalAssetsReadCommand or LocalAssetsMoveCommand or LocalInventorySortCommand or LocalClient110PermutationSortCommand or LocalClient110BagSortLockCommand or LocalClient110ItemLockCommand or LocalClient110ItemLockExpireCommand or LocalSharedMaterialImportCommand or LocalLegacyRuneImportCommand or LocalInventoryExpiryCommand))return await inner.ExecuteAsync(command,context,token);
         var account=context.Snapshot.Get<LocalAccountSnapshot>() ?? LocalAccountSnapshot.Empty(context.SessionId);
         var previous=context.Snapshot.Get<LocalAssetsSnapshot>();
         CommandEffect Result(LocalAssetsStatus status,string? reason=null)=>new("LocalAssets",new LocalAssetsOutcome(status,account,previous,Reason:reason));
@@ -467,7 +472,7 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
                     ||sortingCommand.List==2&&captured is {Kind:LocalChannelKind.SpecialLobby,ChannelId:69}))
                     townScene=captured;
             }
-            else if(command is LocalClient110PermutationSortCommand or LocalClient110BagSortLockCommand)
+            else if(command is LocalClient110PermutationSortCommand or LocalClient110BagSortLockCommand or LocalClient110ItemLockCommand or LocalClient110ItemLockExpireCommand)
             {
                 var captured=LocalChannelTownScene.CaptureTown(context,account);
                 if(captured is not null)
@@ -526,6 +531,35 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
                     :await store.PrepareTownSceneGameplayChangeAsync(account,before,account.Selected!,planned,townScene,token);
                 try{return new("LocalAssets",Prepared:new Prepared(sortLockWrite,account,before,planned,null,LocalAssetsStatus.Projected));}
                 catch{sortLockWrite.Dispose();throw;}
+            }
+            if(command is LocalClient110ItemLockCommand itemLock)
+            {
+                if(LocalItemLockRules.IsSpecialLockTarget(account.Selected!,itemLock.List,itemLock.Slot))
+                {
+                    var (nextChar,unlockAt,immediate)=LocalItemLockRules.PlanSpecial(account,before,itemLock);
+                    var specialLockWrite=townScene is null
+                        ?await store.PrepareGameplayChangeAsync(account,before,nextChar,before,token)
+                        :await store.PrepareTownSceneGameplayChangeAsync(account,before,nextChar,before,townScene,token);
+                    try{return new("LocalAssets",Prepared:new ImportPrepared(specialLockWrite,account,before,nextChar,before,LocalAssetsStatus.Projected,unlockAt,immediate));}
+                    catch{specialLockWrite.Dispose();throw;}
+                }
+                var (nextAssets,ordUnlockAt,ordImmediate)=LocalItemLockRules.PlanOrdinary(account,before,itemLock);
+                var lockWrite=townScene is null
+                    ?await store.PrepareAssetsAsync(account,before,nextAssets,token)
+                    :await store.PrepareTownSceneGameplayChangeAsync(account,before,account.Selected!,nextAssets,townScene,token);
+                try{return new("LocalAssets",Prepared:new Prepared(lockWrite,account,before,nextAssets,null,LocalAssetsStatus.Projected,ordUnlockAt,ordImmediate));}
+                catch{lockWrite.Dispose();throw;}
+            }
+            if(command is LocalClient110ItemLockExpireCommand itemLockExpire)
+            {
+                var (nextChar,nextAssets,unlockedSlots)=LocalItemLockRules.PlanExpire(account,before,itemLockExpire.NowUnix);
+                if(unlockedSlots.IsDefaultOrEmpty)
+                    return new("LocalAssets",new LocalAssetsOutcome(LocalAssetsStatus.Projected,account,before,Apply:true));
+                var expireWrite=townScene is null
+                    ?await store.PrepareGameplayChangeAsync(account,before,nextChar,nextAssets,token)
+                    :await store.PrepareTownSceneGameplayChangeAsync(account,before,nextChar,nextAssets,townScene,token);
+                try{return new("LocalAssets",Prepared:new ImportPrepared(expireWrite,account,before,nextChar,nextAssets,LocalAssetsStatus.Projected,unlockedItemSlots:unlockedSlots));}
+                catch{expireWrite.Dispose();throw;}
             }
             if(command is LocalInventoryExpiryCommand)
             {
@@ -632,7 +666,9 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
                     !LocalSkillBuilds.IsDuel(context.Snapshot.Get<LocalChannelState>()),templates);
             }
             catch(InvalidDataException ex) when(ex.Message==LocalAssetsRules.MoveSnapshotMismatch
-                &&request is {SourceList:0 or 3,DestinationList:0 or 3,DestinationSlot:not ushort.MaxValue})
+                &&request is {SourceList:0 or 2 or 3 or 12 or LocalItemRules.ExtendedPersonalCargoLocation,
+                    DestinationList:0 or 2 or 3 or 12 or LocalItemRules.ExtendedPersonalCargoLocation,
+                    DestinationSlot:not ushort.MaxValue})
             {
                 // Rejected moves can have planned against the cached owner snapshot without
                 // starting a write. Fence it before correcting either client endpoint.
@@ -661,13 +697,18 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
         private readonly IPreparedLocalAssetsWrite _write;private readonly CommandEffect _failure;private int _disposed;
         public CommandEffect Success {get;}
         public ImportPrepared(IPreparedLocalAssetsWrite write,LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalCharacter character,LocalAssetsSnapshot planned,
-            LocalAssetsStatus status=LocalAssetsStatus.Projected)
+            LocalAssetsStatus status=LocalAssetsStatus.Projected,long? itemUnlockAt=null,bool immediatelyUnlocked=false,ImmutableArray<(byte List,ushort Slot)> unlockedItemSlots=default)
         {
             _write=write;var assets=write.ProposedAssets;var expected=LocalAssetsRules.ProposedGameplayAccount(account,before,character,assets);
             if(!LocalAssetsRules.MatchesMaterialization(before,planned,assets)||!LocalAssetsRules.SameAccountFacts(expected,write.ProposedAccount))
                 throw new InvalidDataException("Prepared gameplay asset change differs from its complete source facts");
             LocalAssetsRules.Validate(assets,write.ProposedAccount);
-            Success=new("LocalAssets",new LocalAssetsOutcome(status,write.ProposedAccount,assets,Apply:true,ApplyAccount:true));
+            Success=new("LocalAssets",new LocalAssetsOutcome(status,write.ProposedAccount,assets,Apply:true,ApplyAccount:true)
+            {
+                ItemUnlockAt=itemUnlockAt,
+                ItemImmediatelyUnlocked=immediatelyUnlocked,
+                UnlockedItemSlots=unlockedItemSlots.IsDefault?[]:unlockedItemSlots
+            });
             _failure=new("LocalAssets",new LocalAssetsOutcome(LocalAssetsStatus.PersistenceFailure,account,before,Reason:"ImportCommit"));
         }
         public CommandEffect? Commit(){try{_write.Commit();return null;}catch(LocalEntryPersistenceException){Dispose();return _failure;}}
@@ -680,7 +721,8 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
         private int _disposed;
         public CommandEffect Success { get; }
         public Prepared(IPreparedLocalAssetsWrite write,LocalAccountSnapshot before,LocalAssetsSnapshot assets,
-            LocalAssetsSnapshot planned,LocalAssetMoveResult? move,LocalAssetsStatus status=LocalAssetsStatus.Moved)
+            LocalAssetsSnapshot planned,LocalAssetMoveResult? move,LocalAssetsStatus status=LocalAssetsStatus.Moved,
+            long? itemUnlockAt=null,bool immediatelyUnlocked=false)
         {
             _write=write;
             // Read and validate every proposed value before the owner may COMMIT.
@@ -690,7 +732,11 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
             if(!LocalAssetsRules.SameAccountFacts(proposedAccount,expected)
                 || !proposedAssets.Current(expected) || !LocalAssetsRules.MatchesMaterialization(assets,planned,proposedAssets))
                 throw new InvalidDataException("Prepared assets differ from the authorized complete container move");
-            Success=new("LocalAssets",new LocalAssetsOutcome(status,proposedAccount,proposedAssets,move,true,true));
+            Success=new("LocalAssets",new LocalAssetsOutcome(status,proposedAccount,proposedAssets,move,true,true)
+            {
+                ItemUnlockAt=itemUnlockAt,
+                ItemImmediatelyUnlocked=immediatelyUnlocked
+            });
             _failure=new("LocalAssets",new LocalAssetsOutcome(LocalAssetsStatus.PersistenceFailure,before,assets,Reason:"Commit"));
         }
         public CommandEffect? Commit()

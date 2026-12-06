@@ -12,6 +12,7 @@ public sealed record LocalBattlePassState(string Season="",bool Certificate=fals
 }
 public sealed record LocalBattlePassReward(uint Template,uint Count,byte Tier);
 public sealed record LocalBattlePassMaximumBonus(int Experience,uint Template,uint Count,uint MailTitle,uint MailBody);
+public sealed record LocalBattlePassCommunityTakeReward(int Threshold,int Experience);
 public sealed record LocalBattlePassDefinition(string ResourceHash,uint Certificate,uint Package,uint BuyCode,
     ImmutableDictionary<int,ImmutableArray<LocalBattlePassReward>> Rewards,ImmutableArray<int> Experience)
 {
@@ -20,6 +21,7 @@ public sealed record LocalBattlePassDefinition(string ResourceHash,uint Certific
     public int DailyMissionCount {get;init;}=6;
     public int WeeklyMissionCount {get;init;}=6;
     public int SeasonMissionCount {get;init;}=30;
+    public bool UsesRepeatMissions=>WeeklyMissionCount==13;
     public LocalBattlePassSchedule Schedule {get;init;}=LocalBattlePassSchedule.Disabled;
     public LocalBattlePassMaximumBonus? MaximumBonus {get;init;}
     public ImmutableDictionary<int,LocalBattlePassMissionDefinition> Missions {get;init;}=ImmutableDictionary<int,LocalBattlePassMissionDefinition>.Empty;
@@ -28,7 +30,17 @@ public sealed record LocalBattlePassDefinition(string ResourceHash,uint Certific
     public ImmutableArray<ImmutableArray<int>> DailyMissionRows {get;init;}=[];
     public ImmutableArray<ImmutableArray<int>> WeeklyMissionRows {get;init;}=[];
     public ImmutableArray<int> SeasonMissionIds {get;init;}=[];
+    public ImmutableArray<int> WeeklyGainableExp {get;init;}=[];
+    public int CommunityGiveRewardExp {get;init;}=10;
+    public ImmutableArray<LocalBattlePassCommunityTakeReward> CommunityTakeRewards {get;init;}=[];
+    public int CeraConsumptionExpPercentage {get;init;}=0;
     public bool MatchesCertificate(uint templateId)=>templateId==Certificate||!AlternateCertificates.IsDefaultOrEmpty&&AlternateCertificates.Contains(templateId);
+    public int WeeklyExpCap(int weekIndex)
+    {
+        if(WeeklyGainableExp.IsDefaultOrEmpty)return int.MaxValue;
+        int clamped=Math.Clamp(weekIndex,0,WeeklyGainableExp.Length-1);
+        return WeeklyGainableExp[clamped];
+    }
 }
 public sealed record LocalBattlePassOffer(LocalBattlePassDefinition Definition,bool Deluxe);
 public sealed record LocalBattlePassClaim(byte Action,byte Tier,int Level);

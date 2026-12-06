@@ -23,6 +23,8 @@ public static class Client110EntryPackets
     public const byte MaximumJob = 16;                    // 0..15 legacy jobs + 16 (110CN Archer)
     public const int TownChangeRequestBytes = 25;         // Native 0x3a3f87a / 0x58b92e9 producer
     public const int Mode0ProfileBytes = 196;             // Native 0x4306452 ReadRaw(0xC4)
+    public const int Mode0PartyFrameOffset = 0x3e;        // Native 0x43075c3 -> 0x14b00135e (U32 main party frame subType==0)
+    public const int Mode0WeaponSkinOffset = 0x6f;        // Native 0x43071e1 -> 0x14b00138f (U32 weapon skin type==4)
     public const int Mode0FameOffset = 0x8a;              // Native 0x4307f4e -> 0x14b0013aa (U32 adventurer fame)
     public const int Mode1HeaderBytes = 61;               // Native 0x4304eef ReadRaw(0x3D)
     public const int Mode1MasteryLevelOffset = 0x02;      // Native 0x430562d -> 0x14b0013ea (U32 mastery level)
@@ -198,6 +200,19 @@ public static class Client110EntryPackets
             .U16(0).U16(0).U16(0).U8(0).Bytes();
     }
 
+    // Native 0x4301949..0x4301960: ecx = reinfFlags >> 1 (level -> [rsi+slot*8+0x24]),
+    // edx = reinfFlags & 1 (isAmplified -> [rsi+slot*4+0x284]).
+    internal static byte EncodeMode0ReinforcementFlags(LocalEquipmentView row)
+    {
+        if (row.Slot <= 11)
+            return 0;
+        byte level = (byte)(row.Reinforcement & 0x1F);
+        bool amplified = row.AmplificationType is >= 1 and <= 4;
+        if (level == 0 && !amplified)
+            return 0;
+        return unchecked((byte)((level << 1) | (amplified ? 1 : 0)));
+    }
+
     // Native 0x4301710 (shared by N2 Mode 0 and N2 Mode 2 Roster):
     // U8(slot) + U32(templateId) + Block(avatarColors) + U8(reinfFlags) + U8(0) + U8(0) + Raw[10](0)
     // + U32(linkedTemplateId) + U32(0) + [if slot==9 && linked>0: Block(linkedRaw)] + U32(0) + U8(0).
@@ -210,7 +225,7 @@ public static class Client110EntryPackets
         writer.U8(row.Slot)
             .U32(row.TemplateId)
             .Block(row.AvatarColors)
-            .U8(row.Slot == 12 ? unchecked((byte)(row.Reinforcement << 1)) : (byte)0)
+            .U8(EncodeMode0ReinforcementFlags(row))
             .U8(0)
             .U8(0)
             .Raw(new byte[10])
@@ -563,6 +578,10 @@ public static class Client110EntryPackets
             byte[] adv = CharacterEncoding.GetBytes(adventureName);
             if (adv.Length is > 0 and <= 16) adv.CopyTo(raw, 41);
         }
+        if (character.PartyFrameId != 0)
+            BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0PartyFrameOffset, 4), character.PartyFrameId);
+        if (character.WeaponSkinId != 0)
+            BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0WeaponSkinOffset, 4), character.WeaponSkinId);
         BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0FameOffset, 4), character.Fame);
 
         var worn = Equipment(character);

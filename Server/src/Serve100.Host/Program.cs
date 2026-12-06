@@ -116,6 +116,7 @@ public static partial class Program
             var testModules=builder.Configuration.GetSection("TestModules").Get<TestModuleOptions>() ?? new();testModules.Validate(options);
             var gameplay=builder.Configuration.GetSection("Gameplay").Get<LocalEntryOptions>() ?? new();gameplay.Validate(testModules.CounterEnabled,options);
             LocalFixedExpirationPolicy.DisableFixedExpirations=gameplay.DisableFixedExpirations;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=options.Client110BridgeEnabled&&gameplay.DisableFixedExpirations;
             LocalFixedExpirationPolicy.ExtendFixedExpirationsOnWire=options.Client110BridgeEnabled&&gameplay.DisableFixedExpirations;
             builder.Services.AddSingleton(gameplay);
             bool cloudEnabled=string.Equals(Environment.GetEnvironmentVariable("S9A1_CLOUD_ENABLED"),"true",StringComparison.OrdinalIgnoreCase);
@@ -182,39 +183,95 @@ public static partial class Program
                 log.LogInformation("ServerRunStarting {RunId} {EventsPath} {HostPath}",runtimeLog!.RunId,runtimeLog.EventsPath,typeof(Program).Assembly.Location);
                 log.LogInformation("StartupBootstrap Milliseconds={Milliseconds}",Math.Round(bootstrapClock.Elapsed.TotalMilliseconds,2));
                 var servicesClock=System.Diagnostics.Stopwatch.StartNew();
+                // 先单次打开 PVF 与准备缓存，再并行预热互不依赖的 DI 单例，避免 20+ 个目录在构造期串行排队。
+                _=host.Services.GetRequiredService<PvfResourceProvider>().Probe(probe);
+                if (gameplay.LocalAccountEnabled)
+                {
+                    Action Timed(string label, Action work) => () =>
+                    {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        work();
+                        if (sw.ElapsedMilliseconds >= 500)
+                            log.LogInformation("StartupServicePrewarm Name={Name} Milliseconds={Milliseconds}", label, Math.Round(sw.Elapsed.TotalMilliseconds, 2));
+                    };
+                    var prewarmActions = new List<Action>
+                    {
+                        Timed("LegionBakal", () => _ = host.Services.GetService<Client110LegionBakalCatalog>()),
+                        Timed("BakalRaidOptions", () => _ = host.Services.GetService<Client110BakalRaidOptions>()),
+                        Timed("WeiyangGround", () => _ = host.Services.GetService<LocalWeiyangGroundRules>()),
+                        Timed("AradConquest", () => _ = host.Services.GetService<LocalAradConquestService>()),
+                        Timed("DamageFont", () => _ = host.Services.GetService<LocalDamageFontCatalog>()),
+                        Timed("EpicDesign", () => _ = host.Services.GetService<LocalEpicDesignCatalog>()),
+                        Timed("AdventureDirectory", () => _ = host.Services.GetService<LocalAdventureDirectory>()),
+                    };
+                    if (gameplay.RaidLobbiesEnabled)
+                    {
+                        prewarmActions.Add(Timed("LegacyRaids", () =>
+                        {
+                            _ = host.Services.GetService<LocalRaidStageCatalog>();
+                            _ = host.Services.GetService<LocalRaidDungeonCatalog>();
+                            _ = host.Services.GetService<ILocalRaidSourceRewardCatalog>();
+                            _ = host.Services.GetService<ILocalRaidBiddingSourceCatalog>();
+                            _ = host.Services.GetService<ILocalRaidLobbyCatalog>();
+                        }));
+                    }
+                    if (options.Client110BridgeEnabled)
+                    {
+                        prewarmActions.Add(Timed("110Achievement", () => _ = host.Services.GetService<Client110AchievementSupport>()));
+                        prewarmActions.Add(Timed("110AdventureCollection", () => _ = host.Services.GetService<Client110AdventureCollectionSupport>()));
+                        prewarmActions.Add(Timed("110MonsterCollection", () => _ = host.Services.GetService<Client110MonsterCollectionSupport>()));
+                        prewarmActions.Add(Timed("110AradGabriel", () => _ = host.Services.GetService<LocalAradGabrielSupport>()));
+                        prewarmActions.Add(Timed("110Return", () => _ = host.Services.GetService<Client110ReturnSupport>()));
+                        prewarmActions.Add(Timed("110CardLottery", () => _ = host.Services.GetService<Client110CardLotterySupport>()));
+                        prewarmActions.Add(Timed("110Attendance", () => _ = host.Services.GetService<Client110AttendanceEventsSupport>()));
+                        prewarmActions.Add(Timed("110GrowthSupport", () => _ = host.Services.GetService<Client110GrowthSupportSupport>()));
+                        prewarmActions.Add(Timed("110ExchangePayment", () => _ = host.Services.GetService<Client110ExchangePaymentItemSupport>()));
+                        prewarmActions.Add(Timed("110MainMission", () => _ = host.Services.GetService<Client110MainMissionSupport>()));
+                    }
+                    Parallel.Invoke(new ParallelOptions { MaxDegreeOfParallelism = 4 }, prewarmActions.ToArray());
+                }
                 _=host.Services.GetServices<IHostedService>().ToArray();
                 log.LogInformation("StartupPhase Phase={Phase} Milliseconds={Milliseconds}","ServiceConstruction",Math.Round(servicesClock.Elapsed.TotalMilliseconds,2));
                 var loading=host.Services.GetRequiredService<PvfResourceProvider>().StartupMilliseconds;
                 log.LogInformation("StartupResourceOpen ArchiveMilliseconds={ArchiveMilliseconds} ParsedCacheMilliseconds={ParsedCacheMilliseconds} TextCacheMilliseconds={TextCacheMilliseconds} Parallel=true",
                     Math.Round(loading.Archive,2),Math.Round(loading.ParsedCache,2),Math.Round(loading.TextCache,2));
-                if (host.Services.GetService<Client110AchievementSupport>()?.Catalog is { } achievements)
+                var client110InitTemplates = host.Services.GetService<LocalPvfItemTemplates>();
+                var achievements = host.Services.GetService<Client110AchievementSupport>()?.Catalog;
+                var advCollection = host.Services.GetService<Client110AdventureCollectionSupport>()?.Catalog;
+                var monsterCollection = host.Services.GetService<Client110MonsterCollectionSupport>()?.Catalog;
+                var aradGabriel = host.Services.GetService<LocalAradGabrielSupport>()?.Catalog is { Enabled: true } gabriel ? gabriel : null;
+                if (client110InitTemplates is not null)
                 {
-                    var templates = host.Services.GetRequiredService<LocalPvfItemTemplates>();
-                    templates.Prepare(achievements.Definitions.SelectMany(row => row.Tiers)
-                        .Concat(achievements.Categories.SelectMany(row => row.Tiers))
-                        .SelectMany(tier => tier.Rewards).Where(reward => reward.Kind == 9).Select(reward => reward.ItemId).Distinct());
-                    host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110Achievements(achievements, templates.Get);
+                    var bulkIds = new List<uint>();
+                    if (achievements is not null)
+                        bulkIds.AddRange(achievements.Definitions.SelectMany(row => row.Tiers)
+                            .Concat(achievements.Categories.SelectMany(row => row.Tiers))
+                            .SelectMany(tier => tier.Rewards).Where(reward => reward.Kind == 9).Select(reward => reward.ItemId));
+                    if (advCollection is not null)
+                        bulkIds.AddRange(advCollection.Cards.Groups.Values.Concat(advCollection.Equips.Groups.Values)
+                            .SelectMany(group => group.ItemRewards).Select(reward => reward.ItemId));
+                    if (monsterCollection is not null)
+                        bulkIds.AddRange(monsterCollection.Groups.Values
+                            .SelectMany(group => group.Rewards).Select(step => step.ItemId));
+                    if (aradGabriel is not null)
+                        bulkIds.AddRange(aradGabriel.Offers.Select(offer => offer.ItemId));
+                    if (bulkIds.Count > 0)
+                        client110InitTemplates.Prepare(bulkIds);
                 }
-                if (host.Services.GetService<Client110AdventureCollectionSupport>()?.Catalog is { } advCollection)
+                if (achievements is not null)
+                    host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110Achievements(achievements, client110InitTemplates!.Get);
+                if (advCollection is not null)
+                    host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110AdventureCollection(advCollection, client110InitTemplates!.Get);
+                if (monsterCollection is not null)
+                    host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110MonsterCollection(monsterCollection, client110InitTemplates!.Get);
+                if (host.Services.GetService<Client110SkinStorageCatalog>() is { } skinStorageCatalog)
                 {
-                    var templates = host.Services.GetRequiredService<LocalPvfItemTemplates>();
-                    templates.Prepare(advCollection.Cards.Groups.Values.Concat(advCollection.Equips.Groups.Values)
-                        .SelectMany(group => group.ItemRewards).Select(reward => reward.ItemId).Distinct());
-                    host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110AdventureCollection(advCollection, templates.Get);
+                    skinStorageCatalog.Prepare();
+                    host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110SkinStorage(
+                        skinStorageCatalog, host.Services.GetService<ILocalTownRoutes>());
                 }
-                if (host.Services.GetService<Client110MonsterCollectionSupport>()?.Catalog is { } monsterCollection)
-                {
-                    var templates = host.Services.GetRequiredService<LocalPvfItemTemplates>();
-                    templates.Prepare(monsterCollection.Groups.Values
-                        .SelectMany(group => group.Rewards).Select(step => step.ItemId).Distinct());
-                    host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110MonsterCollection(monsterCollection, templates.Get);
-                }
-                if (host.Services.GetService<LocalAradGabrielSupport>()?.Catalog is { Enabled: true } aradGabriel)
-                {
-                    var templates = host.Services.GetRequiredService<LocalPvfItemTemplates>();
-                    templates.Prepare(aradGabriel.Offers.Select(offer => offer.ItemId).Distinct());
-                    host.Services.GetRequiredService<MySqlStateStore>().InitializeAradGabriel(aradGabriel, templates.Get);
-                }
+                if (aradGabriel is not null)
+                    host.Services.GetRequiredService<MySqlStateStore>().InitializeAradGabriel(aradGabriel, client110InitTemplates!.Get);
                 if (host.Services.GetService<Client110ReturnSupport>()?.Catalog is { } returnCatalog)
                     await host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110ReturnAsync(returnCatalog, cloudEnabled, default);
                 if (host.Services.GetService<Client110CardLotterySupport>()?.Catalog is { } cardLotteryCatalog)
@@ -229,6 +286,10 @@ public static partial class Program
                     ];
                     commerce?.PrepareGiftBoxes(lotteryBoxes, templates);
                     host.Services.GetRequiredService<MySqlStateStore>().SetClient110CardLotteryCatalog(cardLotteryCatalog);
+                }
+                if (host.Services.GetService<Client110ExchangePaymentItemSupport>()?.Catalog is { } exchangePaymentItemCatalog)
+                {
+                    host.Services.GetRequiredService<MySqlStateStore>().SetClient110ExchangePaymentItemCatalog(exchangePaymentItemCatalog);
                 }
                 if (host.Services.GetService<Client110MainMissionSupport>()?.Catalog is { } mainMission)
                 {

@@ -11,7 +11,7 @@ internal static class LocalPvfActionSourceAcquisition
         "name","explain","explain detail","flavor text","grade","rarity","usable job","/usable job",
         "attach type","minimum level","stack limit","usable period","expiration date","daily delete item","weekly delete item","fatiguetime monthly delete",
         "icon","icon mark","icon marks","/icon marks","field image","move wav","stackable type","action type","/action type","use action packet",
-        "action type etc reference","/action type etc reference","type","group",
+        "action type etc reference","/action type etc reference","type","group","/group",
         "action usable place","/action usable place","need material","/need material","daily purchase limit","purchase limit","/purchase limit",
         "string data","/string data","int data","/int data","stackable action limit indexes","/stackable action limit indexes","cool time","cooltime group",
         "item category","/item category","price","value"
@@ -32,7 +32,9 @@ internal static class LocalPvfActionSourceAcquisition
             ||!int.TryParse(groups[0].Value,NumberStyles.None,CultureInfo.InvariantCulture,out int groupIndex)||groupIndex<=0)
             throw new InvalidDataException("Action source etc reference block is invalid");
         int sIdx=Array.IndexOf(fields,starts[0]),tIdx=Array.IndexOf(fields,types[0]),gIdx=Array.IndexOf(fields,groups[0]),eIdx=Array.IndexOf(fields,ends[0]);
-        if(tIdx!=sIdx+1||gIdx!=sIdx+2||eIdx!=sIdx+3)
+        bool validLayout=tIdx==sIdx+1&&gIdx==sIdx+2
+            &&(eIdx==sIdx+3||(eIdx==sIdx+4&&fields[sIdx+3].Name=="/group"&&fields[sIdx+3].Value.Length==0));
+        if(!validLayout)
             throw new InvalidDataException("Action source etc reference block layout is invalid");
         return groupIndex;
     }
@@ -210,7 +212,7 @@ internal static class LocalPvfActionSourceAcquisition
     private static bool RequireClient110Background(GiftResourceScript script)
     {
         string[] fields=["name","name2","explain","flavor text","grade","rarity","usable job","/usable job",
-            "attach type","minimum level","weight","icon","icon mark","field image","stack limit","stackable type","move wav",
+            "attach type","minimum level","weight","icon","icon mark","icon marks","/icon marks","field image","stack limit","stackable type","move wav",
             "expiration date","action type","/action type","action expiration info","action usable place","/action usable place",
             "need material","/need material","item category","/item category","purchase limit","/purchase limit"];
         if(script.Fields.FirstOrDefault(field=>!fields.Contains(field.Name,StringComparer.Ordinal)) is {} unsupported)
@@ -221,7 +223,7 @@ internal static class LocalPvfActionSourceAcquisition
         if(!action.Success||!ushort.TryParse(action.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out ushort id)||id>short.MaxValue
             ||script.Section("attach type")!="`[account]`"||script.Section("minimum level")!="1"||Block(script,"usable job",true)!="`[all]`"
             ||script.Section("stackable type")!="`[waste]` 0"||script.Section("action expiration info")!="`[unlimit]`"
-            ||!Regex.IsMatch(Block(script,"action usable place",true),@"\A`\[(?:village|seria room)\]`(?:\s+`\[(?:village|seria room)\]`)*\z"))
+            ||!Regex.IsMatch(Block(script,"action usable place",true),@"\A`\[(?:village|seria room|dont use assult)\]`(?:\s+`\[(?:village|seria room|dont use assult)\]`)*\z"))
             throw new InvalidDataException("110CN background requires a permanent, account-bound town unlock");
         if(Block(script,"item category") is not ("" or "`event`")
             ||script.Fields.Any(field=>field.Name=="field image"&&!Regex.IsMatch(field.Value,@"\A`[^\x60\r\n]+\.img`\s+[0-9]+\z")))

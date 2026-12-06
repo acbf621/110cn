@@ -69,7 +69,7 @@ public static class LocalBuffRegistrationRules
     private static IEnumerable<Source> Sources(LocalCharacter character,LocalAssetsSnapshot assets,long now)
     {
         foreach(var row in LocalItemRules.All(assets))
-            if(row.Location is 0 or 3&&row.Template.Kind is LocalItemKind.Weapon or LocalItemKind.Equipment
+            if(row.Location is 0 or 2 or 3&&row.Template.Kind is LocalItemKind.Weapon or LocalItemKind.Equipment
                 &&row.Template.WornSlot is >=12 and <PartCount
                 &&(row.Template.Kind==LocalItemKind.Weapon||row.Template.WornSlotIsNative)
                 &&(row.Attributes.ExpiresAt is null||row.Attributes.ExpiresAt>now))

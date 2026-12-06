@@ -62,6 +62,8 @@ internal static class Client110TransportTests
         yield return ("110CN bridge real TCP loopback channel 127.0.0.1 and encrypted game 127.0.0.2 handshake", RealTcp110BridgeHandshake);
         yield return ("110CN bridge full encrypted TCP flow from login to Seria room, town walk, room return and reconnect", RealTcp110BridgeFullTownFlow);
         yield return ("110CN bridge gameplay routes isolate legacy 100-cap decorators while keeping entry and client reports", BridgeRoutesIsolateLegacy100Decorators);
+        yield return ("Send pump coalesces duplicate remote NOTI 22 move frames and enforces outbound byte budget & timeout bounds", SendPumpMoveCoalescingAndBudgetBounds);
+        yield return ("Online daily 06:00 UTC+8 fatigue reset computes exact wake delay, emits 11B N36 in town and defers inside dungeon", OnlineDailyFatigueResetAcross0600Boundary);
     }
 
     private static Task GoldenCipherVectors()
@@ -1104,6 +1106,118 @@ internal static class Client110TransportTests
         _ = new RouteRegistry(routes);
         Check.Equal(routes.Length, keys.Count);
         return Task.CompletedTask;
+    }
+
+    private static Task SendPumpMoveCoalescingAndBudgetBounds()
+    {
+        // 1) 同远端 actorId 的连续 NOTI 22 移动帧仅保留最新坐标；不同 actorId 及其他通知保序保留。
+        byte[] moveA1 = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalEntryPackets.PositionOpcode, 0, LocalEntryPackets.Position(10, 100, 200, 1));
+        byte[] moveB1 = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalEntryPackets.PositionOpcode, 0, LocalEntryPackets.Position(20, 300, 400, 2));
+        byte[] otherN6 = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 6, 0, LocalSocialPresencePackets.Remove(30));
+        byte[] moveA2 = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalEntryPackets.PositionOpcode, 0, LocalEntryPackets.Position(10, 150, 210, 3));
+        byte[] moveA3 = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalEntryPackets.PositionOpcode, 0, LocalEntryPackets.Position(10, 180, 220, 4));
+        byte[] moveB2 = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalEntryPackets.PositionOpcode, 0, LocalEntryPackets.Position(20, 350, 410, 5));
+
+        var frames = new List<byte[]> { moveA1, moveB1, otherN6, moveA2, moveA3, moveB2 };
+        int removed = TcpServer.CoalesceTownMoveFramesForTest(frames);
+        Check.Equal(3, removed);
+        Check.Equal(3, frames.Count);
+        Check.Bytes(otherN6, frames[0]);
+        Check.Bytes(moveA3, frames[1]);
+        Check.Bytes(moveB2, frames[2]);
+
+        // 2) ServerOptions 出站字节预算与写超时边界校验。
+        var ok = new ServerOptions { MaxOutboundPendingBytes = 2 * 1024 * 1024, SendWriteTimeoutMilliseconds = 5000 };
+        ok.Validate();
+        Check.Throws<InvalidOperationException>(() => new ServerOptions { MaxOutboundPendingBytes = 512 }.Validate());
+        Check.Throws<InvalidOperationException>(() => new ServerOptions { SendWriteTimeoutMilliseconds = -1 }.Validate());
+        Check.Throws<InvalidOperationException>(() => new ServerOptions { SendWriteTimeoutMilliseconds = 60001 }.Validate());
+        return Task.CompletedTask;
+    }
+
+    private static async Task OnlineDailyFatigueResetAcross0600Boundary()
+    {
+        // 1) UTC+8 06:00 倒计时边界：05:59:59 剩 1s；06:00:00 剩 24h；06:00:01 剩 23h59m59s。
+        var before6 = new DateTimeOffset(2026, 12, 6, 5, 59, 59, TimeSpan.FromHours(8));
+        var at6 = new DateTimeOffset(2026, 12, 6, 6, 0, 0, TimeSpan.FromHours(8));
+        var after6 = new DateTimeOffset(2026, 12, 6, 6, 0, 1, TimeSpan.FromHours(8));
+        Check.Equal(TimeSpan.FromSeconds(1), LocalProgressionRules.TimeUntilNextDailyReset(before6));
+        Check.Equal(TimeSpan.FromHours(24), LocalProgressionRules.TimeUntilNextDailyReset(at6));
+        Check.Equal(TimeSpan.FromHours(24) - TimeSpan.FromSeconds(1), LocalProgressionRules.TimeUntilNextDailyReset(after6));
+
+        // 2) 城镇就绪态跨过 06:00：自动触发心跳日切并下发 110CN 11B N36（fatigueUsed=0, limit=156）。
+        LocalAccountSnapshot refreshedAccount = null!;
+        LocalAssetsSnapshot refreshedAssets = null!;
+        await using var session = new GameSession(16, new DailyFatigueTestExecutor(cmd =>
+        {
+            if (cmd is SeedDailyState s)
+                return new CommandEffect("Seed", new SeedDailyOutcome(s.Account, s.Assets, s.Channel, s.Dungeon));
+            if (cmd is LocalHeartbeatCommand { FatigueCharacter: not null })
+                return new CommandEffect("LocalDailyFatigue", new LocalEntryOutcome(LocalEntryStatus.Heartbeat, refreshedAccount, true)
+                {
+                    RefreshedFatigueAssets = refreshedAssets
+                });
+            throw new InvalidOperationException("Unexpected command: " + cmd);
+        }));
+        var (baseAcc, baseAssets) = Client110ItemsAndGrowthTests.BuildTownSessionState(session.Id, []);
+        var tiredChar = baseAcc.Selected! with
+        {
+            Gameplay = baseAcc.Selected!.Gameplay with
+            {
+                Progression = baseAcc.Selected!.Gameplay.Progression with { Fatigue = 42, FatigueLimit = 156, FatigueDay = 20261205 }
+            }
+        };
+        var tiredAcc = baseAcc with { Selected = tiredChar, Characters = [tiredChar] };
+        var freshChar = tiredChar with
+        {
+            Gameplay = tiredChar.Gameplay with
+            {
+                Progression = LocalProgressionRules.RefreshFatigue(tiredChar.Gameplay.Progression, after6)
+            }
+        };
+        refreshedAccount = tiredAcc with { Selected = freshChar, Characters = [freshChar] };
+        refreshedAssets = baseAssets;
+        var townChannel = new LocalChannelState(LocalChannelKind.Town, true, new(38, 1, 450, 234, 5));
+
+        // 副本中不触发日切，安全让位返回 false。
+        var dummyRun = new LocalDungeonState(session.Id, 1, tiredChar.Id, LocalDungeonPhase.Ready, 1, []);
+        await session.SubmitAsync(new SeedDailyState(tiredAcc, baseAssets, townChannel, dummyRun), CancellationToken.None);
+        var sent = new List<WirePacket>();
+        var ctx = new RouteContext(session, (raw, _) =>
+        {
+            sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask)
+        { Client110Bridge = true };
+        bool inDungeonResult = await LocalFatigueItemModule.TryAutoRefreshOnlineDailyFatigueAsync(ctx, after6, CancellationToken.None);
+        Check.True(!inDungeonResult, "Online daily reset must defer while in dungeon");
+        Check.Equal(0, sent.Count);
+
+        // 回到城镇就绪态（含 LocalDungeonPhase.Idle）后：立即日切并推送 11B N36（fatigueUsed=0, fatigueLimit=156）。
+        await session.SubmitAsync(new SeedDailyState(tiredAcc, baseAssets, townChannel, LocalDungeonState.Empty), CancellationToken.None);
+        bool inTownResult = await LocalFatigueItemModule.TryAutoRefreshOnlineDailyFatigueAsync(ctx, after6, CancellationToken.None);
+        Check.True(inTownResult, "Online daily reset must complete in ready town");
+        Check.Equal(1, sent.Count);
+        Check.Equal((byte)0, sent[0].Class);
+        Check.Equal((ushort)36, sent[0].Opcode);
+        Check.Equal(11, sent[0].Body.Length);
+        Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(sent[0].Body.AsSpan(0, 2)));
+        Check.Equal((ushort)156, BinaryPrimitives.ReadUInt16LittleEndian(sent[0].Body.AsSpan(2, 2)));
+    }
+
+    private sealed record SeedDailyState(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalChannelState Channel, LocalDungeonState? Dungeon) : SessionCommand;
+    private sealed record SeedDailyOutcome(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalChannelState Channel, LocalDungeonState? Dungeon) : IModuleOutcome
+    {
+        public string Status => "Seeded";
+        public System.Collections.Immutable.ImmutableArray<IModuleState> StateChanges =>
+            Dungeon is null
+                ? [Account, Assets, Channel]
+                : [Account, Assets, Channel, Dungeon];
+    }
+    private sealed class DailyFatigueTestExecutor(Func<SessionCommand, CommandEffect> run) : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+            => ValueTask.FromResult(run(command));
     }
 
     private sealed class SingleEntryServiceProvider(LocalEntryModule entry) : IServiceProvider

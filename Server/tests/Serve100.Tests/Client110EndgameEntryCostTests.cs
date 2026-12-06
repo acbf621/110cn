@@ -31,6 +31,8 @@ public static class Client110EndgameEntryCostTests
             StormWrathWeeklyGuidePacket);
         yield return ("110CN Legion (30 PL) and Advanced Dungeons (30/60 PL, free-fatigue White Ocean ticket 10347350, optional ticket priority) debit atomically",
             LegionAndAdvancedDungeonAdmissionFlow);
+        yield return ("110CN Seria unlimited 156 fatigue potion (490000031) refills any non-full fatigue to 156 while rejecting full fatigue and preserving 100-cap",
+            Seria156FatigueRefillsAnyNonFullFatigueInClient110);
     }
 
     private static Task SpecialGuidePvfDifficultyRoutes()
@@ -402,6 +404,108 @@ public static class Client110EndgameEntryCostTests
     {
         if (Environment.GetEnvironmentVariable("DNF110_SERIA_FATIGUE_CANDIDATE") is { Length: > 0 } candidate)
             yield return ("110CN candidate Seria 156 potion buys for one gold and restores fatigue twice", () => SeriaFatiguePurchaseAndUse(candidate));
+    }
+
+    private static Task Seria156FatigueRefillsAnyNonFullFatigueInClient110()
+    {
+        var now = new DateTimeOffset(2026, 12, 5, 15, 30, 0, TimeSpan.Zero);
+        long nowMs = now.ToUnixTimeMilliseconds();
+        var towns = new SeriaFatigueTestTowns();
+        var seriaTpl = new LocalItemTemplate(490000031u, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 100, 0, 1, ushort.MaxValue, SampleHash);
+        var seriaDef = new LocalFatigueItemDefinition(seriaTpl, 156, 110, 0, null, ["village", "seria room"]) { DailyLimit = 0 };
+        var smallTpl = new LocalItemTemplate(490000099u, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 100, 0, 1, ushort.MaxValue, SampleHash);
+        var smallDef = new LocalFatigueItemDefinition(smallTpl, 30, 110, 0, null, ["village", "seria room"]) { DailyLimit = 0 };
+
+        (LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) MakeState(ushort fatigue, LocalItemTemplate tpl)
+        {
+            var item = new LocalItemAsset(Guid.NewGuid(), tpl, 5, 0, 65, new(0, 0), ImmutableArray.Create(new byte[119]), []);
+            var (acc, assets) = CreateAccountAndAssets(Guid.NewGuid(), 2026, "SeriaFatigueHero", fatigue: fatigue, items: [item]);
+            var ch = acc.Selected! with
+            {
+                Town = 1,
+                Area = 0,
+                X = 100,
+                Y = 200,
+                Gameplay = acc.Selected.Gameplay with
+                {
+                    Progression = acc.Selected.Gameplay.Progression with
+                    {
+                        Fatigue = fatigue,
+                        FatigueDay = LocalProgressionRules.DayKey(now)
+                    }
+                }
+            };
+            return (acc with { Selected = ch, Characters = [ch] }, assets);
+        }
+
+        bool savedFlag = LocalFixedExpirationPolicy.DisableFixedExpirations;
+        try
+        {
+            // 1) 110CN 运行时：0 / 80 / 155 疲劳均可吃 490000031 直接补满至 156；156 满疲劳仍拒绝
+            LocalFixedExpirationPolicy.DisableFixedExpirations = true;
+            foreach (ushort startFatigue in new ushort[] { 0, 80, 155 })
+            {
+                var (acc, assets) = MakeState(startFatigue, seriaTpl);
+                var plan = LocalFatigueItemRules.Plan(acc, assets, new LocalFatigueItemCommand(1, 65, 0), seriaDef, towns, nowMs);
+                Check.Equal((ushort)156, plan.Character.Gameplay.Progression.Fatigue);
+                Check.Equal(4u, CountItem(plan.Assets, 490000031u));
+            }
+            {
+                var (fullAcc, fullAssets) = MakeState(156, seriaTpl);
+                Check.Throws<InvalidDataException>(() =>
+                    LocalFatigueItemRules.Plan(fullAcc, fullAssets, new LocalFatigueItemCommand(2, 65, 0), seriaDef, towns, nowMs));
+            }
+            // 普通 30 点药在 140 疲劳时仍保持溢出拒绝
+            {
+                var (acc140, assets140) = MakeState(140, smallTpl);
+                Check.Throws<InvalidDataException>(() =>
+                    LocalFatigueItemRules.Plan(acc140, assets140, new LocalFatigueItemCommand(3, 65, 0), smallDef, towns, nowMs));
+            }
+
+            // 2) 100 级运行时零回归：非 0 疲劳吃 156 药仍严格拒绝溢出
+            LocalFixedExpirationPolicy.DisableFixedExpirations = false;
+            {
+                var (acc80, assets80) = MakeState(80, seriaTpl);
+                Check.Throws<InvalidDataException>(() =>
+                    LocalFatigueItemRules.Plan(acc80, assets80, new LocalFatigueItemCommand(4, 65, 0), seriaDef, towns, nowMs));
+            }
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations = savedFlag;
+        }
+
+        // 3) 若存在离线生成的 110CN 候选 Script.pvf，使用真实服务端 PVF 解析器验穿赛丽亚商店 1 金币上架与 490000031 属性
+        const string candidatePvf = @"C:\Games\110CN\candidates\seria-fatigue-20261205\Script.pvf";
+        const string profilePath = @"C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json";
+        if (File.Exists(candidatePvf) && File.Exists(profilePath))
+        {
+            using var pvf = new PvfResourceProvider(candidatePvf, profilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
+            string shopText = pvf.ReadText("itemshop/(r)equipmentshop7.shp", 262144);
+            for (byte job = 0; job <= 16; job++)
+                Check.True(LocalPvfNpcShopCatalog.ParseProducts(shopText, job, null, isClient110: true).Contains(490000031u),
+                    $"Candidate Seria shop missing 490000031 for job {job}");
+            var commerce = new LocalCommerceCatalog(pvf);
+            commerce.Prepare();
+            var templates = new LocalPvfItemTemplates(pvf);
+            var parsed = templates.GetFatigueItem(490000031u)
+                ?? throw new InvalidDataException("Candidate 490000031 fatigue definition failed to parse");
+            Check.Equal((ushort)156, parsed.Amount);
+            Check.Equal((byte)0, parsed.DailyLimit);
+            Check.Equal(0u, parsed.CooldownMilliseconds);
+            Check.True(parsed.ConsumeSource && parsed.UsablePlaces.Contains("seria room") && parsed.UsablePlaces.Contains("village"));
+            var (heroAcc, _) = MakeState(0, parsed.Template);
+            Check.Equal(1u, commerce.ResolveNpc(heroAcc.Selected!, 2, 15, 490000031u).UnitPrice);
+        }
+        return Task.CompletedTask;
+    }
+
+    private sealed class SeriaFatigueTestTowns : ILocalTownRoutes
+    {
+        public bool IsRoom(ushort town, ushort area) => town == 1 && area == 0;
+        public bool AllowsPosition(ushort town, ushort area, byte level, ushort x, ushort y) => town == 1 && area == 0;
+        public bool AllowsTransition(LocalTownPoint from, LocalTownPoint to, byte level) => true;
+        public LocalTownPoint? RoomExit(ushort town, ushort area, byte level) => null;
     }
 
     private static async Task SeriaFatiguePurchaseAndUse(string candidate)

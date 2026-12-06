@@ -108,16 +108,27 @@ public static partial class Program
             builder.Services.AddSingleton<IClient110MonsterCollectionStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton(sp => Client110MonsterCollectionSupport.Load(sp.GetRequiredService<PvfResourceProvider>()));
             builder.Services.AddSingleton<IClient110ItemDictionaryBookmarkStore>(sp => sp.GetRequiredService<MySqlStateStore>());
+            builder.Services.AddSingleton<IClient110SkinStorageStore>(sp => sp.GetRequiredService<MySqlStateStore>());
+            builder.Services.AddSingleton(sp => new Client110SkinStorageCatalog(sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
+            builder.Services.AddSingleton<IClient110SkinStorageCatalog>(sp => sp.GetRequiredService<Client110SkinStorageCatalog>());
             builder.Services.AddSingleton<ILocalAradGabrielStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton(sp => LocalAradGabrielSupport.Load(sp.GetRequiredService<PvfResourceProvider>()));
             builder.Services.AddSingleton(sp => Client110ReturnSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>(),
                 sp.GetRequiredService<Client110FameCatalog>(), sp.GetService<ILocalCollectBoxes>()));
             builder.Services.AddSingleton<IClient110CardLotteryStore>(sp => sp.GetRequiredService<MySqlStateStore>());
+            builder.Services.AddSingleton<IClient110AttendanceEventsStore>(sp => sp.GetRequiredService<MySqlStateStore>());
+            builder.Services.AddSingleton<IClient110GrowthSupportStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110DungeonAndLifeStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110AdvancedDungeonStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110AccountFriendStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton(sp => Client110CardLotterySupport.Load(
+                sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
+            builder.Services.AddSingleton(sp => Client110AttendanceEventsSupport.Load(
+                sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
+            builder.Services.AddSingleton(sp => Client110GrowthSupportSupport.Load(
+                sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
+            builder.Services.AddSingleton(sp => Client110ExchangePaymentItemSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
         }
         if (bridge110 && gameplay.LocalAccountEnabled)
@@ -245,7 +256,8 @@ public static partial class Program
             builder.Services.AddSingleton(sp=>
             {
                 sp.GetRequiredService<LocalWeiyangAssetCatalog>().Prepare();
-                sp.GetRequiredService<LocalWeiyangRuntimeCatalog>().Prepare();
+                if(!bridge110)
+                    sp.GetRequiredService<LocalWeiyangRuntimeCatalog>().Prepare();
                 return new LocalWeiyangGroundRules(sp.GetRequiredService<ILocalWeiyangDungeonCatalog>(),
                     sp.GetRequiredService<ILocalWeiyangRuntimeCatalog>(),sp.GetRequiredService<ILocalWeiyangOddCatalog>(),sp.GetRequiredService<ILocalWeiyangAssetCatalog>());
             });

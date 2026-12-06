@@ -109,7 +109,7 @@ public static class LocalQualityBoxRules
                 throw new InvalidDataException("Silver quality box requires its declared equipment types, level1..100 and non-mythology rarity");
         }
         foreach(var row in new[]{source,target})
-            if(row.Attributes.ExpiresAt is {} end&&end<=now||row.Template.ResourceExpiration is {} resourceEnd&&resourceEnd<=now)
+            if(LocalFixedExpirationPolicy.IsExpired(row,now))
                 throw new InvalidDataException("Quality box source or target has expired");
         if(RequiredRarity(source.Template.TemplateId) is {} rarity)
         {

@@ -52,8 +52,7 @@ public static class LocalPetGrowthRules
         if(target.Template.ResourceHash!=definition.Pet.EquipmentHash||target.Template.Kind!=LocalSpecialItemKind.Pet
             ||pet.NativeSerial==0||pet.ModeFlag!=0||pet.Evolution!=0||pet.EvolutionProgress!=0||pet.Level<1
             ||pet.Level>=definition.Pet.MaximumLevel||(!isClient110&&pet.Level!=Level(definition,pet.Exp,false))
-            ||target.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000
-            ||target.Template.ResourceExpiration is {} end&&end<=now/1000)return null;
+            ||LocalFixedExpirationPolicy.IsExpired(target,now/1000))return null;
         // A live, resource-matched clock is required; a paused or stale clock
         // must not turn an obsolete integer satiety value into growth eligibility.
         var activeClock=pet.SatietyClock;

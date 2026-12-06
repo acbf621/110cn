@@ -50,10 +50,61 @@ public static class LocalBattlePassCatalog
                 throw new InvalidDataException("Battle Pass maximum-level reward is incomplete");
             maximumBonus=new((int)bonus[0],(uint)bonus[1],(uint)bonus[2],(uint)bonus[3],(uint)bonus[4]);
         }
+        ImmutableArray<int> weeklyGainableExp=[];
+        int communityGiveExp=10;
+        ImmutableArray<LocalBattlePassCommunityTakeReward> communityTakeRewards=[];
+        int ceraConsumptionPercent=0;
+        if(isClient110)
+        {
+            if(text.Contains("[weekly gainable exp]",StringComparison.Ordinal))
+            {
+                var pairs=CommerceResourceTexts.Numbers(CommerceResourceTexts.Section(text,"weekly gainable exp"));
+                if(pairs.Length>=2&&pairs.Length%2==0)
+                {
+                    var byWeek=new SortedDictionary<int,int>();
+                    for(int i=0;i<pairs.Length;i+=2)
+                    {
+                        int wk=(int)pairs[i];
+                        int cap=(int)pairs[i+1];
+                        if(wk>=0&&cap>0)byWeek[wk]=cap;
+                    }
+                    if(byWeek.Count>0)weeklyGainableExp=byWeek.Values.ToImmutableArray();
+                }
+            }
+            if(text.Contains("[community give reward exp]",StringComparison.Ordinal))
+            {
+                var give=CommerceResourceTexts.Numbers(CommerceResourceTexts.Section(text,"community give reward exp"));
+                if(give.Length==1&&give[0]>0&&give[0]<=int.MaxValue)communityGiveExp=(int)give[0];
+            }
+            if(text.Contains("[community take reward exp info]",StringComparison.Ordinal))
+            {
+                var take=CommerceResourceTexts.Numbers(CommerceResourceTexts.Section(text,"community take reward exp info"));
+                if(take.Length>=2&&take.Length%2==0)
+                {
+                    var rows=ImmutableArray.CreateBuilder<LocalBattlePassCommunityTakeReward>(take.Length/2);
+                    for(int i=0;i<take.Length;i+=2)
+                    {
+                        int threshold=(int)take[i];
+                        int rewardExp=(int)take[i+1];
+                        if(threshold>0&&rewardExp>0)rows.Add(new(threshold,rewardExp));
+                    }
+                    communityTakeRewards=rows.ToImmutable();
+                }
+            }
+            if(text.Contains("[cera consumption exp percentage]",StringComparison.Ordinal))
+            {
+                var pct=CommerceResourceTexts.Numbers(CommerceResourceTexts.Section(text,"cera consumption exp percentage"));
+                if(pct.Length==1&&pct[0]>=0&&pct[0]<=100)ceraConsumptionPercent=(int)pct[0];
+            }
+        }
         var definition=new LocalBattlePassDefinition(hash,certificates[0],Scalar("package index"),Scalar("buy restrict code"),rewards.ToImmutable(),exp.Where((_,i)=>i%2==1).Select(n=>(int)n).ToImmutableArray())
         {
             AlternateCertificates=certificates.Length>1?certificates[1..].ToImmutableArray():[],
-            MaximumBonus=maximumBonus
+            MaximumBonus=maximumBonus,
+            WeeklyGainableExp=weeklyGainableExp,
+            CommunityGiveRewardExp=communityGiveExp,
+            CommunityTakeRewards=communityTakeRewards,
+            CeraConsumptionExpPercentage=ceraConsumptionPercent
         };
         return LocalBattlePassMissionCatalog.Apply(definition,text,isClient110);
     }

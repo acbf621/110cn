@@ -52,6 +52,7 @@ public static class LocalNpcPurchaseRules
         var rule=offer.Purchase??throw new InvalidDataException("NPC purchase rule is unavailable");
         var product=rule.Product;
         uint count=offer.Equipment&&request.Count==0?1:request.Count;
+        var limits=Limits(rule);
         if(product.TemplateId!=request.Template||offer.TemplateId!=request.Template
             ||count is <1 or >ushort.MaxValue||offer.Equipment!=(product.Kind!=LocalItemKind.Stackable)
             ||offer.Equipment&&count!=1||!LocalItemRules.PermitsJob(product,buyer.Job)
@@ -61,11 +62,10 @@ public static class LocalNpcPurchaseRules
             ||rule.Payments.IsDefault||rule.Payments.Length>2
             ||rule.Payments.Select(p=>p.Template.TemplateId).Distinct().Count()!=rule.Payments.Length
             ||rule.Payments.Any(p=>p.Count==0||p.Template.Kind!=LocalItemKind.Stackable||p.Template.TemplateId==product.TemplateId)
-            ||offer.UnitPrice==0&&rule.Payments.IsEmpty)
+            ||offer.UnitPrice==0&&rule.Payments.IsEmpty&&limits.IsEmpty)
             throw new InvalidDataException("NPC product, buyer, quantity or payment rules are invalid");
         long gold=checked((long)offer.UnitPrice*count);
         if(gold>before.Gold)throw new InvalidDataException("Insufficient NPC purchase gold");
-        var limits=Limits(rule);
         long? deadline=null;
         foreach(var limit in limits)
         {

@@ -694,16 +694,20 @@ public static partial class Client110DungeonModule
             .Concat(reward.Artifact is { } paidArtifact ? [new LocalDungeonCardRewardView(paidArtifact.Template.TemplateId, 1)] : [])
             .ToArray();
 
-    private static ValueTask SendRechallengeIfPresentAsync(
+    internal static async ValueTask SendRechallengeIfPresentAsync(
         LocalDungeonSettlementOutcome outcome,
         RouteContext context,
         ushort sequence,
         CancellationToken token)
-        => outcome.Rechallenge is { } status
-            ? SendNoticeAsync(context, LocalDungeonSettlementPackets.RechallengeNotification, sequence,
-                LocalDungeonSettlementPackets.Rechallenge(
-                    status == LocalDungeonRechallengeStatus.Allowed,
-                    status == LocalDungeonRechallengeStatus.FatigueUnavailable), token)
-            : ValueTask.CompletedTask;
+    {
+        if (outcome.Rechallenge is not { } status)
+            return;
+        byte[] body = LocalDungeonSettlementPackets.Rechallenge(
+            status == LocalDungeonRechallengeStatus.Allowed,
+            status == LocalDungeonRechallengeStatus.FatigueUnavailable);
+        await SendNoticeAsync(context, LocalDungeonSettlementPackets.RechallengeNotification, sequence, body, token);
+        await context.RecordResultAsync("Client110DungeonSettlementRechallenge",
+            $"run={outcome.Run.RunId}; dungeon={outcome.Run.Definition?.Id ?? 0u}; status={status}; state={body[0]}");
+    }
 
 }

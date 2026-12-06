@@ -68,8 +68,7 @@ public static class LocalRuneSynthesisRules
             if(item.InstanceId==Guid.Empty||candidate.Group!=request.Group||candidate.Rarity!=request.Rarity
                 ||candidate.Product.Template!=item.Template||item.Attributes.Locked
                 ||request.Mode==1&&(candidate.Job!=c.Job||candidate.GrowType!=(c.Gameplay.Progression.GrowType&15))
-                ||item.Attributes.ExpiresAt is {} expiry&&expiry<=time
-                ||item.Template.ResourceExpiration is {} resourceExpiry&&resourceExpiry<=time
+                ||LocalFixedExpirationPolicy.IsExpired(item,time)
                 ||request.Group==0&&(item.Template.Kind!=LocalSpecialItemKind.RuneStone||slot is <80 or >319)
                 ||request.Group!=0&&(item.Template.Kind!=LocalSpecialItemKind.RuneTotem||slot>79))
                 throw new InvalidDataException("Rune synthesis source type, grade, identity, resource or lock changed");
@@ -120,8 +119,8 @@ public static class LocalRuneSynthesisRules
         var source=assets.Items.SingleOrDefault(i=>i.Location==0&&i.Slot==request.TicketSlot);
         if(source is null||source.InstanceId==Guid.Empty||source.Count==0||!LocalItemQuickSlots.OpenInventory(source,assets)
             ||!LocalItemRules.SameBoxSourceTemplate(source.Template,ticket.Template)||!LocalItemRules.OrdinaryNew(source)
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=time
-            ||ticket.Template.ResourceExpiration is {} resourceExpiry&&resourceExpiry<=time)
+            ||LocalFixedExpirationPolicy.IsExpired(source,time)
+            ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(ticket.Template) is {} resourceExpiry&&resourceExpiry<=time)
             throw new InvalidDataException("Rune synthesis ticket source, quantity, lock, lifetime or resource changed");
         return source;
     }

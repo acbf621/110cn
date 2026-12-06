@@ -400,9 +400,10 @@ public sealed partial class LocalDungeonCombatExecutor
         }
 
         ImmutableArray<LocalDungeonGroundDrop> ground;
+        bool arbitratorPity = pillarReward && LocalArbitratorGaugeRules.IsFull(character.Gameplay);
         try
         {
-            ground = LocalDungeonDropRules.Freeze(run, room, actor, character.Id, rewards, nowUtc, growth110: growth110, monsterId: (int)monster.Code);
+            ground = LocalDungeonDropRules.Freeze(run, room, actor, character.Id, rewards, nowUtc, growth110: growth110, monsterId: (int)monster.Code, arbitratorBalancePity: arbitratorPity);
         }
         catch (InvalidDataException)
         {

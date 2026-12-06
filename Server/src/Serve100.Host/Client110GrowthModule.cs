@@ -15,12 +15,13 @@ namespace Serve100.Host;
 /// </summary>
 public static partial class Client110GrowthModule
 {
-    public static Dictionary<ushort, IFrameHandler> BuildCommandHandlers()
+    public static Dictionary<ushort, IFrameHandler> BuildCommandHandlers(
+        Func<LocalBattlePassDefinition?>? battlePass = null)
     {
         var handlers = new Dictionary<ushort, IFrameHandler>
         {
-            [Client110GrowthPackets.OptionGrowthOpcode] = new OptionGrowth2012Handler(),
-            [Client110GrowthPackets.OptionTransmitOpcode] = new OptionTransmit2013Handler(),
+            [Client110GrowthPackets.OptionGrowthOpcode] = new OptionGrowth2012Handler(battlePass),
+            [Client110GrowthPackets.OptionTransmitOpcode] = new OptionTransmit2013Handler(battlePass),
             [Client110GrowthPackets.EquipChangeOpcode] = new EquipChange2082Handler(),
             [Client110GrowthPackets.OptionLotteryOpcode] = new OptionLottery2053Handler(),
             [Client110GrowthPackets.OptionLevelLotteryOpcode] = new OptionLevelLottery2054Handler(),
@@ -157,7 +158,7 @@ public static partial class Client110GrowthModule
 
     // ======================== C2012 装备属性成长 / 成长券 / 等级转移 ========================
 
-    private sealed class OptionGrowth2012Handler : IFrameHandler
+    private sealed class OptionGrowth2012Handler(Func<LocalBattlePassDefinition?>? battlePass = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -193,13 +194,18 @@ public static partial class Client110GrowthModule
                 Client110GrowthPackets.OptionGrowthAccepted2(outcome.Applied?.ResultFlag ?? 0)));
 
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            if (before.Premium.BattlePass != assets.Premium.BattlePass
+                && battlePass?.Invoke() is { } passDefinition)
+            {
+                await Client110MallGiftModule.ProjectBattlePass110Async(context, packet.Sequence, outcome.Account, passDefinition, token);
+            }
             return new("Client110OptionGrowthSucceeded");
         }
     }
 
     // ======================== C2013 装备属性传送 / 图鉴传送 ========================
 
-    private sealed class OptionTransmit2013Handler : IFrameHandler
+    private sealed class OptionTransmit2013Handler(Func<LocalBattlePassDefinition?>? battlePass = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -234,6 +240,11 @@ public static partial class Client110GrowthModule
             bodies.Add((1, Client110GrowthPackets.OptionTransmitOpcode, Client110GrowthPackets.OptionTransmitAccepted1()));
 
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            if (before.Premium.BattlePass != assets.Premium.BattlePass
+                && battlePass?.Invoke() is { } passDefinition)
+            {
+                await Client110MallGiftModule.ProjectBattlePass110Async(context, packet.Sequence, outcome.Account, passDefinition, token);
+            }
             return new("Client110OptionTransmitSucceeded");
         }
     }

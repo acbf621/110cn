@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics;
 using MySqlConnector;
 
 namespace Serve100.Infrastructure.Storage;
@@ -86,10 +87,13 @@ internal sealed class MySqlWriteLease : IAsyncDisposable
     }
 
     public async Task<MySqlWriteTransaction> BeginWriteAsync(CancellationToken token,
-        IsolationLevel isolation = IsolationLevel.ReadCommitted)
+        IsolationLevel isolation = IsolationLevel.ReadCommitted,
+        [System.Runtime.CompilerServices.CallerMemberName] string? operation = null)
     {
         if (Volatile.Read(ref _dedicated) is null)
             throw new InvalidOperationException("The MySQL writer lease has been closed.");
+        string diagnosticDetail = string.IsNullOrEmpty(operation) ? _name : $"{operation}({_name})";
+        long started = Stopwatch.GetTimestamp();
         var db = await _factory.OpenAsync(token);
         MySqlTransaction? tx = null;
         try
@@ -103,7 +107,8 @@ internal sealed class MySqlWriteLease : IAsyncDisposable
                 state.WriterGeneration != Generation || state.WriterConnection != _holder)
                 throw new InvalidOperationException("The MySQL writer generation is no longer active.");
             MySqlWriteTransaction.RequireHolder(holder, _holder);
-            return new(db, tx, _name, _holder, token);
+            _factory.ObserveSlow("begin_write", started, diagnosticDetail);
+            return new(db, tx, _name, _holder, token, _factory, started, diagnosticDetail);
         }
         catch (Exception primary)
         {
@@ -138,12 +143,16 @@ internal sealed class MySqlWriteLease : IAsyncDisposable
 }
 
 internal sealed class MySqlWriteTransaction(
-    MySqlConnection connection, MySqlTransaction transaction, string lockName, ulong holder, CancellationToken token)
+    MySqlConnection connection, MySqlTransaction transaction, string lockName, ulong holder, CancellationToken token,
+    MySqlConnectionFactory? factory = null, long startedTimestamp = 0, string? diagnosticDetail = null)
     : IDisposable
 {
     private bool _attempted;
+    private bool _committed;
     private bool _disposed;
     private Exception? _commitFailure;
+    private readonly long _startedTimestamp = startedTimestamp == 0 ? Stopwatch.GetTimestamp() : startedTimestamp;
+    private readonly string _diagnosticDetail = string.IsNullOrEmpty(diagnosticDetail) ? lockName : diagnosticDetail;
     public MySqlConnection Connection { get; } = connection;
     public MySqlTransaction Transaction { get; } = transaction;
 
@@ -154,6 +163,7 @@ internal sealed class MySqlWriteTransaction(
         if (_attempted)
             throw new InvalidOperationException("The MySQL transaction already attempted to commit.");
         _attempted = true;
+        long commitStarted = Stopwatch.GetTimestamp();
         try
         {
             token.ThrowIfCancellationRequested();
@@ -164,10 +174,14 @@ internal sealed class MySqlWriteTransaction(
             // Do not retry a COMMIT whose result might have been lost. Its caller
             // uses the original error and the persistent operation receipt to recover.
             Transaction.Commit();
+            _committed = true;
+            factory?.ObserveSlow("commit", commitStarted, _diagnosticDetail);
+            factory?.ObserveSlow("write_transaction", _startedTimestamp, _diagnosticDetail);
         }
         catch (Exception error)
         {
             _commitFailure = error;
+            factory?.ObserveSlow("commit_failed", commitStarted, _diagnosticDetail);
             throw;
         }
     }
@@ -196,6 +210,8 @@ internal sealed class MySqlWriteTransaction(
         {
             try { Transaction.Dispose(); }
             finally { Connection.Dispose(); }
+            if (!_committed)
+                factory?.ObserveSlow("write_rollback", _startedTimestamp, _diagnosticDetail);
         }
         catch (Exception cleanup) when (_commitFailure is not null)
         {

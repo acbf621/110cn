@@ -265,7 +265,7 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
         CharacterCashPurchasePolicies=characterPolicies.ToImmutable();
         _resources.Text("etc/disjoint.etc");
         EnsureRepairRatesPrepared();
-        foreach(uint id in supported)PreheatItem(id);
+        PreheatItems(supported);
         _prepared=true;return _npc.Count+_raidOffers.Count+_dungeonNpc.Count+_cash.Count;
     }
     // Explicit startup preload also covers already saved ordinary instances and reward inputs.

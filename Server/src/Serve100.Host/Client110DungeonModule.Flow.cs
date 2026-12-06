@@ -88,6 +88,7 @@ public static partial class Client110DungeonModule
                     };
                     break;
                 case 45:
+                    await Client110AvatarAutoPickup.SweepBeforeRoomMoveLockedAsync(context, token);
                     var move = Client110DungeonPackets.ReadMoveRoom(packet.Body);
                     if (move.RoomExtension.Length == Client110DungeonPackets.RoomExtensionBytes)
                         moveRoomExtension = move.RoomExtension.AsMemory();

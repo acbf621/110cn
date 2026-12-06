@@ -248,6 +248,21 @@ internal static class Client110M1Tests
         Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(weaponSummary.AsSpan(30, 4))); // tail U32 = 0
         Check.Equal((byte)0, weaponSummary[34]);                                              // tail U8 = 0
 
+        // Amplified weapon (+12, AmplificationType=3) sets bit 0 -> (12 << 1) | 1 = 25;
+        // Amplified armor (slot 14, +10, AmplificationType=2) also encodes level + bit 0 -> (10 << 1) | 1 = 21.
+        var ampWeapon = weapon with { AmplificationType = 3, AmplificationValue = 6 };
+        byte[] ampWeaponSummary = Client110EntryPackets.EquipmentSummary35(ampWeapon);
+        Check.Equal((byte)((12 << 1) | 1), ampWeaponSummary[9]);
+
+        var ampArmor = new LocalEquipmentView(14, 1002004, 12345, 35, new byte[119])
+        {
+            Reinforcement = 10,
+            AmplificationType = 2,
+            AmplificationValue = 6
+        };
+        byte[] ampArmorSummary = Client110EntryPackets.EquipmentSummary35(ampArmor);
+        Check.Equal((byte)((10 << 1) | 1), ampArmorSummary[9]);
+
         // Avatar with 2-byte dye colors: 35 + 2 = 37B
         var dyedAvatar = new LocalEquipmentView(1, 2003004, 100, 0, new byte[119]) { AvatarColors = [0xAA, 0xBB] };
         byte[] dyedSummary = Client110EntryPackets.EquipmentSummary35(dyedAvatar);

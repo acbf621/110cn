@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace Serve100.Protocol;
 
-public readonly record struct LocalBattlePassMissionWire(ushort Id,int Progress,bool Complete,bool Claimed);
+public readonly record struct LocalBattlePassMissionWire(ushort Id,int Progress,bool Complete,bool Claimed,int ClaimableCount=0);
 
 // Matched native D11E30 / D10480 / D105B0. The first 13 C1768 bytes are opaque
 // payload, not another transport header. Never interpret them as reward facts.

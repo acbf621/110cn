@@ -30,7 +30,7 @@ public static partial class LocalGiftBoxRules
     }
 
     internal static void CheckSource(LocalItemAsset source,LocalCharacter character,long now,
-        byte maximumLevel=byte.MaxValue,long? usableFrom=null,long? resourceEnd=null)
+        byte maximumLevel=byte.MaxValue,long? usableFrom=null,long? resourceEnd=null,bool allowArcher=false)
     {
         if(source.Attributes.Locked)throw Reject(LocalGiftFailure.Locked,"Gift box is locked");
         if(LocalFixedExpirationPolicy.EffectiveExpiry(source)<=now || (!LocalFixedExpirationPolicy.DisableFixedExpirations && resourceEnd<=now))
@@ -38,7 +38,7 @@ public static partial class LocalGiftBoxRules
         if(usableFrom>now)throw Reject(LocalGiftFailure.TooEarly,"Gift box use has not started");
         if(character.Level<source.Template.MinimumLevel || character.Level>maximumLevel)
             throw Reject(LocalGiftFailure.Level,"Gift box level requirement is unmet");
-        if(!LocalItemRules.PermitsJob(source.Template.UsableJobs,character.Job))
+        if(!LocalItemRules.PermitsJob(source.Template,character.Job) && !(character.Job==16 && allowArcher))
             throw Reject(LocalGiftFailure.Job,"Gift box job requirement is unmet");
     }
 }

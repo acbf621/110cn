@@ -43,7 +43,9 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
     private static readonly HashSet<string> Client110ExtraAllowed=new(StringComparer.Ordinal)
     {
         "icon marks","/icon marks","action usable place","/action usable place",
-        "cooltime maintenance","fatiguetime monthly delete","hide booster info"
+        "cooltime maintenance","fatiguetime monthly delete","hide booster info",
+        "effect maintenance","/effect maintenance","appendage group","/appendage group",
+        "hide stat change","use effect explain","quick slot auto use item"
     };
     public static LocalPotionDefinition Parse(LocalItemTemplate template,string definition,bool isClient110=false)
     {
@@ -78,6 +80,28 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
             var (townKeepOnRevival,townKeepOnReturn)=ParseCooltimeMaintenance(script);
             return new(template.TemplateId,template.ResourceHash,minLv,maxLv,template.UsableJobs,null,null,cd,cdGroup)
                 {Client110ClientEffect=true,Client110TownOnly=true,KeepCooldownOnRevival=townKeepOnRevival,KeepCooldownOnDungeonReturn=townKeepOnReturn};
+        }
+        if(isClient110&&script.Section("stackable type").Trim()=="`[unlimited waste]` 0"
+            &&!script.Fields.Any(f=>f.Name is "action type" or "summon apc" or "summon npc")
+            &&script.Fields.All(f=>Allowed.Contains(f.Name)||Client110ExtraAllowed.Contains(f.Name))
+            &&script.Section("item category") is ("" or "`event`")
+            &&script.Section("impossible contents") is ("" or "`gift`" or "`ban redeemitem`"))
+        {
+            uint ReadUnlimitedNum(string fieldName,uint def,uint max=uint.MaxValue)
+            {
+                var matches=script.Fields.Where(f=>f.Name==fieldName).ToArray();
+                if(matches.Length==0)return def;
+                return uint.TryParse(matches[^1].Value.Trim(),NumberStyles.None,CultureInfo.InvariantCulture,out uint val)&&val<=max
+                    ?val:throw new InvalidDataException("Invalid 110CN unlimited potion numeric field: "+fieldName);
+            }
+            byte minLv=checked((byte)Math.Max(1u,ReadUnlimitedNum("minimum level",template.MinimumLevel,255)));
+            byte maxLv=checked((byte)ReadUnlimitedNum("maximum level",255,255));
+            if(maxLv<minLv)throw new InvalidDataException("110CN unlimited potion level range is invalid");
+            uint cd=ReadUnlimitedNum("cool time",0,int.MaxValue);
+            uint? cdGroup=script.Fields.Any(f=>f.Name=="cooltime group")?ReadUnlimitedNum("cooltime group",0):null;
+            var (unlimKeepOnRevival,unlimKeepOnReturn)=ParseCooltimeMaintenance(script);
+            return new(template.TemplateId,template.ResourceHash,minLv,maxLv,template.UsableJobs,null,null,cd,cdGroup)
+                {Client110ClientEffect=true,PreserveStack=true,KeepCooldownOnRevival=unlimKeepOnRevival,KeepCooldownOnDungeonReturn=unlimKeepOnReturn};
         }
         bool nativePercent=template.TemplateId is 1085 or 6500 or 6501;
         // Finish-point price belongs to acquisition; the verified native use
@@ -143,7 +167,7 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
         // Content restrictions that name dungeons, channels or other unknown uses
         // must not be discarded merely because an item also restores HP/MP.
         if(script.Section("impossible contents") is not ("" or "`gift`" or "`ban redeemitem`")
-            ||script.Section("item category").Length!=0)
+            ||(isClient110?script.Section("item category") is not ("" or "`event`"):script.Section("item category").Length!=0))
             throw new InvalidDataException("Potion has unsupported content or category restrictions");
         if(script.Fields.Any(f=>f.Name is "expiration date" or "usable period" or "daily delete item" or "weekly delete item"))
         {
@@ -154,8 +178,9 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
                 throw new InvalidDataException("Potion lifetime differs from its complete acquisition template");
         }
         }
-        if(!Regex.IsMatch(script.Section("stackable type"),@"^`\[waste\]`\s+[014]$")
-            ||script.Section("item group name") is not ("" or "`potion`"))
+        if(!Regex.IsMatch(script.Section("stackable type"),isClient110?@"^`\[waste\]`\s+[0145]$":@"^`\[waste\]`\s+[014]$")
+            ||script.Section("item group name") is not ("" or "`potion`" or "`plant stuff`")
+            ||!isClient110&&script.Section("item group name")=="`plant stuff`")
             throw new InvalidDataException("Potion is not a supported consumable");
         uint Number(string name,uint fallback,uint maximum=uint.MaxValue)
         {

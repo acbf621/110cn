@@ -83,7 +83,7 @@ public static partial class LocalAuctionRules
                 }
                 else if(item.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment or LocalItemKind.Stackable)
                     ||item.Attributes.Amalgamation is not null||item.Attributes.Selection is not null||item.Attributes.Locked||item.Attributes.Binding>1||item.Raw119.Length!=119||item.Raw119[13]!=item.Attributes.Binding||!item.Detail.IsDefaultOrEmpty
-                    ||item.Attributes.ExpiresAt is {} deadline&&(deadline<l.ExpiresAt||!LocalAuctionItemRules.EscrowDeadline(item,l.CreatedAt))
+                    ||LocalFixedExpirationPolicy.EffectiveExpiry(item) is {} deadline&&(deadline<l.ExpiresAt||!LocalAuctionItemRules.EscrowDeadline(item,l.CreatedAt))
                     ||item.Template.Kind!=LocalItemKind.Stackable&&item.Count!=1)
                     throw new InvalidDataException("Auction escrow is not a complete transferable ordinary instance");
                 LocalItemRules.Validate(item,new(Guid.Empty,0,SellerCharacter(l.Id),0,[]),pending:true);
@@ -132,13 +132,13 @@ public static partial class LocalAuctionRules
             if(source is null||source.Template.TemplateId!=request.ItemId)
                 throw new InvalidDataException("Auction source no longer matches the complete held instance");
             if(source.Count<request.Quantity)throw new InvalidDataException("Auction listing quantity exceeds the held stack");
-            RequireTradable(source,policy,now);LocalItemRules.Validate(source,before);
+            var preparedEscrow=LocalAuctionItemRules.PrepareEscrow(source,policy,now);LocalItemRules.Validate(source,before);
             if(source.Template.Kind!=LocalItemKind.Stackable&&request.Quantity!=1)throw new InvalidDataException("Auction equipment quantity is invalid");
-            escrow=source with {Count=request.Quantity,InstanceId=request.Quantity==source.Count?source.InstanceId:Guid.Empty};
+            escrow=preparedEscrow with {Count=request.Quantity,InstanceId=request.Quantity==source.Count?source.InstanceId:Guid.Empty};
             rows.Remove(source);if(request.Quantity<source.Count)rows.Add(source with {Count=source.Count-request.Quantity});
             assets=LocalItemRules.WithItems(before,rows) with {Gold=before.Gold-ListingFeeGold,LastMove=null};
         }
-        long expiresAt=Math.Min(now+LifetimeSeconds,escrow?.Attributes.ExpiresAt??long.MaxValue);
+        long expiresAt=Math.Min(now+LifetimeSeconds,(escrow is null?null:LocalFixedExpirationPolicy.EffectiveExpiry(escrow))??long.MaxValue);
         var listing=new LocalAuctionListing(id,request.Subtype,escrow,request.ItemId,request.Quantity,request.UnitPrice,gold,now,expiresAt);
         var changed=character with {Gameplay=character.Gameplay with {Auction=state with {NextId=state.NextId+1,Listings=state.Listings.Add(listing)}}};
         return new(changed,assets,request,id,false,now,townScene);

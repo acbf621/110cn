@@ -216,7 +216,8 @@ public static partial class Client110DungeonModule
         bool suppressGrowthNotice = false,
         bool suppressQuestNotice = false,
         bool suppressWatcherNotice = false,
-        Serve100.Infrastructure.Resources.Client110MonsterCollectionResourceLoader? monsterCollection = null)
+        Serve100.Infrastructure.Resources.Client110MonsterCollectionResourceLoader? monsterCollection = null,
+        RouteContext? autoPickupLiveContext = null)
     {
         if (outcome.Result is not (LocalDungeonCombatStatus.Accepted or LocalDungeonCombatStatus.Replay))
             return;
@@ -298,6 +299,13 @@ public static partial class Client110DungeonModule
             .ToArray();
         foreach (var frame in frames)
             await context.SendAsync(frame, token);
+
+        if (outcome.Result == LocalDungeonCombatStatus.Accepted
+            && !widePassive
+            && !outcome.Drops.IsDefaultOrEmpty)
+        {
+            Client110AvatarAutoPickup.ScheduleAfterDrops(autoPickupLiveContext ?? context, outcome.Run, outcome.Account.Selected);
+        }
 
         if (outcome.Result == LocalDungeonCombatStatus.Accepted
             && !widePassive
@@ -617,46 +625,89 @@ public static partial class Client110DungeonModule
         return new LocalDungeonPickupCommand(dto.ObjectKey, dto.CompleteBody);
     }
 
+    internal static bool IsStaleClient110SceneSlot(LocalDungeonState? run, LocalDungeonPickupRequest dto)
+        => run is { Phase: LocalDungeonPhase.Ready }
+           && dto.ObjectKey is > 0 and < ushort.MaxValue
+           && !run.GroundDrops.Values.Any(drop => drop.SceneSlot == dto.ObjectKey);
+
     private sealed class PickupHandler : IFrameHandler
     {
+        private const string StalePickupReason = "Ground object already picked or absent";
+
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             var first = Client110DungeonPackets.ReadGroundPickup(packet.Body);
+            var account = context.Session.Snapshot.Get<LocalAccountSnapshot>() ?? LocalAccountSnapshot.Empty(context.Session.Id);
             var before = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
             var activeRun = context.Session.Snapshot.Get<LocalDungeonState>();
 
             if (context.DungeonPickups is null || activeRun?.WeiyangEntry is not null)
             {
+                if (IsStaleClient110SceneSlot(activeRun, first))
+                {
+                    var staleOutcome = new LocalDungeonPickupOutcome(
+                        LocalDungeonPickupStatus.Rejected, account, before, activeRun!, Reason: StalePickupReason);
+                    return await ProjectPickupAsync(packet, context, staleOutcome, token, before);
+                }
                 var effect = await context.Session.SubmitAsync(
                     ResolvePickupCommand110(activeRun, first), token);
                 var outcome = effect.Outcome as LocalDungeonPickupOutcome
                     ?? throw new ProtocolException("Unexpected 110CN ground pickup owner result");
-                return await ProjectPickupAsync(packet, context, outcome, token, before);
+                var singleResult = await ProjectPickupAsync(packet, context, outcome, token, before);
+                if (outcome.Result == LocalDungeonPickupStatus.Accepted)
+                    await Client110AvatarAutoPickup.SweepChainAfterManualPickupLockedAsync(context, token);
+                return singleResult;
             }
 
             IReadOnlyList<WirePacket> packets = await context.DungeonPickups.CollectAsync();
-            var commands = packets
+            var dtos = packets
                 .Select(frame => Client110DungeonPackets.ReadGroundPickup(frame.Body))
-                .Select(dto => ResolvePickupCommand110(activeRun, dto))
-                .ToImmutableArray();
-            var batchEffect = await context.Session.SubmitAsync(new LocalDungeonPickupBatchCommand(commands), token);
-            var batch = batchEffect.Outcome as LocalDungeonPickupBatchOutcome
-                ?? throw new ProtocolException("Unexpected 110CN ground pickup batch owner result");
-            if (batch.Items.Length != packets.Count)
-                throw new ProtocolException("110CN pickup batch omitted a request result");
+                .ToArray();
+            var validIndices = new List<int>(dtos.Length);
+            var validCommands = ImmutableArray.CreateBuilder<LocalDungeonPickupCommand>(dtos.Length);
+            for (int index = 0; index < dtos.Length; index++)
+            {
+                if (!IsStaleClient110SceneSlot(activeRun, dtos[index]))
+                {
+                    validIndices.Add(index);
+                    validCommands.Add(ResolvePickupCommand110(activeRun, dtos[index]));
+                }
+            }
+
+            var outcomes = new LocalDungeonPickupOutcome[packets.Count];
+            if (validCommands.Count > 0)
+            {
+                var batchEffect = await context.Session.SubmitAsync(new LocalDungeonPickupBatchCommand(validCommands.ToImmutable()), token);
+                var batch = batchEffect.Outcome as LocalDungeonPickupBatchOutcome
+                    ?? throw new ProtocolException("Unexpected 110CN ground pickup batch owner result");
+                if (batch.Items.Length != validIndices.Count)
+                    throw new ProtocolException("110CN pickup batch omitted a request result");
+                for (int i = 0; i < validIndices.Count; i++)
+                    outcomes[validIndices[i]] = batch.Items[i];
+            }
+            for (int index = 0; index < outcomes.Length; index++)
+            {
+                outcomes[index] ??= new LocalDungeonPickupOutcome(
+                    LocalDungeonPickupStatus.Rejected, account, before, activeRun!, Reason: StalePickupReason);
+            }
 
             RouteResult? completed = null;
+            bool anyAccepted = false;
             for (int index = 0; index < packets.Count; index++)
             {
                 var frame = packets[index];
-                var itemOutcome = batch.Items[index];
+                var itemOutcome = outcomes[index];
                 completed = await context.DungeonPickups.ProjectAsync(
                     index,
                     itemOutcome.Assets,
                     () => ProjectPickupAsync(frame, context, itemOutcome, token, before));
+                if (itemOutcome.Result == LocalDungeonPickupStatus.Accepted)
+                    anyAccepted = true;
                 if (itemOutcome.Result != LocalDungeonPickupStatus.Rejected && itemOutcome.Assets is { } projected)
                     before = projected;
             }
+            if (anyAccepted)
+                await Client110AvatarAutoPickup.SweepChainAfterManualPickupLockedAsync(context, token);
             return completed!;
         }
     }
@@ -712,6 +763,23 @@ public static partial class Client110DungeonModule
             return new("LocalDungeonPickupRejected", outcome.Reason);
         }
 
+        var outbound = BuildPickupNoticeFrames(context, outcome, before, includeAck43: true);
+
+        var frames = outbound
+            .Select(p => PacketCodec.EncodeGame(PacketDirection.ServerToClient, p.Class, p.Opcode, packet.Sequence, p.Body))
+            .ToArray();
+        foreach (var frame in frames)
+            await context.SendAsync(frame, token);
+
+        return new("LocalDungeonPickup" + outcome.Result, outcome.Reason);
+    }
+
+    internal static List<(byte Class, ushort Opcode, byte[] Body)> BuildPickupNoticeFrames(
+        RouteContext context,
+        LocalDungeonPickupOutcome outcome,
+        LocalAssetsSnapshot? before,
+        bool includeAck43)
+    {
         if (outcome.Assets is not { } assets || outcome.Drop is not { } drop)
             throw new ProtocolException("110CN pickup omitted its committed asset projection");
 
@@ -727,10 +795,9 @@ public static partial class Client110DungeonModule
             && LocalItemRules.BagLocation(ordinary) == 0;
 
         var identities = outcome.GrantedRows.Select(row => row.InstanceId).ToHashSet();
-        var outbound = new List<(byte Class, ushort Opcode, byte[] Body)>
-        {
-            (1, 43, LocalDungeonDropPackets.PickupAccepted())
-        };
+        var outbound = new List<(byte Class, ushort Opcode, byte[] Body)>();
+        if (includeAck43)
+            outbound.Add((1, 43, LocalDungeonDropPackets.PickupAccepted()));
 
         if (outcome.Result == LocalDungeonPickupStatus.Accepted)
         {
@@ -815,13 +882,7 @@ public static partial class Client110DungeonModule
         if (!ordinaryDelta && !isWeiyangDrop && (outcome.Result != LocalDungeonPickupStatus.Accepted || !drop.Reward.IsGold))
             outbound.Add((0, 13, BuildBagN13(assets)));
 
-        var frames = outbound
-            .Select(p => PacketCodec.EncodeGame(PacketDirection.ServerToClient, p.Class, p.Opcode, packet.Sequence, p.Body))
-            .ToArray();
-        foreach (var frame in frames)
-            await context.SendAsync(frame, token);
-
-        return new("LocalDungeonPickup" + outcome.Result, outcome.Reason);
+        return outbound;
     }
 
     // -------------------------------------------------------------------------

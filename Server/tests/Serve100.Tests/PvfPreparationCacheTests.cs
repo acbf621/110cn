@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Serve100.Game;
 using Serve100.Infrastructure.Resources;
+using Serve100.Infrastructure.Storage;
 
 namespace Serve100.Tests;
 
@@ -12,6 +14,8 @@ internal static class PvfPreparationCacheTests
         yield return ("PVF prepared cache reopens exact typed results and invalidates identity and corrupt snapshots",Roundtrip);
         yield return ("PVF prepared cache holds source leases through parsing and rejects changed and closed owners",Lease);
         yield return ("PVF prepared cache bounds admission, preserves failures and does not publish unfinished snapshots",Boundaries);
+        yield return ("PVF prepared cache prunes stale categories on flush and evicts unused categories under byte pressure",PruneAndEvictStaleCategories);
+        yield return ("MySQL slow diagnostic reports threshold breaches and isolates callback exceptions",MySqlSlowDiagnosticThresholdAndSafety);
     }
     private static Task Roundtrip()
     {
@@ -86,6 +90,81 @@ internal static class PvfPreparationCacheTests
         }
         var closed=new PvfPreparationCache(root,"identity");closed.Dispose();
         Check.Throws<ObjectDisposedException>(()=>closed.Cached("closed","1",()=>new Value("bad",0)));
+        return Task.CompletedTask;
+    }
+    private static Task PruneAndEvictStaleCategories()
+    {
+        string root=Path.Combine(Program.Work,"prepared-prune-"+Guid.NewGuid().ToString("N"));
+        // 1) 写入旧版本分类 v5 与保留分类 probe
+        using(var v1=new PvfPreparationCache(root,"id-110"))
+        {
+            v1.Cached("gift-template-v5","490714331",()=>new Value("old-no-archer",1));
+            v1.Cached("ordinary-template-110-v6","490714331",()=>new Value("old-ord",2));
+            v1.Cached("probe","p1",()=>new Value("keep-probe",3));
+            v1.Flush();
+        }
+        // 2) 新版本启动只访问 v6/v7/probe，并在 Flush(pruneUnusedCategories:true) 时自动清掉僵尸 v5/v6
+        using(var v2=new PvfPreparationCache(root,"id-110"))
+        {
+            Check.Equal("keep-probe",v2.Cached<Value>("probe","p1",()=>throw new Exception("probe should hit")).Name);
+            Check.Equal("new-archer",v2.Cached("gift-template-v6","490714331",()=>new Value("new-archer",10)).Name);
+            v2.Flush(pruneUnusedCategories:true);
+            Check.Equal(2,v2.Pruned.Entries);
+            Check.True(v2.Pruned.Bytes>0);
+            Check.Equal(2,v2.Info.Entries);
+        }
+        // 3) 重开验证旧 v5 已被彻底移除、新 v6 与 probe 均命中
+        using(var v3=new PvfPreparationCache(root,"id-110"))
+        {
+            int misses=0;
+            Check.Equal("new-archer",v3.Cached<Value>("gift-template-v6","490714331",()=>throw new Exception("v6 must hit")).Name);
+            Check.Equal("keep-probe",v3.Cached<Value>("probe","p1",()=>throw new Exception("probe must hit")).Name);
+            v3.Cached("gift-template-v5","490714331",()=>{misses++;return new Value("rebuilt",99);});
+            Check.Equal(1,misses);
+        }
+        // 4) 字节预算紧绷时，新分类写入优先淘汰未访问的旧僵尸分类，绝不静默跳过新分类也不误删本轮活跃分类
+        string pressureRoot=Path.Combine(Program.Work,"prepared-pressure-"+Guid.NewGuid().ToString("N"));
+        using(var seed=new PvfPreparationCache(pressureRoot,"id-p",maxEntries:4,maxBytes:400))
+        {
+            seed.Cached("stale-v1","a",()=>new Value(new string('A',90),1));
+            seed.Cached("stale-v1","b",()=>new Value(new string('B',90),2));
+            seed.Flush();
+        }
+        using(var upgrade=new PvfPreparationCache(pressureRoot,"id-p",maxEntries:4,maxBytes:400))
+        {
+            upgrade.Cached("active-v2","x",()=>new Value(new string('X',110),10));
+            upgrade.Cached("active-v2","y",()=>new Value(new string('Y',110),20));
+            Check.True(upgrade.Pruned.Entries>=2,"Stale unused categories must be evicted to admit new category under pressure");
+            Check.Equal("",upgrade.Skipped);
+            upgrade.Flush(pruneUnusedCategories:true);
+        }
+        using(var verify=new PvfPreparationCache(pressureRoot,"id-p",maxEntries:4,maxBytes:400))
+        {
+            Check.Equal(10,verify.Cached<Value>("active-v2","x",()=>throw new Exception("active x must hit")).Number);
+            Check.Equal(20,verify.Cached<Value>("active-v2","y",()=>throw new Exception("active y must hit")).Number);
+        }
+        return Task.CompletedTask;
+    }
+    private static Task MySqlSlowDiagnosticThresholdAndSafety()
+    {
+        var factory=new MySqlConnectionFactory(
+            "Server=127.0.0.1;Port=3306;Database=dnf100_test;User ID=tester;Password=secret;SslMode=Required;",
+            "dnf100_test",Guid.NewGuid());
+        var events=new List<MySqlSlowEvent>();
+        factory.AttachSlowDiagnostic(ev=>events.Add(ev),thresholdMilliseconds:500);
+        // 刚记录的起始时间戳远低于 500ms 阈值 -> 不应触发
+        factory.ObserveSlow("write_transaction",Stopwatch.GetTimestamp(),"fast");
+        Check.Equal(0,events.Count);
+        // 构造超过 1200ms 的单调起始时间戳 -> 必须触发
+        long slowStart=Stopwatch.GetTimestamp()-(long)(Stopwatch.Frequency*1.2);
+        factory.ObserveSlow("write_transaction",slowStart,"lock-a");
+        Check.Equal(1,events.Count);
+        Check.Equal("write_transaction",events[0].Stage);
+        Check.True(events[0].ElapsedMilliseconds>=1000);
+        Check.Equal("lock-a",events[0].Detail);
+        // 诊断回调抛出异常时必须被安全隔离
+        factory.AttachSlowDiagnostic(_=>throw new InvalidOperationException("sink failure"),thresholdMilliseconds:0);
+        factory.ObserveSlow("commit",slowStart,"lock-b");
         return Task.CompletedTask;
     }
 }

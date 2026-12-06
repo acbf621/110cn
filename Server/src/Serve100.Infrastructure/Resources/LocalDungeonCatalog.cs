@@ -1466,7 +1466,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 EntryFatigueCost=entryFatigue,RoomFatigueCost=roomFatigue,MaximumPartyMembers=maximumParty,
                 DifficultyDropItems=DifficultyDropItems(text),
                 HasClient110DropGroups=!string.IsNullOrWhiteSpace(Block(text,"difficulty dropitem group list",optional:true)),
-                Warps=isClient110?ParseMazeWarps(selected,width,height):[],
+                Warps=isClient110?ParseMazeWarpsOrGlobal(selected,text,width,height):[],
                 AllowMoveWithLivingMonsters=isClient110&&Match(selected,@"^\[move map even enemy\]\s*1").Success,
                 IndividualMapMovement=isClient110&&Match(selected,@"^\[individual map movement\]\s*[12]").Success,
                 Client110RelaxedStory=isClient110&&(mainline||!questConnections.IsEmpty||id==400000186)};
@@ -1747,19 +1747,26 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         if(lastContent<0)throw new InvalidDataException("Maze section missing: "+tag);
         return text[lastContent..lastEnd];
     }
-    private static ImmutableArray<LocalDungeonWarp> ParseMazeWarps(string selected,int width,int height)
+    internal static ImmutableArray<LocalDungeonWarp> ParseMazeWarpsOrGlobal(string selected,string fullText,int width,int height)
     {
-        string block=Block(selected,"warp map condition",optional:true);
-        if(string.IsNullOrWhiteSpace(block))return [];
+        var local=ParseMazeWarps(selected,width,height);
+        return local.IsEmpty?ParseMazeWarps(fullText,width,height):local;
+    }
+    private static ImmutableArray<LocalDungeonWarp> ParseMazeWarps(string source,int width,int height)
+    {
         var warps=ImmutableArray.CreateBuilder<LocalDungeonWarp>();
-        foreach(Match m in Regex.Matches(block,@"\[source grid pos\]\s*(-1|\d+)\s+(-1|\d+)\s*\[dest grid pos\]\s*(\d+)\s+(\d+)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
+        foreach(Match blockMatch in Regex.Matches(source,@"(?ims)^\[warp map condition\](.*?)\[/warp map condition\]",RegexOptions.CultureInvariant))
         {
-            byte sx=m.Groups[1].Value=="-1"?byte.MaxValue:byte.TryParse(m.Groups[1].Value,out byte parsedSx)?parsedSx:(byte)254;
-            byte sy=m.Groups[2].Value=="-1"?byte.MaxValue:byte.TryParse(m.Groups[2].Value,out byte parsedSy)?parsedSy:(byte)254;
-            if((sx==byte.MaxValue||sx<width)&&(sy==byte.MaxValue||sy<height)
-                &&byte.TryParse(m.Groups[3].Value,out byte dx)&&byte.TryParse(m.Groups[4].Value,out byte dy)
-                &&dx<width&&dy<height)
-                warps.Add(new(sx,sy,dx,dy));
+            string block=blockMatch.Groups[1].Value;
+            foreach(Match m in Regex.Matches(block,@"\[source grid pos\]\s*(-1|\d+)\s+(-1|\d+)\s*\[dest grid pos\]\s*(\d+)\s+(\d+)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
+            {
+                byte sx=m.Groups[1].Value=="-1"?byte.MaxValue:byte.TryParse(m.Groups[1].Value,out byte parsedSx)?parsedSx:(byte)254;
+                byte sy=m.Groups[2].Value=="-1"?byte.MaxValue:byte.TryParse(m.Groups[2].Value,out byte parsedSy)?parsedSy:(byte)254;
+                if((sx==byte.MaxValue||sx<width)&&(sy==byte.MaxValue||sy<height)
+                    &&byte.TryParse(m.Groups[3].Value,out byte dx)&&byte.TryParse(m.Groups[4].Value,out byte dy)
+                    &&dx<width&&dy<height)
+                    warps.Add(new(sx,sy,dx,dy));
+            }
         }
         return warps.ToImmutable();
     }

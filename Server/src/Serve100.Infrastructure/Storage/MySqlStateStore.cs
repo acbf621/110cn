@@ -22,6 +22,9 @@ internal sealed partial class MySqlStateStore(MySqlWriteLease lease,TimeProvider
 
     internal Task RequireWriterOwnershipAsync(CancellationToken token) => _lease.RequireOwnershipAsync(token);
 
+    internal void AttachSlowDiagnostic(Action<MySqlSlowEvent>? handler, long thresholdMilliseconds = 500)
+        => _factory.AttachSlowDiagnostic(handler, thresholdMilliseconds);
+
     public async Task WriteBatchAsync(IReadOnlyList<StateValue> values, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(values);

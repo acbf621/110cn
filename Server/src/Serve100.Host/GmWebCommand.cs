@@ -67,6 +67,7 @@ public static partial class GmWebCommand
         using var config = EffectiveConfiguration.Load(root);
         bool client110 = config.ResourceBudget.IsClient110 || config.Settings.GetValue<bool>("Server:Client110BridgeEnabled");
         LocalFixedExpirationPolicy.DisableFixedExpirations = config.Settings.GetValue<bool>("Gameplay:DisableFixedExpirations");
+        LocalFixedExpirationPolicy.DisableAllItemExpirations = client110 && LocalFixedExpirationPolicy.DisableFixedExpirations;
         LocalFixedExpirationPolicy.ExtendFixedExpirationsOnWire = client110;
         string pvf = config.PvfPath;
         var policy = new LocalGmPolicy(config.Settings.GetSection("Gameplay:GmAccounts").Get<string[]>() ?? [],

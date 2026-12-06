@@ -205,8 +205,19 @@ public sealed partial class LocalCashAvatarCatalog : ILocalCashAvatarCatalog
                     throw new InvalidDataException("Cash avatar shared ability case is invalid or conflicting");
                 key=value;
             }
-            if(inlineFields.Length>0 || !cases.TryGetValue(key!.Value,out abilities!))
+            if((!allowDuplicateIds && inlineFields.Length>0) || !cases.TryGetValue(key!.Value,out abilities!))
                 throw new InvalidDataException("Cash avatar shared ability case is absent or ambiguous");
+            if(allowDuplicateIds && inlineFields.Length>0)
+            {
+                int end=equipment.Replace("\r","").Length;
+                var merged=abilities.ToBuilder();
+                foreach(var field in inlineFields)
+                {
+                    foreach(var pair in ParseAbilities(field.Value,field.End==end,allowDuplicateIds:true))
+                        merged.TryAdd(pair.Key,pair.Value);
+                }
+                abilities=merged.ToImmutable();
+            }
         }
         else if(inlineFields.Length==0)
         {

@@ -15,8 +15,42 @@ public sealed class LocalBackgroundResources:ILocalBackgroundCatalog
     private ImmutableDictionary<uint,string> _unsupportedSources=ImmutableDictionary<uint,string>.Empty;
     public IReadOnlyDictionary<uint,string> UnsupportedSources=>_unsupportedSources;
     public IEnumerable<LocalItemTemplate> SourceTemplates=>_sources.Values.Select(source=>source.Template);
-    public bool Contains(byte group,ushort id)=>_entries.Contains((group,id));
-    public LocalBackgroundSource? GetSource(uint id)=>_sources.GetValueOrDefault(id);
+    private readonly object _lazyGate=new();
+    public bool Contains(byte group,ushort id)
+    {
+        EnsureEntriesLoaded();
+        return _entries.Contains((group,id));
+    }
+    public LocalBackgroundSource? GetSource(uint id)
+    {
+        if(_sources.TryGetValue(id,out var found))return found;
+        if(_resources is null||!_resources.BudgetPolicy.IsClient110)return null;
+        lock(_lazyGate)
+        {
+            if(_sources.TryGetValue(id,out found))return found;
+            EnsureEntriesLoaded();
+            if(_resources.TryResolve("stackable",id) is not {} path)return null;
+            try
+            {
+                string text=_resources.Text(path);
+                if(!text.Contains("`[change bg select character]`",StringComparison.Ordinal))return null;
+                var parsed=ParseSource(id,text,_resources.Hash(path),_entries,isClient110:true);
+                _sources=_sources.SetItem(id,parsed);
+                return parsed;
+            }
+            catch(InvalidDataException){return null;}
+            catch(IOException){return null;}
+        }
+    }
+    private void EnsureEntriesLoaded()
+    {
+        if(_entries.Count>0||_resources is null)return;
+        lock(_lazyGate)
+        {
+            if(_entries.Count==0)
+                _entries=ParseEntries(_resources.Text("etc/selectcharacterver2/selectcharacterver2_cn.etc"),_resources.BudgetPolicy.IsClient110);
+        }
+    }
     public int Prepare(IEnumerable<uint> roots)
     {
         if(_resources is null)throw new InvalidDataException("Synthetic background catalog is already frozen");
@@ -84,7 +118,7 @@ public sealed class LocalBackgroundResources:ILocalBackgroundCatalog
     private static LocalBackgroundSource ParseSource(uint id,string text,string hash,IReadOnlySet<(byte,ushort)> entries,bool isClient110)
     {
         var script=new GiftResourceScript(text);
-        string[] allowed=["name","name2","explain","flavor text","grade","rarity","usable job","/usable job","attach type","minimum level","weight","icon","icon mark","field image","stackable type","move wav","stack limit","expiration date","action type","/action type","action expiration info","action usable place","/action usable place","item category","/item category","need material","/need material","purchase limit","/purchase limit"];
+        string[] allowed=["name","name2","explain","flavor text","grade","rarity","usable job","/usable job","attach type","minimum level","weight","icon","icon mark","icon marks","/icon marks","field image","stackable type","move wav","stack limit","expiration date","action type","/action type","action expiration info","action usable place","/action usable place","item category","/item category","need material","/need material","purchase limit","/purchase limit"];
         if(script.Fields.Any(field=>!allowed.Contains(field.Name,StringComparer.Ordinal))||script.Fields.GroupBy(field=>field.Name).Any(rows=>rows.Count()!=1))
             throw new InvalidDataException("Background token has unknown or repeated source metadata");
         var action=Regex.Match(script.Section("action type"),@"^`\[change bg select character\]`\s+1\s+(\d+)$");
@@ -98,7 +132,10 @@ public sealed class LocalBackgroundResources:ILocalBackgroundCatalog
             if(field is null||!script.Fields.Any(end=>end.Name=="/"+tag&&end.Start==field.End&&end.Value.Length==0))throw new InvalidDataException("Background source block is not closed");
         }
         string places=script.Section("action usable place");
-        if(!Regex.IsMatch(places,@"^`\[(?:village|seria room)\]`(?:\s+`\[(?:village|seria room)\]`)*$"))throw new InvalidDataException("Background usable place is unsupported");
+        string placePattern=isClient110
+            ?@"^`\[(?:village|seria room|dont use assult)\]`(?:\s+`\[(?:village|seria room|dont use assult)\]`)*$"
+            :@"^`\[(?:village|seria room)\]`(?:\s+`\[(?:village|seria room)\]`)*$";
+        if(!Regex.IsMatch(places,placePattern))throw new InvalidDataException("Background usable place is unsupported");
         var rows=Regex.Matches(places,@"`\[([^\]]+)\]`").Select(match=>match.Groups[1].Value).ToImmutableArray();
         if(rows.Distinct().Count()!=rows.Length)throw new InvalidDataException("Background usable place is repeated");
         var template=isClient110?LocalPvfGiftItemTemplates.ParseClient110Background(id,text,hash)

@@ -163,7 +163,7 @@ public static class LocalCommercePackets
         if(item is 0 or uint.MaxValue || count>ushort.MaxValue)throw new ProtocolException("NPC buy identity/count outside native range");
         return new(item,count,shop,npc);
     }
-    public static LocalSaleRequest ReadSale(ReadOnlySpan<byte> body)
+    public static LocalSaleRequest ReadSale(ReadOnlySpan<byte> body,bool allowClient110Lists=false)
     {
         if(body.Length<9 || body[8]==0 || body.Length!=9+11*body[8])throw new ProtocolException("Sale batch length/count mismatch");
         var r=new PacketReader(body);uint npc=r.U32(),shop=r.U32();var rows=new LocalSaleRow[r.U8()];var keys=new HashSet<(byte,ushort)>();
@@ -171,8 +171,11 @@ public static class LocalCommercePackets
         {
             byte list=r.U8();ushort slot=r.U16();uint count=r.U32(),checksum=r.U32(),expected=unchecked(((uint)list+slot+count)*2);
             // The native cube/soul warehouse uses fixed slots in the same main
-            // inventory; gaps and other containers remain outside sale requests.
-            if(list!=0 || slot is not (>=3 and <=344 or >=363 and <=374) || count==0 || !keys.Add((list,slot)) || checksum!=expected && checksum!=unchecked(expected+1))
+            // inventory; 110CN also sells emblems (list=0, 345..360) and pet items (list=7, 160..271).
+            bool validSource=allowClient110Lists
+                ? (list==0 && slot is >=3 and <=360 or >=363 and <=374) || (list==7 && slot is >=160 and <=271)
+                : list==0 && slot is >=3 and <=344 or >=363 and <=374;
+            if(!validSource || count==0 || !keys.Add((list,slot)) || checksum!=expected && checksum!=unchecked(expected+1))
                 throw new ProtocolException("Sale source/count/checksum is invalid");
             rows[i]=new(list,slot,count,checksum);
         }

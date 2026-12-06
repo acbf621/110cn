@@ -63,7 +63,7 @@ public static class LocalAvatarCompoundRules
         if(source.Template.TemplateId!=sourceId||!LocalItemRules.SameBoxSourceTemplate(source.Template,expected)||source.Count==0
             ||source.InstanceId==Guid.Empty||source.Attributes.Locked||!LocalItemQuickSlots.OpenInventory(source,before)
             ||!LocalItemRules.OrdinaryNew(source)||!source.Detail.IsEmpty
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=time||source.Template.ResourceExpiration is {} end&&end<=time
+            ||LocalFixedExpirationPolicy.IsExpired(source,time)
             ||character.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,character.Job))
             throw new InvalidDataException("Compound source identity, expiration or permission changed");
         var state=character.Gameplay.SpecialAssets;LocalSpecialAssetsRules.Validate(state);

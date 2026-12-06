@@ -27,7 +27,7 @@ public sealed class LocalRaidEffectCoinExecutor(ILocalAssetsStore store,ILocalIt
         if(coin is null||coin.InstanceId==Guid.Empty||coin.Count!=1||!LocalItemQuickSlots.OpenInventory(coin,assets)
             ||template is not {TemplateId:Item,Kind:LocalItemKind.Stackable,StackLimit:1,FirstBagSlot:65,LastBagSlot:120}
             ||!LocalItemRules.SameBoxSourceTemplate(coin.Template,template)||!LocalItemRules.OrdinaryNew(coin)||coin.Attributes.Locked||!coin.Detail.IsEmpty
-            ||coin.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000||template.ResourceExpiration is {} end&&end<=now/1000
+            ||LocalFixedExpirationPolicy.IsExpired(coin,now/1000)||LocalFixedExpirationPolicy.EffectiveResourceExpiration(template) is {} end&&end<=now/1000
             ||c.Level<template.MinimumLevel||!LocalItemRules.PermitsJob(template.UsableJobs,c.Job)||!towns.AllowsPosition(position,LocalTownRules.Point(position)))
             throw new InvalidDataException("The Siroco coin source or location is invalid");
         // The intact, reusable source declares a five minute item cooldown and three equal effect weights.

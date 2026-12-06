@@ -507,7 +507,7 @@ public static partial class Client110AdvancedAndNoblesseTests
         }
 
         // 6c. 通病 2b：五大周常高级本专属真实 4 选 1 翻牌规划器（含专属材料 + 保底 105 史诗，通过 ValidateFreePlan）
-        var cardTemplates = new DictItemTemplates(new Dictionary<uint, LocalItemTemplate>
+        var cardTemplateMap = new Dictionary<uint, LocalItemTemplate>
         {
             [10327283u] = MakeStackTpl(10327283u), // 金绿柱石
             [10327281u] = MakeStackTpl(10327281u), // 炉岩核
@@ -518,7 +518,10 @@ public static partial class Client110AdvancedAndNoblesseTests
             [10344912u] = MakeStackTpl(10344912u), // 迷雾兑换材料
             [100051162u] = fixedEpic,
             [100051163u] = customEpic
-        });
+        };
+        foreach (uint exclId in Client110NoblesseCodeModule.NoblesseExclusiveEpicIds)
+            cardTemplateMap.TryAdd(exclId, fixedEpic with { TemplateId = exclId });
+        var cardTemplates = new DictItemTemplates(cardTemplateMap);
         var pool = new Client110LegionEquipmentRewardPool([100051162u], [100051163u], [], [], [], []);
         var planner = new Client110AdvancedClearCardPlanner(
             cardTemplates, pool,

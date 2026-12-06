@@ -103,20 +103,22 @@ public sealed class PvfResourceProvider : IResourceProvider
         return Convert.ToHexString(digest[..16]);
     }
 
-    internal T Cached<T>(string category,string key,Func<T> factory) where T:class
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,string> _rawSha256Cache=new(StringComparer.OrdinalIgnoreCase);
+    internal T Cached<T>(string category,string key,Func<T> factory,bool replaceCategory=false) where T:class
     {
         if(_preparationCache is null)return factory();
         using var read=Acquire();SourceCurrent(read.Archive);
-        T value=_preparationCache.Cached(category,key,factory);
+        T value=_preparationCache.Cached(category,key,factory,replaceCategory);
         SourceCurrent(read.Archive);return value;
     }
-    public void FlushPreparationCache()
+    public void FlushPreparationCache(bool pruneUnusedCategories = false)
     {
         if(_preparationCache is null)return;
-        using var read=Acquire();SourceCurrent(read.Archive);_preparationCache.Flush();SourceCurrent(read.Archive);
+        using var read=Acquire();SourceCurrent(read.Archive);_preparationCache.Flush(pruneUnusedCategories);SourceCurrent(read.Archive);
     }
     public string PreparationCacheSkipped=>_preparationCache?.Skipped??"";
     public (int Entries,long Bytes,long Hits,long Misses) PreparationCacheInfo=>_preparationCache?.Info??default;
+    public (int Entries,long Bytes) PreparationCachePruned=>_preparationCache?.Pruned??default;
     // Opening a stable provider has already hashed the exact file held by its
     // read-only archive handle. A caller-supplied digest alone is no witness.
     internal string? VerifiedSourceSha256
@@ -163,8 +165,7 @@ public sealed class PvfResourceProvider : IResourceProvider
             StartupMilliseconds=(archiveMs,parsedMs,textMs);
             if(_stableSource&&!string.IsNullOrWhiteSpace(_sourceSha256))
             {
-                bool metadataMatches = OperatingSystem.IsWindows()
-                    && _verifiedSourceMetadata is { } verified
+                bool metadataMatches = _verifiedSourceMetadata is { } verified
                     && verified.Bytes == archive.SourceFileLength
                     && verified.LastWriteUtcTicks == archive.SourceLastWriteUtcTicks;
                 if(!metadataMatches)
@@ -290,7 +291,9 @@ public sealed class PvfResourceProvider : IResourceProvider
         using var read = Acquire();
         return Serve100.Infrastructure.Resources.NativePvf100.NativePvf100.LocalizedStrings.Resolve(read.Archive,value);
     }
-    public ResourceProbe Probe(string resourcePath)=>Cached("probe",resourcePath,()=>ProbeCore(resourcePath));
+    public ResourceProbe Probe(string resourcePath)=>Cached("probe-v2",resourcePath,()=>ProbeCore(resourcePath));
+    internal string ReadRawSha256Cached(string resourcePath)
+        =>_rawSha256Cache.GetOrAdd(resourcePath,ReadRawSha256);
     internal string ReadRawSha256(string resourcePath)
     {
         using var read = Acquire();

@@ -3792,6 +3792,7 @@ public static partial class Client110BakalRaidModule
             try
             {
                 token.ThrowIfCancellationRequested();
+                await Client110AvatarAutoPickup.SweepBeforeRoomMoveLockedAsync(ctx110, token);
                 var effect = await context.Session.SubmitAsync(
                     new LocalDungeonMoveCommand(move.X, move.Y)
                     {

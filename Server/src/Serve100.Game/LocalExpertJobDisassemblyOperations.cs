@@ -51,7 +51,7 @@ public static class LocalExpertJobDisassemblyOperations
         if(source.InstanceId==Guid.Empty||source.Location!=0||source.Slot is <9 or >64||source.Count!=1
             ||source.Template.Kind is not (LocalItemKind.Equipment or LocalItemKind.Weapon)||source.Raw119.Length!=119
             ||source.Attributes.Locked||source.Attributes.DisjointRestricted
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=now||source.Template.ResourceExpiration is {} end&&end<=now)
+            ||LocalFixedExpirationPolicy.IsExpired(source,now))
             throw new InvalidDataException("Disassembly source is locked, expired, restricted or outside ordinary equipment inventory");
         var upgrade=LocalDisassemblySource.From(source);
         var attributes=source.Attributes;

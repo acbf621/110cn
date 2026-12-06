@@ -254,12 +254,24 @@ public static class LocalAssetsModule
             TransformationFlag = opt.TransformationFlag
         };
     }
+    private static ushort VisibleAmplificationValueForWire(LocalItemAsset row)
+    {
+        ushort value = row.Attributes.VisibleAmplificationValue;
+        if (value != 0)
+            return value;
+        // 兼容历史增幅书遗留的 AmplificationType in 1..4 但 AmplificationValue == 0 的存量装备，
+        // 防止 110CN 客户端在 CreateData+0x24 == 0 时按非增幅装备处理或显示异常。
+        if (row.Attributes.VisibleAmplificationType is >= 1 and <= 4)
+            return (ushort)Math.Clamp((int)Math.Round(Math.Max(1, (int)row.Template.MinimumLevel) * 0.05, MidpointRounding.AwayFromZero), 1, ushort.MaxValue);
+        return 0;
+    }
+
     public static LocalBagItemView ItemView(LocalItemAsset row)
     {
         return new(row.Slot,row.Template.TemplateId,
             row.Template.Kind is LocalItemKind.Stackable or LocalItemKind.WeiyangCompass?row.Count:row.Attributes.QualitySeed,VisibleDurability(row),ProjectedCore(row),
             row.Template.Kind is not (LocalItemKind.Stackable or LocalItemKind.WeiyangCompass),row.Attributes.Reinforcement,row.Attributes.Forge,row.Attributes.VisibleAmplificationType,
-            row.Attributes.VisibleAmplificationValue,row.Attributes.Binding)
+            VisibleAmplificationValueForWire(row),row.Attributes.Binding)
             {Emblem=LocalEmblemRules.IsEmblem(row.Template),SelectionAbilities=SelectionAbilities(row),FusionSource=row.Attributes.Amalgamation?.SourceTemplateId??0,
                 Inherited=row.Attributes.Inherited,EpicExchangeInstance=row.Attributes.EpicExchangeInstance,
                 DisjointRestricted=row.Attributes.DisjointRestricted,BanTransportStone=row.Attributes.BanTransportStone,
@@ -287,7 +299,7 @@ public static class LocalAssetsModule
     public static LocalEquipmentView EquipmentView(LocalItemAsset row)=>new(checked((byte)row.Slot),row.Template.TemplateId,
         row.Attributes.QualitySeed,VisibleDurability(row),ProjectedCore(row))
     {Reinforcement=row.Attributes.Reinforcement,Forge=row.Attributes.Forge,AmplificationType=row.Attributes.VisibleAmplificationType,
-        AmplificationValue=row.Attributes.VisibleAmplificationValue,SelectionAbilities=SelectionAbilities(row),FusionSource=row.Attributes.Amalgamation?.SourceTemplateId??0,Inherited=row.Attributes.Inherited,
+        AmplificationValue=VisibleAmplificationValueForWire(row),SelectionAbilities=SelectionAbilities(row),FusionSource=row.Attributes.Amalgamation?.SourceTemplateId??0,Inherited=row.Attributes.Inherited,
         Client110Extension=ResolveClient110Extension(row)};
     private static byte[]? SelectionAbilities(LocalItemAsset row)
     {
@@ -299,11 +311,12 @@ public static class LocalAssetsModule
         var raw=row.Attributes.MagicSeal is {} state
             ?LocalMagicSealPackets.UnsealedCore(row.Raw119.AsSpan(),state.Options.Select(o=>new LocalMagicSealOptionView(o.Id,o.FirstRatio,o.SecondRatio)).ToArray(),state.Seed)
             :row.Raw119.ToArray();
-        if(LocalFixedExpirationPolicy.IsLegacyFixedExpiry(row)&&raw.Length>=60)Array.Clear(raw,56,4);
+        bool suppressed=LocalFixedExpirationPolicy.IsLegacyFixedExpiry(row);
+        if(suppressed&&raw.Length>=60)Array.Clear(raw,56,4);
         if(raw.Length>=60)
         {
             uint current=System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(56,4));
-            uint resolved=LocalFixedExpirationPolicy.ResolveWireExpiry(row.Template.TemplateId,current);
+            uint resolved=LocalFixedExpirationPolicy.ResolveWireExpiry(row.Template.TemplateId,current,suppressed);
             if(resolved!=current)
                 System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(56,4),resolved);
         }

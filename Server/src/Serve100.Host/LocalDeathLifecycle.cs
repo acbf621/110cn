@@ -156,6 +156,7 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
                             if(context.Client110Bridge)
                             {
                                 await Client110DungeonModule.ProjectFreeCardAsync(outcome,context,0,token);
+                                await Client110DungeonModule.SendRechallengeIfPresentAsync(outcome,context,0,token);
                                 if(LocalDungeonSpecialRewardRules.Supported(dungeon)||LocalOculusRewardRules.Supported(dungeon))
                                     await Client110DungeonModule.ProjectSpecialRewards110Async(context,0,token,dungeon);
                             }

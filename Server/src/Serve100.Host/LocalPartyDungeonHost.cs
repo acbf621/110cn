@@ -86,6 +86,14 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
             132=>Return(packet.Body,true),
             _=>Return(packet.Body,false)
         };
+        if(packet.Opcode==45&&source.Client110Bridge&&coordinator.ForSession(source.Session.Id) is {} moveCohort)
+        {
+            foreach(var member in moveCohort.Roster.Members)
+            {
+                if(Find(source,member.Identity) is {Client110Bridge:true} peer)
+                    await Client110AvatarAutoPickup.SweepBeforeRoomMoveLockedAsync(peer,token,coordinator);
+            }
+        }
         var result=await coordinator.ExecuteAsync(identity,command,token);
         // Every member's committed projection is queued independently. Failure
         // of the requester cannot suppress a healthy follower's entry/return.

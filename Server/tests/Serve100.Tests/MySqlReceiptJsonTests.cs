@@ -38,6 +38,7 @@ internal static partial class MySqlReceiptJsonTests
         yield return ("Receipt retention preserves original block order and avoids reinserting retained history", RetentionWriteCost);
         yield return ("Receipt archive upgrades v2 idempotently and rejects a lost marked archive", ReceiptArchiveUpgrade);
         yield return ("Receipt retention preserves numeric story dependencies and unknown formats", RetentionDependencies);
+        yield return ("Slow SQL optimizations: AiScriptIndex=0 retention, receipt fragment merging with prefix reuse, and zero-temp-table pickup JSON parser", SlowSqlOptimizationRules);
     }
 
     private static async Task PreserveAndRollback()

@@ -64,6 +64,15 @@ public interface ILocalClient110GrowthCatalog
     Client110GrowthEquipmentMeta? InspectEquipment(uint templateId) => null;
     int? RollOptionLevel(LocalClient110OptionLevelRule rule, bool isSeon110 = false, Func<ulong, ulong>? random = null) => null;
     int? RollDungeonOptionLevel(int dungeonId, byte difficulty, bool isSeon110 = false, int monsterId = 0, Func<ulong, ulong>? random = null) => null;
+    int? RollDungeonOptionLevel(
+        int dungeonId,
+        byte difficulty,
+        bool isSeon110,
+        int monsterId,
+        int rarityCode,
+        bool arbitratorBalancePity,
+        Func<ulong, ulong>? random = null)
+        => RollDungeonOptionLevel(dungeonId, difficulty, isSeon110, monsterId, random);
     LocalItemTemplate? PrepareEquipmentTemplate(uint templateId);
     LocalItemTemplate? PrepareStackableTemplate(uint templateId) => null;
     bool IsWeaponCloneMaterial(uint templateId);

@@ -252,6 +252,10 @@ public static class GameplayRoutes
         var monsterCollectionSupport110 = services.GetService<Client110MonsterCollectionSupport>();
         var monsterCollectionLoader110 = monsterCollectionSupport110?.Loader;
         var monsterCollectionCatalog110 = monsterCollectionSupport110?.Catalog;
+        var skinStorageStore110 = services.GetService<IClient110SkinStorageStore>();
+        var skinStorageCatalog110 = services.GetService<IClient110SkinStorageCatalog>();
+        var attendanceCatalog110 = services.GetService<Client110AttendanceEventsSupport>()?.Catalog;
+        var growthSupportCatalog110 = services.GetService<Client110GrowthSupportSupport>()?.Catalog;
         var festivalCommands = Client110FestivalItemsModule.BuildCommandHandlers(
             festival110, collectBoxes110, clock110, battlePass110, commerce110, quests110, unlockSpecialChannelQuests110,
             experienceItems: pvf110,
@@ -261,7 +265,11 @@ public static class GameplayRoutes
             epicOptionCrystalHandler: Client110GrowthModule.HandleCrystalAction507Async,
             prepareAvatarConversion: services.GetService<LocalAvatarConversionCatalog>() is { } avatarConversion110 ? avatarConversion110.Prepare : null,
             preparePetSkin: services.GetService<LocalAuraSkinCatalog>() is { } petSkin110 ? petSkin110.PreparePet : null,
-            monsterCollectionCatalog: monsterCollectionCatalog110);
+            monsterCollectionCatalog: monsterCollectionCatalog110,
+            skinStorageEnabled: skinStorageStore110 is not null,
+            attendanceCatalog: attendanceCatalog110,
+            preparePetEvolution: services.GetService<LocalPetEvolutionCatalog>() is { } petEvo110 ? petEvo110.PrepareAny : null,
+            growthSupportCatalog: growthSupportCatalog110);
         var festivalProjector = Client110FestivalItemsModule.CreateEntryProjector(festival110, collectBoxes110, clock110, battlePass110);
         foreach (var kvp in festivalCommands)
         {
@@ -284,7 +292,7 @@ public static class GameplayRoutes
         builder.Wrap(RouteTableBuilder.GameKey(Client110CargoTransportPackets.Opcode), LocalSessionProjectionGate.Serialize);
         foreach (var kvp in Client110ConsumablesModule.BuildCommandHandlers(services))
             builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110Consumables");
-        foreach (var kvp in Client110GrowthModule.BuildCommandHandlers())
+        foreach (var kvp in Client110GrowthModule.BuildCommandHandlers(battlePass110))
             builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110Growth");
         var returnCatalog = services.GetService<Client110ReturnSupport>()?.Catalog;
         var achievements = services.GetService<Client110AchievementSupport>()?.Catalog;
@@ -301,6 +309,14 @@ public static class GameplayRoutes
             builder.AddUnique(RouteTableBuilder.GameKey(Client110ReturnPackets.Opcode),
                 Client110ReturnModule.CommandHandler(returnCatalog, services.GetService<Client110GuildStateStore>(),
                     services.GetService<ILocalGuildStore>()), "Client110Return");
+        if (attendanceCatalog110 is not null || growthSupportCatalog110 is not null)
+        {
+            builder.AddRangeUnique(
+                Client110AttendanceEventsModule.CommandRoutes(
+                    attendanceCatalog110 ?? Client110AttendanceEventCatalogData.Empty,
+                    festival110, battlePass110, clock110, growthSupportCatalog110),
+                "Client110AttendanceEvents");
+        }
         builder.AddRangeUnique(
             Client110AccountFlagModule.Routes(services.GetService<Client110AccountFlagCatalog>()),
             "Client110AccountFlag");
@@ -340,11 +356,27 @@ public static class GameplayRoutes
                 builder.AddRangeUnique(LocalAradGabrielModule.Routes(flagCatalog110), "Client110AradGabriel");
         }
         builder.ApplyAdapter(LocalAncientHeroLuckyBoxModule.Routes, "LocalAncientHeroLuckyBox");
-        builder.AddUnique(RouteTableBuilder.GameKey(LocalDamageFontPackets.ApplyOpcode), LocalDamageFontModule.CreateSelectHandler(), "LocalDamageFont");
+        if (skinStorageStore110 is not null)
+        {
+            foreach (var kvp in Client110SkinStorageModule.BuildCommandRoutes(skinStorageCatalog110))
+                builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110SkinStorage");
+        }
+        else
+        {
+            builder.AddUnique(RouteTableBuilder.GameKey(LocalDamageFontPackets.ApplyOpcode), LocalDamageFontModule.CreateSelectHandler(), "LocalDamageFont");
+        }
+        builder.AddUnique(RouteTableBuilder.GameKey(LocalBackgroundPackets.SelectOpcode), LocalBackgroundModule.CreateSelectionHandler(), "LocalBackground");
+        builder.Wrap(RouteTableBuilder.GameKey(LocalEntryPackets.ListOpcode), LocalBackgroundModule.WrapCharacterList);
         if (services.GetService<LocalAbsoluteAvatarCatalog>() is { } absoluteAvatar110)
             builder.AddRangeUnique(LocalAbsoluteAvatarModule.Routes(absoluteAvatar110.Prepare, client110: true), "Client110AbsoluteAvatar");
 
         // 6. 110CN solo dungeon flow, combat, revival, settlement, mechanics, and town-recovery wrappers
+        if (services.GetService<PvfResourceProvider>() is { } pvfProvider110)
+        {
+            var avatarGrades110 = new Client110AvatarGradeCatalog(pvfProvider110);
+            Client110AvatarAutoPickup.GradeLookup = avatarGrades110.GetGrade;
+        }
+        Client110AvatarAutoPickup.PartyCoordinator = services.GetService<LocalPartyDungeonCoordinator>();
         var dungeonEntryReplaced = new HashSet<ushort>(Client110DungeonModule.EntryReplacedOpcodes);
         foreach (var route in Client110DungeonModule.CommandRoutes(quests110, monsterCollectionStore110 is not null ? monsterCollectionLoader110 : null))
         {
@@ -499,11 +531,31 @@ public static class GameplayRoutes
             adventureCollectionEnabled: advCollectionStore is not null,
             dungeonAndLifeStore: dnlStore110,
             monsterCollectionCatalog: monsterCollectionStore110 is not null ? monsterCollectionCatalog110 : null,
-            itemDictionaryBookmarkEnabled: itemDictBookmarkStore110 is not null);
+            itemDictionaryBookmarkEnabled: itemDictBookmarkStore110 is not null,
+            skinStorageEnabled: skinStorageStore110 is not null,
+            attendanceCatalog: attendanceCatalog110,
+            festivalCatalog: festival110,
+            battlePass: battlePass110,
+            clock: clock110,
+            growthSupportCatalog: growthSupportCatalog110);
 
         builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode], friends110.WrapEntry);
         builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode], communityStatus110.WrapEntry);
         builder.WrapManyGame([3,7], friends110.WrapDeparture);
+        if (attendanceCatalog110 is not null)
+        {
+            builder.WrapManyGame([3, 7], inner => Client110AttendanceEventsModule.WrapDeparture(inner, clock110));
+            builder.WrapManyGame([39, 45, 191], inner => Client110AttendanceEventsModule.WrapDungeonClear(inner, attendanceCatalog110, festival110, clock110));
+        }
+        if (growthSupportCatalog110 is not null)
+        {
+            builder.WrapManyGame([5, 6, 7, 8],
+                inner => Client110GrowthSupportModule.WrapRosterSync(inner, growthSupportCatalog110, festival110, battlePass110, clock110));
+            builder.WrapManyGame([3, 7], inner => Client110GrowthSupportModule.WrapDeparture(inner, clock110));
+            builder.WrapManyGame([39, 45, 191], inner => Client110GrowthSupportModule.WrapDungeonClear(inner, growthSupportCatalog110, festival110, clock110));
+            builder.WrapManyGame([Client110GrowthPackets.OptionGrowthOpcode, Client110MainMissionPackets.Command],
+                inner => Client110GrowthSupportModule.WrapGameplayAction(inner, growthSupportCatalog110, festival110, clock110));
+        }
 
         // 13. Outer shared-raid runtime/delivery/rewards wrappers (when raid lobbies are active)
         if (raidDelivery110 is not null)
@@ -549,6 +601,9 @@ public static class GameplayRoutes
         if (mainMission is not null)
             builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode, 4, LocalChatPackets.Opcode, 26, 39, 46, 235],
                 inner => Client110MainMissionModule.AfterAction(inner, mainMission));
+        if (battlePass110 is not null)
+            builder.WrapManyGame([15, 16, 26, 33, 34, 39, 45, 46, 64, 80, 191, 205, 272, 507],
+                inner => Client110MallGiftModule.WrapBattlePassGameplay(inner, battlePass110, clock110));
         return quests110 is not null && commerceConcrete110 is not null
             ? Client110QuestTicketProjection.Routes(builder.Build(),quests110,commerceConcrete110.FindPreparedQuestTicket)
             : builder.Build();

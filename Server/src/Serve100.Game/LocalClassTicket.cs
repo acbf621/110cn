@@ -58,8 +58,8 @@ public sealed class LocalClassTicketExecutor(ILocalAssetsStore store,Func<uint,L
         if(!LocalEntryRules.Owns(account,context.SessionId))return Reject(LocalGameplayStatus.LeaseLost);
         try
         {
-            LocalNativeItemSceneRules.RequireOrdinaryTown(context,account,towns);
-            if(!LocalAssetsRules.CanMove(account,context.Snapshot.Get<LocalDungeonState>(),context.Snapshot.Get<LocalTownRecovery>()))
+            var townScene=LocalNativeItemSceneRules.RequireOrdinaryTownOrClient110Lobby(context,account,towns);
+            if(townScene is null&&!LocalAssetsRules.CanMove(account,context.Snapshot.Get<LocalDungeonState>(),context.Snapshot.Get<LocalTownRecovery>()))
                 throw new InvalidDataException("Class ticket requires a ready town");
             before=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(before,account);
             var source=LocalItemRules.All(before).SingleOrDefault(i=>i.Location==0&&i.Slot==request.Slot)
@@ -68,7 +68,9 @@ public sealed class LocalClassTicketExecutor(ILocalAssetsStore store,Func<uint,L
             var plan=LocalClassTicketRules.Plan(account,before,request,definition,skills,progression,quests,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             if(ReferenceEquals(plan.Character,account.Selected))
                 return new("LocalClassTicket",new LocalGameplayOutcome(LocalGameplayStatus.Unchanged,account,before,Apply:true));
-            var write=await store.PrepareGameplayChangeAsync(account,before,plan.Character,plan.Assets,token);
+            var write=townScene is null
+                ?await store.PrepareGameplayChangeAsync(account,before,plan.Character,plan.Assets,token)
+                :await store.PrepareTownSceneGameplayChangeAsync(account,before,plan.Character,plan.Assets,townScene,token);
             try{return new("LocalClassTicket",Prepared:new LocalGameplayPrepared(write,account,before,plan.Character,plan.Assets,
                 (next,assets)=>new LocalGameplayOutcome(LocalGameplayStatus.ClassChanged,next,assets,Apply:true)));}
             catch{write.Dispose();throw;}

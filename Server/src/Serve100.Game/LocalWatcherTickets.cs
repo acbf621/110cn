@@ -35,8 +35,7 @@ public static class LocalWatcherTicketRules
             &&row.Count>0&&row.Count<=LocalItemRules.StackCapacity(row.Template)&&LocalItemRules.ValidTemplate(row.Template)
             &&!row.Template.FateCollection&&!row.Template.AccountCommonInventory&&!row.Template.PetConsumable
             &&LocalItemQuickSlots.OpenInventory(row,assets)&&!row.Attributes.Locked&&LocalItemRules.OrdinaryNew(row)
-            &&(row.Attributes.ExpiresAt is null||row.Attributes.ExpiresAt>now)
-            &&(row.Template.ResourceExpiration is null||row.Template.ResourceExpiration>now);
+            &&!LocalFixedExpirationPolicy.IsExpired(row,now);
     }
     private static bool Hash(string? value)=>value is {Length:64}&&value.All(Uri.IsHexDigit);
 }

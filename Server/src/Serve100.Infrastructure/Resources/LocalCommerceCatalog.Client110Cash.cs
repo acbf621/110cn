@@ -32,13 +32,14 @@ public sealed partial class LocalCommerceCatalog
 
     // 2023 年耕耘/夏日/金秋多买多送阶梯礼盒与首购/点唱机礼盒。
     private static readonly uint[] Client110Festival2023BonusBoxes=[
-        // 2023 耕耘 1~6 套阶梯
-        490712740u, 490712741u, 490712742u, 490712743u, 490712744u, 490712745u, 490712746u, 490712747u,
+        // 2023 耕耘 1~6 套阶梯与第 7 套起尾奖（保留 490712743/490712746 预热以兼容旧背包已有道具）
+        490712740u, 490712741u, 490712742u, 490712743u, 490712744u, 490712745u, 490712746u, 490712747u, 490712686u,
         // 2023 夏日首购 & 幸运/欢乐点唱机
         490713430u, 490713353u, 490713405u,
-        // 2023 金秋 1~10 套阶梯 & 特别礼盒 & 瑞兔送福礼盒
+        // 2023 金秋 1~10 套阶梯、第 11 套起特别凭证 & 瑞兔送福礼盒
         490713657u, 490713658u, 490713659u, 490713660u, 490713661u,
         490713662u, 490713663u, 490713664u, 490713665u, 490713666u,
+        490713644u,
         490713543u, 490713544u, 490713545u, 490713546u,
         490713782u, 490713783u, 490713784u, 490713785u,
         490713646u, 490713702u
@@ -178,7 +179,7 @@ public sealed partial class LocalCommerceCatalog
             tpl=tpl with {FirstBagSlot=65,LastBagSlot=120};
         if(!tpl.PvfGiftItem)tpl=tpl with {PvfGiftItem=true};
         if(!LocalItemRules.ValidTemplate(tpl))return offer;
-        return offer with {OriginalCommodity=mapping.Original,RequiredCouponTemplates=[tpl]};
+        return offer with {OriginalCommodity=mapping.Original,RequiredCouponTemplates=[tpl],AllowCouponBonusItems=!offer.BonusItems.IsDefaultOrEmpty};
     }
 
     private void AttachClient110Festival2023Bonuses()
@@ -187,15 +188,15 @@ public sealed partial class LocalCommerceCatalog
             new(1,[new(490712740u,1)]),
             new(2,[new(490712741u,1)]),
             new(3,[new(490712742u,1)]),
-            new(4,[new(490712743u,1)]),
+            new(4,[new(490712744u,1)]),
             new(5,[new(490712745u,1)]),
-            new(6,[new(490712746u,1)])
-        ]);
+            new(6,[new(490712747u,1)])
+        ]){Tail=new(7,[new(490712686u,1)])};
         var summer=new LocalFestivalPurchaseBonusDefinition(20237,[new(1,[new(490713430u,1)])]);
         var autumnThresholds=Enumerable.Range(1,9).Select(n=>new LocalFestivalPurchaseBonusThreshold((uint)n,[new((uint)(490713656+n),1)])).ToList();
         autumnThresholds.Add(new(10,[new(490713666u,1)]));
         var autumn=new LocalFestivalPurchaseBonusDefinition(20239,[..autumnThresholds])
-            {Tail=new(11,[new(490713666u,1)])};
+            {Tail=new(11,[new(490713644u,100)])};
         var bySource=new Dictionary<uint,LocalFestivalPurchaseBonusDefinition>
         {
             [490713141u]=labor,[490713193u]=labor,

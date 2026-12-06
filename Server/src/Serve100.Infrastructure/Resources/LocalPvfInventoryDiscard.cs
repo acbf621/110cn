@@ -9,7 +9,7 @@ internal static class LocalPvfInventoryDiscard
     // Disposal is independent of acquisition, binding and a future expiry.
     // Only complete ordinary bag instances enter this path; explicit deletion
     // restrictions and unknown lifecycle fields still do not grant permission.
-    internal static LocalInventoryDiscardDefinition? Parse(LocalItemTemplate template,string text)
+    internal static LocalInventoryDiscardDefinition? Parse(LocalItemTemplate template,string text,bool isClient110=false)
     {
         string normalized=LocalPvfItemTemplates.NormalizeGmFields(text);
         string attach=(template.PvfGiftItem?new GiftResourceScript(normalized).Section("attach type"):CommerceResourceTexts.Section(normalized,"attach type")).Trim();
@@ -21,8 +21,11 @@ internal static class LocalPvfInventoryDiscard
         bool defaultTrade=attach.Length==0&&!hasAttachField&&template.Kind==LocalItemKind.Stackable&&oneTradeAccount
             &&template.AccountAfterFirstTrade
             &&(tradeOnlyAuction||template.TradePolicy is {Limit:1,AccountAfterTrade:true} policy&&policy.ResourceHash==template.ResourceHash);
-        if(template.FateCollection || template.AccountCommonInventory || template.PetConsumable
-            || template.Kind==LocalItemKind.Stackable && template.FirstBagSlot is not (65 or 121 or 233)
+        bool validStackableBag=isClient110
+            ? template.FirstBagSlot is 65 or 121 or 216 or 233 or 289
+            : template.FirstBagSlot is 65 or 121 or 233;
+        if(template.FateCollection || template.AccountCommonInventory || (!isClient110 && template.PetConsumable)
+            || template.Kind==LocalItemKind.Stackable && !validStackableBag
             || !defaultTrade&&attach is not ("`[free]`" or "`[account]`" or "`[trade]`" or "`[trade delete]`" or "`[sealing]`" or "`[seal]`"))return null;
         foreach(Match field in Regex.Matches(text,@"(?im)^\[/?([^\]\r\n]+)\]"))
         {

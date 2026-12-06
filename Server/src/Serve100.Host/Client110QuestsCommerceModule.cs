@@ -1075,12 +1075,13 @@ public static class Client110QuestsCommerceModule
             LocalSaleRequest sale;
             try
             {
-                sale = LocalCommercePackets.ReadSale(packet.Body);
+                sale = LocalCommercePackets.ReadSale(packet.Body, allowClient110Lists: true);
             }
             catch (ProtocolException ex)
             {
                 await SendAckAsync(context, 22, packet.Sequence, LocalCommercePackets.Rejected(4), token);
-                await context.RecordResultAsync("Client110CommerceRejected", $"opcode=22; reason={ex.Message}");
+                await context.RecordResultAsync("Client110CommerceRejected",
+                    $"opcode=22; reason={ex.Message}; bodyLen={packet.Body.Length}; bodyHex={Convert.ToHexString(packet.Body.AsSpan(0, Math.Min(packet.Body.Length, 48)))}");
                 return new("Client110CommerceRejected", ex.Message);
             }
 
@@ -1101,7 +1102,10 @@ public static class Client110QuestsCommerceModule
                 packet.Sequence,
                 sale.Npc,
                 sale.Shop,
-                sale.Rows.Select(r => new LocalSaleInput(r.List, r.Slot, r.Count)).ToImmutableArray());
+                sale.Rows.Select(r => new LocalSaleInput(r.List, r.Slot, r.Count)).ToImmutableArray())
+            {
+                AllowClient110Lists = true
+            };
 
             var result = await context.Session.SubmitAsync(command, token);
             var outcome = result.Outcome as LocalCommerceOutcome
@@ -1148,6 +1152,8 @@ public static class Client110QuestsCommerceModule
             await Client110AssetsSkillsModule.ProjectOrdinaryBagDeltaAndFull110Async(context, packet.Sequence, beforeAssets, assets, token);
             await Client110AssetsSkillsModule.ProjectCommonInventoryChange110Async(context, packet.Sequence, beforeAssets, assets, token);
             await Client110AssetsSkillsModule.ProjectWeiyangInventoryChanges110Async(context, packet.Sequence, beforeAssets, assets, token);
+            if (sale.Rows.Any(r => r.List == 7) && outcome.Account.Selected is { } soldCharacter)
+                await Client110AssetsSkillsModule.ProjectPetBagAndCreatures110Async(context, packet.Sequence, soldCharacter, assets, token);
 
             if (outcome.ValorTraceCounts is { } traceCounts)
             {

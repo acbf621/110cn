@@ -125,7 +125,8 @@ public static class LocalWeiyangAssetRules
             ||row.Attributes.DisjointRestricted||row.Attributes.BanTransportStone||row.Attributes.Binding>1
             ||row.Attributes.WeiyangCompass is {} compass&&(compass.Native8!=0||compass.Native12!=0||row.InstanceId==Guid.Empty&&compass.Native10!=0)
             ||row.Raw119[13]!=row.Attributes.Binding
-            ||row.Raw119.Where((_,index)=>index is not (>=0 and <=9) and not 13).Any(b=>b!=0))return false;
+            ||row.Raw119.Where((b,index)=>index is not (>=0 and <=9) and not 13
+                &&!(index==LocalInventorySortRules.Client110BagSortLockOffset&&row.InstanceId!=Guid.Empty&&b<=1)).Any(b=>b!=0))return false;
         try{ValidateState(row);return true;}catch(InvalidDataException){return false;}
     }
     public static void RequireUnchanged(LocalAssetsSnapshot before,LocalAssetsSnapshot next)

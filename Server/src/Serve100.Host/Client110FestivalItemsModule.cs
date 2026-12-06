@@ -63,12 +63,16 @@ public static partial class Client110FestivalItemsModule
         Func<LocalQuestTicketDto, ushort, RouteContext, CancellationToken, ValueTask<RouteResult>>? epicOptionCrystalHandler = null,
         Action<uint, uint>? prepareAvatarConversion = null,
         Action<uint>? preparePetSkin = null,
-        Client110MonsterCollectionCatalog? monsterCollectionCatalog = null)
+        Client110MonsterCollectionCatalog? monsterCollectionCatalog = null,
+        bool skinStorageEnabled = false,
+        Client110AttendanceEventCatalogData? attendanceCatalog = null,
+        Action<uint, uint>? preparePetEvolution = null,
+        Client110GrowthSupportCatalogData? growthSupportCatalog = null)
     {
         var collectHandler = new CollectBoxHandler(catalog, collectBoxes, clock);
         return new Dictionary<ushort, IFrameHandler>
         {
-            [Client110FestivalItemsPackets.DisassembleOpcode] = new DisassembleHandler(),
+            [Client110FestivalItemsPackets.DisassembleOpcode] = new DisassembleHandler(battlePass),
             [Client110FestivalItemsPackets.PotionOpcode] = new PotionHandler(experienceItems, quests, unlockSpecialChannelQuests),
             [Client110FestivalItemsPackets.UpgradeOpcode] = new Upgrade80Handler(prepareCraft),
             [Client110FestivalItemsPackets.QualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.QualityBoxOpcode),
@@ -80,9 +84,9 @@ public static partial class Client110FestivalItemsModule
             [Client110FestivalItemsPackets.BeadEnchantOpcode] = new BeadEnchantHandler(prepareCraft),
             [Client110FestivalItemsPackets.ForgeOpcode] = new Forge430Handler(prepareCraft),
             [Client110FestivalItemsPackets.ItemActionOpcode] = new ItemAction507Handler(
-                battlePass, quests, unlockSpecialChannelQuests, battlePassExpCatalog, backgroundCatalog, epicOptionCrystalHandler, prepareAvatarConversion, preparePetSkin, monsterCollectionCatalog),
+                battlePass, quests, unlockSpecialChannelQuests, battlePassExpCatalog, backgroundCatalog, epicOptionCrystalHandler, prepareAvatarConversion, preparePetSkin, monsterCollectionCatalog, skinStorageEnabled, attendanceCatalog),
             [Client110FestivalItemsPackets.CashPackageOpenOpcode] = new CashPackage510Handler(catalog, commerce),
-            [Client110FestivalItemsPackets.PetEvolutionOpcode] = new PetEvolution874Handler(),
+            [Client110FestivalItemsPackets.PetEvolutionOpcode] = new PetEvolution874Handler(preparePetEvolution),
             [Client110FestivalItemsPackets.EquipmentEmblemOpcode] = new EquipmentEmblemHandler(quests, unlockSpecialChannelQuests),
             [Client110FestivalItemsPackets.EquipmentSocketOpcode] = new EquipmentSocketHandler(quests, unlockSpecialChannelQuests),
             [Client110FestivalItemsPackets.CollectBoxSelectOpcode] = collectHandler,
@@ -94,9 +98,10 @@ public static partial class Client110FestivalItemsModule
             [Client110FestivalItemsPackets.MythologyQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologyQualityBoxOpcode),
             [Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode),
             [Client110FestivalItemsPackets.FestivalLotteryOpcode] = new FestivalLottery1934Handler(),
-            [Client110FestivalItemsPackets.EventRewardOpcode] = new EventReward680Handler(),
+            [Client110FestivalItemsPackets.EventRewardOpcode] = new EventReward680Handler(attendanceCatalog, growthSupportCatalog, catalog, battlePass, clock),
             [Client110FestivalItemsPackets.EpicTheoryOpcode] = new EpicTheory1873Handler(clock),
-            [Client110FestivalItemsPackets.CardLotteryOpcode] = Client110CardLotteryModule.CommandHandler()
+            [Client110FestivalItemsPackets.CardLotteryOpcode] = Client110CardLotteryModule.CommandHandler(),
+            [Client110FestivalItemsPackets.ExchangePaymentItemOpcode] = Client110ExchangePaymentItemModule.CommandHandler()
         };
     }
 
@@ -145,7 +150,14 @@ public static partial class Client110FestivalItemsModule
     internal static uint? ResolveActiveBattlePassEndsAt(Func<LocalBattlePassDefinition?>? battlePass, DateTimeOffset now)
     {
         var schedule = battlePass?.Invoke()?.Schedule;
-        return schedule is not null && schedule.Active(now) ? schedule.ActivityEndsAt : null;
+        if (schedule is null || !schedule.Active(now))
+            return null;
+        if (schedule.ActivityEndsAt is { } fixedEnds)
+            return fixedEnds;
+        // 常驻模式（Permanent）下，向 110CN 客户端下发动态合法截止时间戳（now + 180 天，不超过 signed 32-bit 上限），
+        // 确保 Event 2520 图标开启且客户端正常显示剩余天数。
+        long syntheticEnds = Math.Min(now.AddDays(180).ToUnixTimeSeconds(), int.MaxValue);
+        return syntheticEnds > 0 ? checked((uint)syntheticEnds) : null;
     }
 
     private static async ValueTask ProjectEntryAsync(
@@ -201,8 +213,13 @@ public static partial class Client110FestivalItemsModule
             if (seenEventIds.Add(activeEventIds[i])) combinedEventIds.Add(activeEventIds[i]);
         foreach (ushort endgameEventId in endgameEvents)
             if (seenEventIds.Add(endgameEventId)) combinedEventIds.Add(endgameEventId);
-        if (battlePassEndsAt is > 0 && seenEventIds.Add(Client110FestivalItemsPackets.BattlePassEventId))
-            combinedEventIds.Add(Client110FestivalItemsPackets.BattlePassEventId);
+        if (battlePassEndsAt is > 0)
+        {
+            if (seenEventIds.Add(Client110FestivalItemsPackets.BattlePassEventId))
+                combinedEventIds.Add(Client110FestivalItemsPackets.BattlePassEventId);
+            if (seenEventIds.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId))
+                combinedEventIds.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId);
+        }
         if (combinedEventIds.Count > 0)
         {
             await SendNoticeAsync(context, Client110FestivalItemsPackets.EventVisibilityOpcode, packet.Sequence,
@@ -641,12 +658,21 @@ public static partial class Client110FestivalItemsModule
                         extra0: state.ResetCount)));
             }
 
+            if (success && outcome.MailDelivered && outcome.Account.Selected is { } mailOwner)
+            {
+                int unread = LocalMailboxRules.Project(mailOwner.Gameplay.Mailbox).Unread;
+                bodies.Add((0, 99, LocalMailPackets.AlarmCount(unread)));
+                bodies.Add((0, LocalServerNoticePackets.Opcode,
+                    LocalServerNoticePackets.Announcement("背包空间不足，抽奖奖励已发送至您的邮箱，请及时查收。")));
+            }
+
             await SendAllAsync(context, packet.Sequence, bodies, token);
             await context.RecordResultAsync("Client110FestivalLottery" + outcome.Result, JsonSerializer.Serialize(new
             {
                 request.Action,
                 request.ExtraParam,
                 outcome.ResultIndex,
+                outcome.MailDelivered,
                 outcome.Reason,
                 State = outcome.Assets?.Summer2021
             }));
@@ -656,7 +682,12 @@ public static partial class Client110FestivalItemsModule
 
     // ======================== C680 通用活动领奖 (非对称 7B 失败红线: U8(0)+U16(err)+I32(eventId)) ========================
 
-    private sealed class EventReward680Handler : IFrameHandler
+    private sealed class EventReward680Handler(
+        Client110AttendanceEventCatalogData? attendanceCatalog,
+        Client110GrowthSupportCatalogData? growthSupportCatalog,
+        Client110FestivalCatalog festivalCatalog,
+        Func<LocalBattlePassDefinition?>? battlePass,
+        Func<DateTimeOffset> clock) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -672,6 +703,18 @@ public static partial class Client110FestivalItemsModule
                 return new("Client110EventRewardRejected", ex.Message);
             }
 
+            if (request.EventId == Client110AttendanceEventPackets.HoneyTimeEventId && attendanceCatalog is not null)
+            {
+                return await Client110AttendanceEventsModule.HandleHoneyTime680Async(
+                    request, packet.Sequence, context, attendanceCatalog, festivalCatalog, battlePass, clock, token);
+            }
+
+            if (growthSupportCatalog is not null && Client110GrowthSupportModule.IsGrowthSupportEventId(request.EventId))
+            {
+                return await Client110GrowthSupportModule.HandleEventReward680Async(
+                    request, packet.Sequence, context, growthSupportCatalog, festivalCatalog, clock, token);
+            }
+
             // 未挂载实体发奖的活动（如已关闭的 2023 活动 389 或历史活动 312）严格返回 7B ACK680 拒绝，避免客户端流读穿或死等。
             await SendAckAsync(context, Client110FestivalItemsPackets.EventRewardOpcode, packet.Sequence,
                 Client110FestivalItemsPackets.EventRewardRejected7(request.EventId, errorCode: 0), token);
@@ -679,6 +722,7 @@ public static partial class Client110FestivalItemsModule
             {
                 request.EventId,
                 request.Parameter0,
+                request.Parameter1,
                 Reason = "Event reward is not active on this server"
             }));
             return new("Client110EventRewardRejected", $"Event {request.EventId} reward is not active");

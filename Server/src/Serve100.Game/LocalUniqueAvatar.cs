@@ -91,7 +91,7 @@ public static class LocalUniqueAvatarRules
             if(!LocalItemRules.SameBoxSourceTemplate(source.Template,d.Material)||source.Count<count||source.Attributes.Locked
                 ||c.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,c.Job)
                 ||!LocalItemQuickSlots.OpenInventory(source,before)||!LocalItemRules.OrdinaryNew(source)||!source.Detail.IsEmpty
-                ||source.Attributes.ExpiresAt is {} expiry&&expiry<=time||source.Template.ResourceExpiration is {} end&&end<=time)
+                ||LocalFixedExpirationPolicy.IsExpired(source,time))
                 throw new InvalidDataException("Unique crystal quantity, identity or expiration changed");
             debits.Add(new(source.InstanceId,count,source));
         }

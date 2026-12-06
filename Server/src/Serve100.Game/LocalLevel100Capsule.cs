@@ -102,9 +102,11 @@ public sealed class LocalLevel100CapsuleExecutor(ILocalAssetsStore store,Func<ui
         if(!LocalEntryRules.Owns(account,context.SessionId))return Reject(LocalLevel100CapsuleStatus.LeaseLost);
         try
         {
-            if(!LocalAssetsRules.CanMove(account,context.Snapshot.Get<LocalDungeonState>(),context.Snapshot.Get<LocalTownRecovery>())
-                ||!LocalPotionRules.CanUse(account,context.Snapshot.Get<LocalDungeonState>(),context.Snapshot.Get<LocalTownRecovery>(),
-                    context.Snapshot.Get<LocalDungeonSettlementState>()))
+            var townScene=LocalChannelTownScene.CaptureTown(context,account);
+            if(townScene is not {IsClient110Scene:true}
+                &&(!LocalAssetsRules.CanMove(account,context.Snapshot.Get<LocalDungeonState>(),context.Snapshot.Get<LocalTownRecovery>())
+                    ||!LocalPotionRules.CanUse(account,context.Snapshot.Get<LocalDungeonState>(),context.Snapshot.Get<LocalTownRecovery>(),
+                        context.Snapshot.Get<LocalDungeonSettlementState>())))
                 throw new InvalidDataException("Level100 capsule requires a ready town");
             before=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(before,account);
             var character=account.Selected!;string scene=$"{account.OwnerGuid:N}:{account.Epoch}:{character.Id}:{character.Town}:{character.Area}";
@@ -116,10 +118,10 @@ public sealed class LocalLevel100CapsuleExecutor(ILocalAssetsStore store,Func<ui
             var source=LocalItemRules.All(before).SingleOrDefault(i=>i.Location==use.List&&i.Slot==use.Slot)
                 ??throw new InvalidDataException("Level100 capsule source slot is empty");
             var capsule=definition(source.Template.TemplateId)??throw new InvalidDataException("Level capsule source resource is unavailable");
-            if(capsule.ForbidScene8)LocalNativeItemSceneRules.RequireOrdinaryTown(context,account,towns);
+            if(capsule.ForbidScene8)townScene=LocalNativeItemSceneRules.RequireOrdinaryTownOrClient110Lobby(context,account,towns);
             long now=(clock??(()=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))();
             if(!LocalItemQuickSlots.OpenInventory(source,before))throw new InvalidDataException("Level capsule source slot is not open");
-            Qualify(character,source,capsule,now,towns,progression.EffectiveMaxLevel);
+            Qualify(character,source,capsule,now,towns,progression.EffectiveMaxLevel,townScene);
             string cooldownKey=capsule.CooldownGroup is {} group?$"group:{group}":$"item:{capsule.Template.TemplateId}";
             var cooldowns=character.Gameplay.PotionCooldowns;
             if(cooldowns is null||cooldowns.Count>4096||cooldowns.Any(p=>p.Value<0||p.Key.Length>32||!ValidCooldownKey(p.Key)))
@@ -141,7 +143,9 @@ public sealed class LocalLevel100CapsuleExecutor(ILocalAssetsStore store,Func<ui
                 JsonSerializer.Serialize(new{Version=1,Level=nextCharacter.Level,Experience=nextCharacter.Gameplay.Progression.Experience,
                     Sp=nextCharacter.Gameplay.Progression.Sp,Tp=nextCharacter.Gameplay.Progression.Tp,Grow=nextCharacter.Gameplay.Progression.GrowType}));
             var planned=LocalAssetsRules.PlanChange(account,before,[new(source.InstanceId,1,source)],[],new(),receipt,nextCharacter);
-            var write=await store.PrepareGameplayChangeAsync(account,before,nextCharacter,planned,token);
+            var write=townScene is null
+                ?await store.PrepareGameplayChangeAsync(account,before,nextCharacter,planned,token)
+                :await store.PrepareTownSceneGameplayChangeAsync(account,before,nextCharacter,planned,townScene,token);
             try
             {
                 LocalPreparedGameplayProof.Validate(write,account,before,nextCharacter,planned);
@@ -159,7 +163,7 @@ public sealed class LocalLevel100CapsuleExecutor(ILocalAssetsStore store,Func<ui
         catch(OverflowException){return Reject(LocalLevel100CapsuleStatus.Rejected,"Level100 capsule values exceed native bounds");}
     }
 
-    private static void Qualify(LocalCharacter character,LocalItemAsset source,LocalLevel100CapsuleDefinition capsule,long now,ILocalTownRoutes towns,byte maxLevel=LocalProgressionRules.MaximumLevel)
+    private static void Qualify(LocalCharacter character,LocalItemAsset source,LocalLevel100CapsuleDefinition capsule,long now,ILocalTownRoutes towns,byte maxLevel=LocalProgressionRules.MaximumLevel,LocalChannelTownScene? townScene=null)
     {
         var template=capsule.Template;
         bool lifetime=template.ResourceExpiration is not null||template.RelativeLifetimeSeconds!=0||template.DailyDeletion||template.WeeklyDeletionDay is not null;
@@ -178,10 +182,13 @@ public sealed class LocalLevel100CapsuleExecutor(ILocalAssetsStore store,Func<ui
             ||!character.Gameplay.Initialized||character.Gameplay.Progression.Hp==0
             ||template.TemplateId==LocalLevel100CapsuleRules.TemplateId&&character.Gameplay.Level100CapsuleCooldownUntilMilliseconds>now)
             throw new InvalidDataException(capsule.UnsupportedReason??"Level100 capsule source, level, job, expiry or cooldown is not qualified");
-        bool room=towns.IsRoom(character.Town,character.Area);
-        if(!room||capsule.UsablePlaces.IsDefault||!capsule.UsablePlaces.SequenceEqual(new[]{"seria room"})
-            ||!towns.AllowsPosition(character,LocalTownRules.Point(character)))
-            throw new InvalidDataException("Level100 capsule cannot be used in this town scene");
+        if(townScene is not {IsClient110Scene:true})
+        {
+            bool room=towns.IsRoom(character.Town,character.Area);
+            if(!room||capsule.UsablePlaces.IsDefault||!capsule.UsablePlaces.SequenceEqual(new[]{"seria room"})
+                ||!towns.AllowsPosition(character,LocalTownRules.Point(character)))
+                throw new InvalidDataException("Level100 capsule cannot be used in this town scene");
+        }
     }
     private static bool ValidCooldownKey(string key)
     {

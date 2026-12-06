@@ -9,7 +9,7 @@ namespace Serve100.Infrastructure.Resources;
 /// </summary>
 public static class LocalFixedExpirationCatalog
 {
-    private static readonly HashSet<string> FixedExpirationSectionTags = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> FixedOnlyExpirationSectionTags = new(StringComparer.Ordinal)
     {
         "[expiration date]",
         "[fatiguetime monthly delete]",
@@ -17,15 +17,30 @@ public static class LocalFixedExpirationCatalog
         "[title expiry date]"
     };
 
+    private static readonly HashSet<string> AllExpirationSectionTags = new(StringComparer.Ordinal)
+    {
+        "[expiration date]",
+        "[fatiguetime monthly delete]",
+        "[monthly delete]",
+        "[title expiry date]",
+        "[usable period]",
+        "[daily delete item]",
+        "[weekly delete item]",
+        "[usable period after unsealing]"
+    };
+
     private sealed record CachedFixedExpirationTemplates(uint[] TemplateIds);
 
     public static int Prepare(PvfResourceProvider resources)
     {
         ArgumentNullException.ThrowIfNull(resources);
-        var cached = resources.Cached("fixed-expiration-templates-v1", "equipment+stackable", () =>
+        bool includeAll = LocalFixedExpirationPolicy.DisableAllItemExpirations;
+        string cacheCategory = includeAll ? "fixed-expiration-templates-v2" : "fixed-expiration-templates-v1";
+        var tags = includeAll ? AllExpirationSectionTags : FixedOnlyExpirationSectionTags;
+        var cached = resources.Cached(cacheCategory, "equipment+stackable", () =>
         {
-            uint[] equipment = resources.ScanScriptSectionTagTemplateIds("equipment", FixedExpirationSectionTags);
-            uint[] stackable = resources.ScanScriptSectionTagTemplateIds("stackable", FixedExpirationSectionTags);
+            uint[] equipment = resources.ScanScriptSectionTagTemplateIds("equipment", tags);
+            uint[] stackable = resources.ScanScriptSectionTagTemplateIds("stackable", tags);
             var combined = new HashSet<uint>(equipment.Length + stackable.Length);
             foreach (uint id in equipment) combined.Add(id);
             foreach (uint id in stackable) combined.Add(id);

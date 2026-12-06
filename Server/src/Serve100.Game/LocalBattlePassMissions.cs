@@ -8,7 +8,7 @@ public sealed record LocalBattlePassMissionProgress(int Id,int Progress=0,bool C
 // Gameplay counters require verified facts. The specifically authorized native
 // shop-visit report uses its own fixed-count plan, never this arbitrary counter.
 public sealed record LocalBattlePassMissionEvent(int EventType,int Count=1,int Parameter=-1);
-public enum LocalBattlePassMissionOperation { Refresh=0,Claim=1,ShopVisit=2 }
+public enum LocalBattlePassMissionOperation { Refresh=0,Claim=1,ShopVisit=2,ClaimAll=3 }
 public sealed record LocalBattlePassMissionPlan(LocalAssetsSnapshot Assets,LocalBattlePassDefinition Definition,DateTimeOffset At,
     LocalBattlePassMissionOperation Operation,bool CountLogin=false,LocalBattlePassMissionGroup Group=LocalBattlePassMissionGroup.Daily,
     int MissionId=0,LocalBattlePassState? FrozenSelection=null)
@@ -25,16 +25,19 @@ public sealed record LocalBattlePassMissionState
     public int WeeklyClaims {get;init;}
     public int SeasonDailyClaims {get;init;}
     public int SeasonWeeklyClaims {get;init;}
+    public int WeeklyGainedExp {get;init;}
+    public long SeasonStartedWeekPeriod {get;init;}
     public bool Equals(LocalBattlePassMissionState? other)=>other is not null&&DailyPeriod==other.DailyPeriod&&WeeklyPeriod==other.WeeklyPeriod
         &&LastLoginDay==other.LastLoginDay&&DailyClaims==other.DailyClaims&&WeeklyClaims==other.WeeklyClaims
         &&SeasonDailyClaims==other.SeasonDailyClaims&&SeasonWeeklyClaims==other.SeasonWeeklyClaims
+        &&WeeklyGainedExp==other.WeeklyGainedExp&&SeasonStartedWeekPeriod==other.SeasonStartedWeekPeriod
         &&Equal(Daily,other.Daily)&&Equal(Weekly,other.Weekly)&&Equal(Season,other.Season);
     private static bool Equal(ImmutableArray<LocalBattlePassMissionProgress> a,ImmutableArray<LocalBattlePassMissionProgress> b)
         =>a.IsDefault?b.IsDefault:!b.IsDefault&&a.SequenceEqual(b);
     public override int GetHashCode()
     {
         var hash=new HashCode();hash.Add(DailyPeriod);hash.Add(WeeklyPeriod);hash.Add(LastLoginDay);hash.Add(DailyClaims);hash.Add(WeeklyClaims);
-        hash.Add(SeasonDailyClaims);hash.Add(SeasonWeeklyClaims);
+        hash.Add(SeasonDailyClaims);hash.Add(SeasonWeeklyClaims);hash.Add(WeeklyGainedExp);hash.Add(SeasonStartedWeekPeriod);
         foreach(var rows in new[]{Daily,Weekly,Season})if(!rows.IsDefault)foreach(var row in rows)hash.Add(row);
         return hash.ToHashCode();
     }
@@ -63,6 +66,15 @@ public static class LocalBattlePassMissionRules
         return new(before with {Premium=before.Premium with {BattlePass=next}},definition,now,LocalBattlePassMissionOperation.Claim,Group:group,MissionId:id)
             {TownScene=townScene};
     }
+    public static LocalBattlePassMissionPlan PlanClaimAll(LocalAccountSnapshot account,LocalAssetsSnapshot before,
+        LocalBattlePassDefinition definition,DateTimeOffset now,LocalChannelTownScene? townScene=null)
+    {
+        LocalAssetsRules.Validate(before,account);
+        townScene?.RequireTown(account);
+        var next=ClaimAll(before.Premium.BattlePass,definition,now);
+        return new(before with {Premium=before.Premium with {BattlePass=next}},definition,now,LocalBattlePassMissionOperation.ClaimAll)
+            {TownScene=townScene};
+    }
     public static LocalBattlePassMissionPlan PlanShopVisit(LocalAccountSnapshot account,LocalAssetsSnapshot before,
         LocalBattlePassDefinition definition,DateTimeOffset now,LocalChannelTownScene? townScene=null)
     {
@@ -88,6 +100,13 @@ public static class LocalBattlePassMissionRules
             plan.TownScene?.RequireTown(account);
             expected=Claim(before.Premium.BattlePass,plan.Definition,plan.Group,plan.MissionId,plan.At);
         }
+        else if(plan.Operation==LocalBattlePassMissionOperation.ClaimAll)
+        {
+            if(plan.FrozenSelection is not null||plan.CountLogin||plan.MissionId!=0||plan.Group!=LocalBattlePassMissionGroup.Daily)
+                throw new InvalidDataException("Battle Pass batch mission claim contains unrelated progress");
+            plan.TownScene?.RequireTown(account);
+            expected=ClaimAll(before.Premium.BattlePass,plan.Definition,plan.At);
+        }
         else if(plan.Operation==LocalBattlePassMissionOperation.ShopVisit)
         {
             if(plan.FrozenSelection is not null||plan.CountLogin||plan.MissionId!=0||plan.Group!=LocalBattlePassMissionGroup.Daily)
@@ -100,9 +119,20 @@ public static class LocalBattlePassMissionRules
     }
     private static void RequireRefreshPhase(LocalAccountSnapshot account,bool countLogin)
     {
-        if(!LocalEntryRules.CanTownSync(account)||countLogin&&account.Phase!=LocalEntryPhase.Selected)
+        if(!LocalEntryRules.CanTownSync(account))
             throw new InvalidDataException("Battle Pass login progress requires a successfully selected character");
     }
+    public static int CurrentWeekIndex(LocalBattlePassMissionState state,LocalBattlePassDefinition definition)
+    {
+        if(!definition.UsesRepeatMissions||state.WeeklyPeriod<=0)return 0;
+        long startWeek=state.SeasonStartedWeekPeriod>0?state.SeasonStartedWeekPeriod:state.WeeklyPeriod;
+        if(state.WeeklyPeriod<=startWeek)return 0;
+        long diffWeeks=(state.WeeklyPeriod-startWeek)/(7L*86400L);
+        int maxIndex=definition.WeeklyGainableExp.IsDefaultOrEmpty?10:definition.WeeklyGainableExp.Length-1;
+        return (int)Math.Clamp(diffWeeks,0L,Math.Max(0,maxIndex));
+    }
+    public static int WeeklyExpCap(LocalBattlePassMissionState state,LocalBattlePassDefinition definition)
+        =>definition.WeeklyExpCap(CurrentWeekIndex(state,definition));
     public static long DailyPeriod(DateTimeOffset now)
     {
         var local=now.ToOffset(TimeSpan.FromHours(8)).AddHours(-6);
@@ -121,7 +151,8 @@ public static class LocalBattlePassMissionRules
         // packet. The signed N108 deadline limit must not expire permanent seasons.
         long maximumPeriod=new DateTimeOffset(9999,12,31,6,0,0,TimeSpan.FromHours(8)).ToUnixTimeSeconds();
         if(state is null||state.DailyPeriod<0||state.DailyPeriod>maximumPeriod||state.WeeklyPeriod<0||state.WeeklyPeriod>maximumPeriod||state.LastLoginDay<0||state.DailyClaims<0||state.WeeklyClaims<0
-            ||state.SeasonDailyClaims<0||state.SeasonWeeklyClaims<0||state.Daily.IsDefault||state.Weekly.IsDefault||state.Season.IsDefault)
+            ||state.SeasonDailyClaims<0||state.SeasonWeeklyClaims<0||state.WeeklyGainedExp<0||state.SeasonStartedWeekPeriod<0||state.SeasonStartedWeekPeriod>maximumPeriod
+            ||state.Daily.IsDefault||state.Weekly.IsDefault||state.Season.IsDefault)
             throw new InvalidDataException("Invalid saved Battle Pass mission state");
         bool empty=state.DailyPeriod==0&&state.WeeklyPeriod==0;
         if(empty)
@@ -134,7 +165,7 @@ public static class LocalBattlePassMissionRules
                 throw new InvalidDataException("Invalid saved Battle Pass mission selection");
             ValidateRows(state.Daily,state.Daily.Length);ValidateRows(state.Weekly,state.Weekly.Length);ValidateRows(state.Season,state.Season.Length);
         }
-        if(empty&&(state.LastLoginDay!=0||state.DailyClaims!=0||state.WeeklyClaims!=0||state.SeasonDailyClaims!=0||state.SeasonWeeklyClaims!=0)
+        if(empty&&(state.LastLoginDay!=0||state.DailyClaims!=0||state.WeeklyClaims!=0||state.SeasonDailyClaims!=0||state.SeasonWeeklyClaims!=0||state.WeeklyGainedExp!=0||state.SeasonStartedWeekPeriod!=0)
             ||!empty&&(state.DailyPeriod==0||state.WeeklyPeriod==0||state.DailyPeriod<state.WeeklyPeriod||state.DailyPeriod-state.WeeklyPeriod>=7*86400
                 ||DailyPeriod(DateTimeOffset.FromUnixTimeSeconds(state.DailyPeriod))!=state.DailyPeriod
                 ||WeeklyPeriod(DateTimeOffset.FromUnixTimeSeconds(state.WeeklyPeriod))!=state.WeeklyPeriod)
@@ -170,8 +201,11 @@ public static class LocalBattlePassMissionRules
             ||!ValidRows(definition.WeeklyMissionRows,definition,definition.WeeklyMissionCount).Any(row=>row.SequenceEqual(state.Weekly.Select(r=>r.Id)))
             ||!definition.SeasonMissionIds.SequenceEqual(state.Season.Select(r=>r.Id))))
             throw new InvalidDataException("Saved Battle Pass missions differ from their complete PVF combination");
-        if(state.WeeklyClaims>definition.WeeklyMissionRewardLimit||state.Daily.Concat(state.Weekly).Concat(state.Season)
-            .Any(r=>r.Progress>definition.Missions[r.Id].Target||r.Claimed&&r.Progress!=definition.Missions[r.Id].Target))
+        if(state.WeeklyClaims>definition.WeeklyMissionRewardLimit
+            ||state.Daily.Concat(state.Season).Any(r=>r.Progress>definition.Missions[r.Id].Target||r.Claimed&&r.Progress!=definition.Missions[r.Id].Target)
+            ||(!definition.UsesRepeatMissions
+                ?state.Weekly.Any(r=>r.Progress>definition.Missions[r.Id].Target||r.Claimed&&r.Progress!=definition.Missions[r.Id].Target)
+                :state.Weekly.Any(r=>r.Progress>(long)definition.Missions[r.Id].Target*1000L||r.Claimed&&r.Progress!=definition.Missions[r.Id].Target)))
             throw new InvalidDataException("Saved Battle Pass mission progress exceeds its PVF target");
     }
     public static LocalBattlePassState Refresh(LocalBattlePassState state,LocalBattlePassDefinition definition,DateTimeOffset now,Random? random=null)
@@ -181,14 +215,17 @@ public static class LocalBattlePassMissionRules
         if(day<current.DailyPeriod||week<current.WeeklyPeriod)throw new InvalidDataException("Battle Pass clock moved before saved mission period");
         if(day==current.DailyPeriod&&week==current.WeeklyPeriod)return bound;
         random??=Random.Shared;
+        long seasonStart=current.SeasonStartedWeekPeriod>0?current.SeasonStartedWeekPeriod:week;
         var next=current with
         {
             DailyPeriod=day,WeeklyPeriod=week,
+            SeasonStartedWeekPeriod=seasonStart,
             Daily=day==current.DailyPeriod?current.Daily:Select(definition,LocalBattlePassMissionGroup.Daily,random),
             Weekly=week==current.WeeklyPeriod?current.Weekly:Select(definition,LocalBattlePassMissionGroup.Weekly,random),
             Season=current.Season.IsEmpty?Select(definition,LocalBattlePassMissionGroup.Season,random):current.Season,
             DailyClaims=day==current.DailyPeriod?current.DailyClaims:0,
-            WeeklyClaims=week==current.WeeklyPeriod?current.WeeklyClaims:0
+            WeeklyClaims=week==current.WeeklyPeriod?current.WeeklyClaims:0,
+            WeeklyGainedExp=week==current.WeeklyPeriod?current.WeeklyGainedExp:0
         };
         return bound with {MissionState=next};
     }
@@ -204,7 +241,11 @@ public static class LocalBattlePassMissionRules
         definition.Schedule.RequireActive(now);var bound=LocalBattlePassRules.Bind(before,definition);
         ValidateResources(bound.MissionState,definition);ValidateResources(after.MissionState,definition);
         var old=bound.MissionState;var next=after.MissionState;long day=DailyPeriod(now),week=WeeklyPeriod(now);
+        bool unchangedPeriod=day==old.DailyPeriod&&week==old.WeeklyPeriod;
+        long expectedStart=unchangedPeriod?old.SeasonStartedWeekPeriod:(old.SeasonStartedWeekPeriod>0?old.SeasonStartedWeekPeriod:week);
+        int expectedWeeklyExp=week==old.WeeklyPeriod?old.WeeklyGainedExp:0;
         if(day<old.DailyPeriod||week<old.WeeklyPeriod||next.DailyPeriod!=day||next.WeeklyPeriod!=week
+            ||next.SeasonStartedWeekPeriod!=expectedStart||next.WeeklyGainedExp!=expectedWeeklyExp
             ||(bound with {MissionState=next})!=after||old.LastLoginDay!=next.LastLoginDay
             ||old.SeasonDailyClaims!=next.SeasonDailyClaims||old.SeasonWeeklyClaims!=next.SeasonWeeklyClaims)
             throw new InvalidDataException("Battle Pass refresh changed unrelated account state");
@@ -253,20 +294,40 @@ public static class LocalBattlePassMissionRules
     }
     private static LocalBattlePassMissionState Advance(LocalBattlePassMissionState state,LocalBattlePassDefinition definition,LocalBattlePassMissionEvent fact)
     {
-        ImmutableArray<LocalBattlePassMissionProgress> Update(ImmutableArray<LocalBattlePassMissionProgress> rows)=>rows.Select(row=>
+        ImmutableArray<LocalBattlePassMissionProgress> Update(ImmutableArray<LocalBattlePassMissionProgress> rows,bool repeatable)=>rows.Select(row=>
         {
             var m=definition.Missions[row.Id];
             if(row.Claimed||m.EventType!=fact.EventType||m.Parameter!=fact.Parameter)return row;
-            return row with {Progress=(int)Math.Min(m.Target,(long)row.Progress+fact.Count)};
+            long cap=repeatable?Math.Min((long)int.MaxValue,(long)m.Target*1000L):m.Target;
+            return row with {Progress=(int)Math.Min(cap,(long)row.Progress+fact.Count)};
         }).ToImmutableArray();
-        var next=state with {Daily=Update(state.Daily),Weekly=Update(state.Weekly),Season=Update(state.Season)};
+        var next=state with {Daily=Update(state.Daily,false),Weekly=Update(state.Weekly,definition.UsesRepeatMissions),Season=Update(state.Season,false)};
         return next==state?state:next;
     }
     public static LocalBattlePassState Claim(LocalBattlePassState state,LocalBattlePassDefinition definition,LocalBattlePassMissionGroup group,int id,DateTimeOffset now)
     {
         state=RequireCurrent(state,definition,now);var current=state.MissionState;var rows=Rows(current,group);
         int index=-1;for(int i=0;i<rows.Length;i++)if(rows[i].Id==id){index=i;break;}
-        if(index<0||rows[index].Claimed||rows[index].Progress!=definition.Missions[id].Target
+        if(index<0||rows[index].Claimed)
+            throw new InvalidDataException("Battle Pass mission is absent, incomplete, already claimed or capped");
+        var mission=definition.Missions[id];
+        if(definition.UsesRepeatMissions&&group==LocalBattlePassMissionGroup.Weekly)
+        {
+            int cap=WeeklyExpCap(current,definition);
+            if(rows[index].Progress<mission.Target||current.WeeklyGainedExp>=cap)
+                throw new InvalidDataException("Battle Pass mission is absent, incomplete, already claimed or capped");
+            int granted=Math.Min(mission.Experience,cap-current.WeeklyGainedExp);
+            rows=rows.SetItem(index,rows[index] with {Progress=rows[index].Progress-mission.Target,Claimed=false});
+            current=current with
+            {
+                Weekly=rows,
+                SeasonWeeklyClaims=checked(current.SeasonWeeklyClaims+1),
+                WeeklyGainedExp=checked(current.WeeklyGainedExp+granted)
+            };
+            current=Advance(current,definition,new(36,1,(int)group));
+            return AddExperience(state with {MissionState=current},definition,granted);
+        }
+        if(rows[index].Progress!=mission.Target
             ||group==LocalBattlePassMissionGroup.Weekly&&current.WeeklyClaims>=definition.WeeklyMissionRewardLimit)
             throw new InvalidDataException("Battle Pass mission is absent, incomplete, already claimed or capped");
         rows=rows.SetItem(index,rows[index] with {Claimed=true});
@@ -278,8 +339,98 @@ public static class LocalBattlePassMissionRules
         };
         if(group is LocalBattlePassMissionGroup.Daily or LocalBattlePassMissionGroup.Weekly)
             current=Advance(current,definition,new(36,1,(int)group));
-        int experience=checked(definition.Missions[id].Experience*(group==LocalBattlePassMissionGroup.Daily&&state.Advanced?definition.GoldenMissionExpRatio:1));
+        int experience=checked(mission.Experience*(group==LocalBattlePassMissionGroup.Daily&&state.Advanced?definition.GoldenMissionExpRatio:1));
+        if(definition.UsesRepeatMissions&&group==LocalBattlePassMissionGroup.Daily)
+        {
+            int cap=WeeklyExpCap(current,definition);
+            int remaining=Math.Max(0,cap-current.WeeklyGainedExp);
+            experience=Math.Min(experience,remaining);
+            current=current with {WeeklyGainedExp=checked(current.WeeklyGainedExp+experience)};
+        }
         return AddExperience(state with {MissionState=current},definition,experience);
+    }
+    public static LocalBattlePassState ClaimAll(LocalBattlePassState state,LocalBattlePassDefinition definition,DateTimeOffset now)
+    {
+        state=RequireCurrent(state,definition,now);
+        var current=state.MissionState;
+        int totalExperience=0;
+        bool claimedAny=false;
+        int weeklyCap=definition.UsesRepeatMissions?WeeklyExpCap(current,definition):int.MaxValue;
+
+        var dailyRows=current.Daily;
+        for(int i=0;i<dailyRows.Length;i++)
+        {
+            var row=dailyRows[i];
+            var mission=definition.Missions[row.Id];
+            if(row.Claimed||row.Progress<mission.Target)continue;
+            int rawExp=checked(mission.Experience*(state.Advanced?definition.GoldenMissionExpRatio:1));
+            int gained=rawExp;
+            if(definition.UsesRepeatMissions)
+            {
+                if(current.WeeklyGainedExp>=weeklyCap)continue;
+                gained=Math.Min(rawExp,weeklyCap-current.WeeklyGainedExp);
+                current=current with {WeeklyGainedExp=checked(current.WeeklyGainedExp+gained)};
+            }
+            dailyRows=dailyRows.SetItem(i,row with {Claimed=true});
+            current=current with {Daily=dailyRows,DailyClaims=current.DailyClaims+1,SeasonDailyClaims=checked(current.SeasonDailyClaims+1)};
+            current=Advance(current,definition,new(36,1,(int)LocalBattlePassMissionGroup.Daily));
+            dailyRows=current.Daily;
+            totalExperience=checked(totalExperience+gained);
+            claimedAny=true;
+        }
+
+        var weeklyRows=current.Weekly;
+        for(int i=0;i<weeklyRows.Length;i++)
+        {
+            var row=weeklyRows[i];
+            var mission=definition.Missions[row.Id];
+            if(definition.UsesRepeatMissions)
+            {
+                while(row.Progress>=mission.Target&&current.WeeklyGainedExp<weeklyCap)
+                {
+                    int gained=Math.Min(mission.Experience,weeklyCap-current.WeeklyGainedExp);
+                    row=row with {Progress=row.Progress-mission.Target,Claimed=false};
+                    weeklyRows=weeklyRows.SetItem(i,row);
+                    current=current with
+                    {
+                        Weekly=weeklyRows,
+                        SeasonWeeklyClaims=checked(current.SeasonWeeklyClaims+1),
+                        WeeklyGainedExp=checked(current.WeeklyGainedExp+gained)
+                    };
+                    current=Advance(current,definition,new(36,1,(int)LocalBattlePassMissionGroup.Weekly));
+                    weeklyRows=current.Weekly;
+                    row=weeklyRows[i];
+                    totalExperience=checked(totalExperience+gained);
+                    claimedAny=true;
+                }
+            }
+            else
+            {
+                if(row.Claimed||row.Progress<mission.Target||current.WeeklyClaims>=definition.WeeklyMissionRewardLimit)continue;
+                weeklyRows=weeklyRows.SetItem(i,row with {Claimed=true});
+                current=current with {Weekly=weeklyRows,WeeklyClaims=current.WeeklyClaims+1,SeasonWeeklyClaims=checked(current.SeasonWeeklyClaims+1)};
+                current=Advance(current,definition,new(36,1,(int)LocalBattlePassMissionGroup.Weekly));
+                weeklyRows=current.Weekly;
+                totalExperience=checked(totalExperience+mission.Experience);
+                claimedAny=true;
+            }
+        }
+
+        var seasonRows=current.Season;
+        for(int i=0;i<seasonRows.Length;i++)
+        {
+            var row=seasonRows[i];
+            var mission=definition.Missions[row.Id];
+            if(row.Claimed||row.Progress<mission.Target)continue;
+            seasonRows=seasonRows.SetItem(i,row with {Claimed=true});
+            current=current with {Season=seasonRows};
+            totalExperience=checked(totalExperience+mission.Experience);
+            claimedAny=true;
+        }
+
+        if(!claimedAny)
+            throw new InvalidDataException("No completed Battle Pass mission is claimable");
+        return AddExperience(state with {MissionState=current},definition,totalExperience);
     }
     public static LocalBattlePassState AddExperience(LocalBattlePassState state,LocalBattlePassDefinition definition,int amount)
     {

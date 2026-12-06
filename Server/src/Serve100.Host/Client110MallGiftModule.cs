@@ -358,16 +358,33 @@ public static partial class Client110MallGiftModule
 
         var missionState = pass.MissionState;
         var daily = BuildMissionWireRows(missionState.Daily, definition);
-        var weekly = BuildMissionWireRows(missionState.Weekly, definition);
+        var weekly = definition.UsesRepeatMissions
+            ? BuildRepeatMissionWireRows(missionState.Weekly, definition)
+            : BuildMissionWireRows(missionState.Weekly, definition);
         var season = BuildMissionWireRows(missionState.Season, definition);
-        bool weeklyBlocked = missionState.WeeklyClaims >= definition.WeeklyMissionRewardLimit;
+        ushort weekIndex = checked((ushort)LocalBattlePassMissionRules.CurrentWeekIndex(missionState, definition));
+        bool weeklyBlocked = definition.UsesRepeatMissions
+            ? missionState.WeeklyGainedExp >= LocalBattlePassMissionRules.WeeklyExpCap(missionState, definition)
+            : missionState.WeeklyClaims >= definition.WeeklyMissionRewardLimit;
 
         await SendNoticeAsync(context, Client110MallGiftPackets.BattlePassMissionsNoticeOpcode, seq,
-            Client110MallGiftPackets.BattlePassMissions419(daily, weekly, season, weeklyBlocked), token);
+            Client110MallGiftPackets.BattlePassMissions419(
+                daily,
+                weekly,
+                season,
+                weeklyBlocked,
+                stageValue: missionState.WeeklyGainedExp,
+                seasonParam: weekIndex), token);
 
         await SendNoticeAsync(context, Client110MallGiftPackets.BattlePassRewardsNoticeOpcode, seq,
             Client110MallGiftPackets.BattlePassRewards25(pass.Claims), token);
     }
+
+    internal static IFrameHandler WrapBattlePassGameplay(
+        IFrameHandler inner,
+        Func<LocalBattlePassDefinition?> battlePass,
+        Func<DateTimeOffset> clock)
+        => new BattlePassGameplaySyncHandler(inner, battlePass, clock);
 
     private static async ValueTask ProjectEntryAsync(
         WirePacket packet,
@@ -516,11 +533,13 @@ public static partial class Client110MallGiftModule
                 LocalUniqueAvatarPackets.Gauge(assets.UniqueAvatarGauge), token);
         }
 
-        // 5. 110CN Battle Pass projection (N1850 21B + N1851 419B + N1852 25B + N68 buy codes)
+        // 5. 110CN Battle Pass projection (进城自动刷新周期并统计今日登录 + N1850 21B + N1851 419B + N1852 25B + N68 buy codes)
         if (battlePass?.Invoke() is { } passDefinition)
         {
-            await SendBattlePassCodesAsync(effectiveContext, packet.Sequence, premium.BattlePass, passDefinition, state, token);
-            await ProjectBattlePass110Async(effectiveContext, packet.Sequence, account, passDefinition, token);
+            await EnsureBattlePassMissionsRefreshedAsync(effectiveContext, passDefinition, now, countLogin: true, token);
+            var refreshedAccount = effectiveContext.Session.Snapshot.Get<LocalAccountSnapshot>() ?? account;
+            await SendBattlePassCodesAsync(effectiveContext, packet.Sequence, refreshedAccount.Premium.BattlePass, passDefinition, state, token);
+            await ProjectBattlePass110Async(effectiveContext, packet.Sequence, refreshedAccount, passDefinition, token);
         }
 
         // Redline: never emit legacy 100-cap N2090 (reassigned to DUNGEON_AND_LIFE_CROPS in 110CN).

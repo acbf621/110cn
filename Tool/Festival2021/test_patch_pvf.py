@@ -316,6 +316,21 @@ class PvfPatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'sk.dat|region'):
             envelope.check_length(8 * 0xA00000 + 1)
 
+    def test_string_pool_prefix_updates_uncompressed_length_xor_compressed_length(self):
+        self.apply(self.manifest(tokenSplices=[
+            {'at': 0, 'deleteCount': 0, 'insert': [
+                {'type': 6, 'string': 'ascii_new_token'},
+                {'type': 6, 'string': '抗疲劳秘药（156点，无次数限制）'},
+            ]}
+        ]))
+        env = self.api().Client100Envelope(self.sidecar.read_bytes(), self.profile)
+        ar = self.api().Archive(self.output.read_bytes(), env)
+        for pool in ar.pools:
+            v0, v1 = struct.unpack_from('<2I', pool.prefix, 0)
+            comp_len = v0 ^ pool.mask
+            raw_len = v1 ^ comp_len
+            self.assertEqual(len(pool.raw), raw_len, f'{pool.label} raw length mismatch')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -88,13 +88,18 @@ public sealed record Client110TextureRequest(
     uint AltMaterial1,
     uint AltMaterial2);
 
-public sealed record Client110EventRewardRequest(int EventId, int Parameter0);
+public sealed record Client110EventRewardRequest(int EventId, int Parameter0, int Parameter1 = 0);
 
 public sealed record Client110EpicTheoryRequest(int Action, int Parameter1, int Parameter2);
 
 public readonly record struct Client110CardLotterySlot(int CardType, int IsOpened);
 
 public sealed record Client110CardLotteryRequest(int Action, int Param);
+
+public sealed record Client110ExchangePaymentItemEntry(ushort Slot, uint Count);
+
+public sealed record Client110ExchangePaymentItemRequest(
+    ImmutableArray<Client110ExchangePaymentItemEntry> Slots);
 
 public sealed record Client110CardLotteryProjection(
     int GameType,
@@ -160,6 +165,10 @@ public static class Client110FestivalItemsPackets
     public const ushort CardLotteryOpcode = 2144;       // 0x0860 (0x6ffc80 / 0x701fd0 / ACK 0x6ff400)
     public const ushort CardLotteryNoticeOpcode = 2447; // 0x098F (0x6ff5b0, 79B)
     public const ushort CardLotteryEventId = 2699;      // 0x0A8B (2023 金秋【瑞兔送福】)
+    public const ushort ExchangePaymentItemOpcode = 2100;   // 0x0834 (0x21ced0 / ACK 0x21a6a0)
+    public const ushort ExchangePaymentItemEventId = 2687;  // 0x0A7F (Live/Else/Chn/Common/package/Change/ExchangePaymentItemEvent.cos)
+    public const int ExchangePaymentItemRequestBytes = 53;  // 0x35 = 13B 栈头 + 5 * (I32 slot, I32 count)
+    public const int ExchangePaymentItemAcceptedBytes = 5;  // U8(1) + U32(totalRewardCount)
 
     /// <summary>
     /// 110CN 全天候常驻开放的团本/军团/特殊频道与克隆变换器 N108 活动开关（来源：原生 PVF etc/enterablespecialchannel.cos 与 DNF.exe 反汇编实证）：
@@ -232,25 +241,29 @@ public static class Client110FestivalItemsPackets
     // 110CN N108 (0x434e6f0 -> 0x4354260 + 0x43532b0):
     // U16(count) + count * [U16(eventId) + U32(0) + U32(0) + U32(0) + U8(0)]
     // + U8(paramCount) + paramCount * [U16(eventId) + 12 * I32(params)].
-    // 始终携带 Event 2413 (700/100ms 拍卖行冷却防崩)；当战令激活时自动包含 Event 2520 及其截止时间参数。
-    public static byte[] EventVisibility108(IReadOnlyList<ushort> eventIds, uint? battlePassEndsAt = null)
+    // 始终携带 Event 2413 (700/100ms 拍卖行冷却防崩)；当战令激活时自动包含 Event 2520 及其截止时间参数；
+    // 当每日签到 Event 2370 激活时附带其赛季总天数参数 (int_data[0]=21)。
+    public static byte[] EventVisibility108(
+        IReadOnlyList<ushort> eventIds,
+        uint? battlePassEndsAt = null,
+        int dailyAttendanceTotalDays = 21)
     {
         ArgumentNullException.ThrowIfNull(eventIds);
         bool includeBattlePassParam = battlePassEndsAt is > 0 and <= int.MaxValue;
         bool hasBattlePassId = false;
+        bool hasDailyAttendanceId = false;
         for (int i = 0; i < eventIds.Count; i++)
         {
             if (eventIds[i] == BattlePassEventId)
-            {
                 hasBattlePassId = true;
-                break;
-            }
+            else if (eventIds[i] == Client110AttendanceEventPackets.DailyAttendanceEventId)
+                hasDailyAttendanceId = true;
         }
         int totalEvents = eventIds.Count + (includeBattlePassParam && !hasBattlePassId ? 1 : 0);
         if (totalEvents > 512)
             throw new ProtocolException("110CN N108 event visibility count exceeds safe bound");
 
-        int paramCount = includeBattlePassParam ? 2 : 1;
+        int paramCount = 1 + (includeBattlePassParam ? 1 : 0) + (hasDailyAttendanceId ? 1 : 0);
         var seen = new HashSet<ushort>();
         var writer = new PacketWriter(3 + totalEvents * 15 + paramCount * EventParamEntryBytes)
             .U16(checked((ushort)totalEvents));
@@ -274,6 +287,12 @@ public static class Client110FestivalItemsPackets
         {
             writer.U16(BattlePassEventId)
                 .U32(battlePassEndsAt!.Value)
+                .Raw(new byte[44]);
+        }
+        if (hasDailyAttendanceId)
+        {
+            writer.U16(Client110AttendanceEventPackets.DailyAttendanceEventId)
+                .I32(Math.Clamp(dailyAttendanceTotalDays, 1, 35))
                 .Raw(new byte[44]);
         }
         return writer.Bytes();
@@ -404,7 +423,7 @@ public static class Client110FestivalItemsPackets
     }
 
     // 110CN ACK 205 (0x3f898b0, 0x3f89ba5..0x3f89c01):
-    // U8(1) + U8(action) + U16(bookSlot) + U32(bookRemaining) + U32(extraValue) + U16(targetSlot) + U8(amplifyType) + U16(0) + [action==2 ? U8(upgradeLevel)] = 17B / 18B.
+    // U8(1) + U8(action) + U16(bookSlot) + U32(bookRemaining) + U32(extraValue) + U16(targetSlot) + U8(amplifyType) + U16(amplifyValue) + [action==2 ? U8(upgradeLevel)] = 17B / 18B.
     public static byte[] AmplifyBookAccepted110(
         byte action,
         short bookSlot,
@@ -412,7 +431,8 @@ public static class Client110FestivalItemsPackets
         short targetSlot,
         byte amplifyType,
         byte upgradeLevel,
-        uint extraValue = 0)
+        uint extraValue = 0,
+        ushort amplifyValue = 0)
     {
         if (action > 2 || bookSlot < 0 || targetSlot < 0 || bookRemaining > int.MaxValue || amplifyType is < 1 or > 4 || upgradeLevel > 31)
             throw new ProtocolException("Invalid 110CN ACK 205 amplification book response");
@@ -425,7 +445,7 @@ public static class Client110FestivalItemsPackets
             .U32(extraValue)
             .U16(unchecked((ushort)targetSlot))
             .U8(amplifyType)
-            .U16(0);
+            .U16(amplifyValue);
         if (action == 2)
             writer.U8(upgradeLevel);
         return writer.Bytes();
@@ -1041,14 +1061,15 @@ public static class Client110FestivalItemsPackets
     }
 
     // 110CN C680 (ENUM_CMDPACKET_EVENT_REWARD, slot=8 LittleEndianXtea, bs=8B):
-    // 实机 8B = I32(eventId) + I32(param0)（部分老活动可能更长，前 4B 必为 eventId）。
+    // 同步发 8B = I32(eventId) + I32(param0)；领奖（如 HoneyTime 313）发 12B = I32(eventId) + I32(subType) + I32(tierIndex)（16B块对齐）。
     public static Client110EventRewardRequest ReadEventReward110(ReadOnlySpan<byte> body)
     {
         if (body.Length < 4 || body.Length > 256)
             throw new ProtocolException("110CN C680 event reward request length is invalid");
         int eventId = BinaryPrimitives.ReadInt32LittleEndian(body);
         int param0 = body.Length >= 8 ? BinaryPrimitives.ReadInt32LittleEndian(body.Slice(4, 4)) : 0;
-        return new Client110EventRewardRequest(eventId, param0);
+        int param1 = body.Length >= 12 ? BinaryPrimitives.ReadInt32LittleEndian(body.Slice(8, 4)) : 0;
+        return new Client110EventRewardRequest(eventId, param0, param1);
     }
 
     // 110CN ACK680 (0x14432fc20):
@@ -1174,6 +1195,51 @@ public static class Client110FestivalItemsPackets
             .U8(view.HiddenRewardTriggered ? (byte)1 : (byte)0);
         return writer.Bytes();
     }
+
+    // 110CN C2100 (ENUM_CMDPACKET_EVENT_EXCHANGE_PAYMENT_ITEM, slot=0 BigEndianXtea, bs=16B):
+    // 原生发送器 (0x21ced0) 固定发 53B (0x35B，密文块对齐最多填充至 64B)：
+    // [0..12] 13B 未初始化栈头，[13..52] 5 组 (I32 slot, I32 count)，空槽为 (-1, 0)。
+    public static Client110ExchangePaymentItemRequest ReadExchangePaymentItem110(ReadOnlySpan<byte> body)
+    {
+        if (body.Length < ExchangePaymentItemRequestBytes || body.Length > 68)
+            throw new ProtocolException("110CN C2100 exchange payment item request length is invalid");
+        if (body.Length > ExchangePaymentItemRequestBytes
+            && body.Slice(ExchangePaymentItemRequestBytes).IndexOfAnyExcept((byte)0) >= 0)
+            throw new ProtocolException("110CN C2100 exchange payment item request has non-zero trailing padding");
+
+        var entries = ImmutableArray.CreateBuilder<Client110ExchangePaymentItemEntry>(5);
+        var seenSlots = new HashSet<ushort>();
+        for (int i = 0; i < 5; i++)
+        {
+            int offset = 13 + i * 8;
+            int slot = BinaryPrimitives.ReadInt32LittleEndian(body.Slice(offset, 4));
+            int count = BinaryPrimitives.ReadInt32LittleEndian(body.Slice(offset + 4, 4));
+            if (slot == -1 && count == 0)
+                continue;
+            if (slot is < 0 or > ushort.MaxValue || count <= 0)
+                throw new ProtocolException($"110CN C2100 slot entry {i} has invalid slot/count ({slot}, {count})");
+            ushort slotU16 = (ushort)slot;
+            if (!seenSlots.Add(slotU16))
+                throw new ProtocolException($"110CN C2100 contains duplicate slot {slotU16}");
+            entries.Add(new Client110ExchangePaymentItemEntry(slotU16, (uint)count));
+        }
+
+        if (entries.Count == 0)
+            throw new ProtocolException("110CN C2100 exchange payment item requires at least one valid slot");
+        return new Client110ExchangePaymentItemRequest(entries.ToImmutable());
+    }
+
+    // 110CN ACK2100 (0x21a6a0 -> 0x21d370):
+    // 成功(dl!=0): U8(1) + U32(totalRewardCount) = 5B（写入 [rbx+0x780] 用于成功结果弹窗显示获得数量）；
+    // 失败(dl==0): U8(0) + U16(errorCode) = 3B（0x69=背包满, 1=通用失败）。
+    public static byte[] ExchangePaymentItemAccepted5(uint totalRewardCount)
+        => new PacketWriter(ExchangePaymentItemAcceptedBytes)
+            .U8(1)
+            .U32(totalRewardCount)
+            .Bytes();
+
+    public static byte[] ExchangePaymentItemRejected3(ushort errorCode = 1)
+        => Rejected3B(errorCode);
 
     private static ImmutableArray<LocalEmblemRowView> ReadEmblemRows(ref PacketReader reader, int count)
     {

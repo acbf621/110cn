@@ -40,8 +40,8 @@ public static class LocalMileageItemRules
             ??throw new InvalidDataException("Mileage item source slot is empty");
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,template)||source.InstanceId==Guid.Empty||source.Count==0
             ||source.Attributes.Locked||!LocalItemQuickSlots.OpenInventory(source,before)||!LocalItemRules.OrdinaryNew(source)
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000
-            ||template.ResourceExpiration is {} end&&end<=now/1000)
+            ||LocalFixedExpirationPolicy.IsExpired(source,now/1000)
+            ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(template) is {} end&&end<=now/1000)
             throw new InvalidDataException("Mileage item source is locked expired or differs from its frozen resource");
         var next=LocalAssetMutations.PlanChange(account,before,[new(source.InstanceId,1,source)],[],new())
             with {Mileage=LocalMileageRules.AddItem(before.Mileage,definition.Amount)};

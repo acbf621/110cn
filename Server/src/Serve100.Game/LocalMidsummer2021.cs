@@ -28,7 +28,10 @@ public sealed record LocalMidsummer2021Definition(string ResourceHash,LocalItemT
 public interface ILocalMidsummer2021Catalog
 {LocalMidsummer2021Definition Get();}
 public sealed record LocalMidsummer2021Plan(LocalMidsummer2021Command Request,long UsedAtMilliseconds,
-    uint TypeRoll,uint SlotRoll,int ResultIndex,LocalCharacter Character,LocalAssetsSnapshot Assets,ILocalMidsummer2021Catalog Catalog);
+    uint TypeRoll,uint SlotRoll,int ResultIndex,LocalCharacter Character,LocalAssetsSnapshot Assets,ILocalMidsummer2021Catalog Catalog)
+{
+    public bool MailDelivered {get;init;}
+}
 public interface ILocalMidsummer2021Store
 {
     ValueTask<IPreparedLocalAssetsWrite> PrepareMidsummer2021Async(LocalAccountSnapshot expected,
@@ -278,8 +281,24 @@ public static class LocalMidsummer2021Rules
         {
             NoAssetGrants=grants.IsEmpty
         };
-        var next=LocalAssetMutations.PlanChange(account,before,debits,grants,new(),receipt:receipt);
-        return new(request,usedAtMilliseconds,typeRoll,slotRoll,resultIndex,account.Selected!,next,catalog);
+        var nextCharacter=account.Selected!;
+        bool mailDelivered=false;
+        LocalAssetsSnapshot next;
+        try
+        {
+            next=LocalAssetMutations.PlanChange(account,before,debits,grants,new(),receipt:receipt);
+        }
+        catch(InvalidDataException ex) when(!grants.IsEmpty&&ex.Message==LocalAssetMutations.DestinationFullReason)
+        {
+            // 背包空间不足时自动降级发送系统邮件，避免消耗抽卡券却无端卡死。
+            var draft=new LocalSystemMailDraft("活动管理员","活动奖励邮件","因背包空间不足，您的抽奖奖励已发送至邮箱，请及时查收。",0,grants);
+            var delivery=LocalMailboxRules.Deliver(nextCharacter.Id,nextCharacter.Gameplay.Mailbox,receipt.Key,draft,checked((uint)(usedAtMilliseconds/1000)));
+            nextCharacter=nextCharacter with {Gameplay=nextCharacter.Gameplay with {Mailbox=delivery.Next}};
+            mailDelivered=delivery.Created;
+            var mailReceipt=receipt with {NoAssetGrants=true};
+            next=LocalAssetMutations.PlanChange(account,before,debits,[],new(),receipt:mailReceipt,nextCharacter:nextCharacter);
+        }
+        return new(request,usedAtMilliseconds,typeRoll,slotRoll,resultIndex,nextCharacter,next,catalog){MailDelivered=mailDelivered};
     }
     public static void ValidatePlan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalMidsummer2021Plan plan)
     {

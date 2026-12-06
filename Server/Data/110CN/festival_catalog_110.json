@@ -52,6 +52,72 @@
       "enabled": true
     },
     {
+      "eventId": 2370,
+      "code": "seon_2024_daily_attendance",
+      "name": "神界见面礼每日签到活动",
+      "enabled": true
+    },
+    {
+      "eventId": 313,
+      "code": "seon_2024_honey_time",
+      "name": "累积在线得好礼(HoneyTime)活动",
+      "enabled": true
+    },
+    {
+      "eventId": 2208,
+      "code": "weekly_total_attendance",
+      "name": "每周签到奔跑活动(TotalAttendance)",
+      "enabled": true
+    },
+    {
+      "eventId": 10014,
+      "code": "battle_pass_calendar_entry",
+      "name": "阿拉德萌动小兽通行券活动日历入口",
+      "enabled": true
+    },
+    {
+      "eventId": 2687,
+      "code": "exchange_payment_item_110",
+      "name": "节日礼包道具材料兑换活动",
+      "enabled": true
+    },
+    {
+      "eventId": 2660,
+      "code": "return_user_adventure_110",
+      "name": "回归助力 冒险重燃活动中心入口",
+      "enabled": true
+    },
+    {
+      "eventId": 10011,
+      "code": "danjin_notebook_calendar_entry",
+      "name": "土罐的经典袖珍罐活动中心入口",
+      "enabled": true
+    },
+    {
+      "eventId": 131,
+      "code": "mileage_shop_calendar_entry",
+      "name": "积分商城活动中心入口",
+      "enabled": true
+    },
+    {
+      "eventId": 368,
+      "code": "growth_support_levelup_368",
+      "name": "利剑出鞘！成长支援活动(1~110级指定与礼盒)",
+      "enabled": true
+    },
+    {
+      "eventId": 851,
+      "code": "growth_support_song_of_blade_851",
+      "name": "利剑出鞘！110级成长任务(april_specup)",
+      "enabled": true
+    },
+    {
+      "eventId": 518,
+      "code": "growth_support_roadmap_shop_518",
+      "name": "利剑出鞘！成长路线图硬币商店(april_specup_roadmap)",
+      "enabled": true
+    },
+    {
       "eventId": 2677,
       "code": "labor_2023_guilty_gear",
       "name": "2023耕耘罪恶装备大乱斗活动",
@@ -325,11 +391,11 @@
       "contents": []
     },
     {
-      "templateId": 490712743,
+      "templateId": 490712744,
       "name": "2023耕耘礼包4件惊喜礼盒",
       "category": "labor_2023_multibuy",
       "tier": 4,
-      "description": "2023耕耘多买多送第4套赠礼。",
+      "description": "2023耕耘多买多送第4套赠礼（缘定永恒特别宠物礼盒 + 缘定永恒宝物神秘礼盒）。",
       "contents": []
     },
     {
@@ -341,11 +407,19 @@
       "contents": []
     },
     {
-      "templateId": 490712746,
+      "templateId": 490712747,
       "name": "2023耕耘礼包6件惊喜礼盒",
       "category": "labor_2023_multibuy",
       "tier": 6,
-      "description": "2023耕耘多买多送第6套赠礼。",
+      "description": "2023耕耘多买多送第6套赠礼（白色婚礼装扮/神器克隆升级券自选礼盒 + 缘定永恒宝物神秘礼盒）。",
+      "contents": []
+    },
+    {
+      "templateId": 490712686,
+      "name": "缘定永恒宝物神秘礼盒",
+      "category": "labor_2023_multibuy",
+      "tier": 7,
+      "description": "2023耕耘多买多送第7套及之后每套循环赠礼。",
       "contents": []
     },
     {
@@ -447,7 +521,15 @@
       "name": "2023金秋特别礼盒",
       "category": "autumn_2023_multibuy",
       "tier": 10,
-      "description": "2023金秋多买多送第10套及循环特别赠礼。",
+      "description": "2023金秋多买多送第10套特别赠礼（200个金秋花篮特别凭证 + 魔幻星座特别光环自选礼盒）。",
+      "contents": []
+    },
+    {
+      "templateId": 490713644,
+      "name": "金秋花篮特别凭证",
+      "category": "autumn_2023_multibuy",
+      "tier": 11,
+      "description": "2023金秋多买多送第11套及之后每套循环赠礼（每套固定100个）。",
       "contents": []
     },
     {

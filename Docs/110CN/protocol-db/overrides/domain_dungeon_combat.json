@@ -8,7 +8,12 @@
       "name_cn": "可变名望地下城门槛快照",
       "name_en": "ENUM_NOTIPACKET_VARIABLE_FAME_DUNGEON_INFO",
       "logical_len": "4 + 28*N",
-      "client_rvas": ["0x3ff09c0", "0x37d91e0", "0x37d9110", "0x16a8510"],
+      "client_rvas": [
+        "0x3ff09c0",
+        "0x37d91e0",
+        "0x37d9110",
+        "0x16a8510"
+      ],
       "server_status": "implemented",
       "server_handler": "Client110EntrySyncPipeline -> Client110DungeonPackets.StormCastleAdventureFame",
       "wire_layout": "I32(rowCount) + rows { I32(dungeonId), I32(fame[5]), I32(unusedByObservedConsumer) }",
@@ -893,12 +898,17 @@
       "domain": "dungeon_combat",
       "logical_len": "0",
       "expects_ack": 0,
-      "client_rvas": [],
+      "client_rvas": [
+        "0x5644ef0",
+        "0x56478a0",
+        "0x5655750",
+        "0x56559ad"
+      ],
       "server_status": "implemented",
       "server_handler": "Client110DungeonModule.Settlement.cs :: SettlementHandler (op=1426) -> LocalDungeonCardSkipCommand",
       "wire_layout": "0B 空体",
-      "notes": "无 ACK1426，观测到跳过翻牌时及时下发 N261 刷新再挑战按钮状态。",
-      "verified_source": "Client110DungeonModule.Settlement.cs:49-52,310-317; protocol-index-110cn.json"
+      "notes": "无 ACK1426。在 [result board]==0 高级本（400001392 机械七战神 2 阶段 / 100002627 毁坏的寂静城 / 100003315 贵族机要：暮色）翻牌结束后由 ResultUI::Update(0x56559ad..0x5655a03) 在 SendC70(0x565cc90) 之后发出；服务端 LocalDungeonSettlement.Executor 必须对命中 UsesPvfEplpButtonMap / SupportsReturnToTownOnlyRechallenge 的副本计算 Rechallenge 并回发 N261([9]/[5])，否则 ResultUI+0x1488 锁死导致 F12 返回城镇灰掉无响应。普通白图与 100 级保持 Rechallenge=null 零回归。",
+      "verified_source": "DNF.exe RVA 0x56559ad/0x565cc90/0x565c100; PVF 400001392/100002627/100003315; LocalDungeonSettlement.Executor.cs; Client110DungeonModule.Settlement.cs; Client110AdvancedAndNoblesseTests.ClearRetry.cs"
     },
     {
       "transport": "game",
@@ -909,12 +919,19 @@
       "domain": "dungeon_combat",
       "logical_len": "1",
       "expects_ack": 0,
-      "client_rvas": [],
+      "client_rvas": [
+        "0x3fd5530",
+        "0x3ff9846",
+        "0x5647d60",
+        "0x565c5c0",
+        "0x565f340",
+        "0x565fa70"
+      ],
       "server_status": "implemented",
       "server_handler": "LocalDungeonSettlementPackets.cs :: Rechallenge",
       "wire_layout": "U8(state: 9=允许再次挑战, 1=疲劳不足, 5=不可再挑战) = 1B",
-      "notes": "刷新结算界面再次挑战按钮可用性。",
-      "verified_source": "LocalDungeonSettlementPackets.cs:120-124; Client110DungeonModule.Settlement.cs:646-656"
+      "notes": "注册于 0x3ff9846 (opcode 0x105, slot=9)，消费者 0x3fd5530。scene==3 时依次调 SetReturnToTownEnabled(1)(0x565f340)、SetRechallengeState(0x565fa70)、RefreshResultButtons(0x5647d60)，且在 [result board]==0 (0x46d2180!=0) 时调用 UnlockResultChoice(0x565c5c0) 清零 [ResultUI+0x1488]。PVF 声明 [set enable eplp button] (0=0,1=0,2=1) 的三图(400001392/100002627/100003315)须发 N261([9]) 走 PVF 按钮表点亮 F12；仅返城高级本(100003312/100003318 等)发 N261([5])。超时自动翻牌 AutoFreeCard (LocalDeathLifecycle/LocalGuildDungeonModule) 也必须在 ProjectFreeCardAsync 后补发 N261。",
+      "verified_source": "DNF.exe RVA 0x3fd5530/0x3ff9846/0x565f340/0x565fa70/0x5647d60/0x565c5c0; LocalDungeonSettlementPackets.cs; LocalDungeonSettlement.Executor.cs; LocalDeathLifecycle.cs; LocalGuildDungeonModule.cs; Client110DungeonModule.Settlement.cs"
     },
     {
       "transport": "game",
@@ -1936,7 +1953,7 @@
       "domain": "dungeon_combat",
       "title": "通关确认、战绩结算、翻牌与退出闭环",
       "sequence_summary": "1) Boss 死亡：C39 -> N38 + N37 + N31(0B)。\n2) 领主确认：C117(39B) -> N115(4B) + [N31(0B)]（无 C117 的剧情/占位 Boss 房在 C46 前由 EnsureSettlementEntryBeforePlayResult110Async 合成 39B 确认）。\n3) 战绩与奖励表：C46(42+7*n / 46+7*n B) -> N34(16B) + N37(91B) + N35(277B 基础 + 29B/免费卡含 21B 尾 + 8B/Kind1 + 56B 尾7空组) + [N301 惊喜黄金牌] + N36(11B)。军团/开战/巴卡尔/盖波加抑制普通 N34/N35 改由专属面板通知投递。\n4) 卷轴与布局：C69(0B) -> ACK69(1B) -> C70(0B) -> ACK70(17B) + N261(1B 再挑战状态)。\n5) 翻牌领奖：C71(1B 自动免费 / 2B 手动免费或付费) -> ACK71(33B / 33+8*n B) + N14(188B 奖励增量) + [N13/公共仓] + N1734/N12(+4B 剩余次数)；或 C1426(0B) 跳过翻牌刷新 N261。\n6) 退图/再挑战：C72(3B) -> ACK72(3B) + N23(16B) + N24(19B) + N13(188B) + 城镇恢复屏障。",
-      "pitfalls": "1) N35 Kind 0 每项在 0x3fb0a49 读取 21B 尾 (共 29B/项)，而 Kind 1 仍为 8B/项，且末尾有 7 个空奖励组共 56B，漏写任一字节都会导致结算翻牌界面卡死或崩溃。\n2) C71 P1-4 消歧：8B 零填充帧 [1,0,0,0,0,0,0,0] 需结合 CardMember==1 与 EmptyCardRevealed 状态区分为 1B 自动免费牌 [1] 还是 2B 付费牌 [1,0]。\n3) 110CN 军团/开战/巴卡尔/盖波加 (IsClient110LegionClearRewardDungeon) 在 C46 必须跳过普通 N34/N35，否则会覆盖专属奖励面板 (N2260/N2261/N2292/N2362)。",
+      "pitfalls": "1) N35 Kind 0 每项在 0x3fb0a49 读取 21B 尾 (共 29B/项)，而 Kind 1 仍为 8B/项，且末尾有 7 个空奖励组共 56B，漏写任一字节都会导致结算翻牌界面卡死或崩溃。\n2) C71 P1-4 消歧：8B 零填充帧 [1,0,0,0,0,0,0,0] 需结合 CardMember==1 与 EmptyCardRevealed 状态区分为 1B 自动免费牌 [1] 还是 2B 付费牌 [1,0]。\n3) 110CN 军团/开战/巴卡尔/盖波加 (IsClient110LegionClearRewardDungeon) 在 C46 必须跳过普通 N34/N35，否则会覆盖专属奖励面板 (N2260/N2261/N2292/N2362)。\n4) [result board]==0 高级本(400001392/100002627/100003315)在翻牌或超时 AutoFreeCard 结束时，客户端发 C1426 并依赖 N261([9]) 触发 0x3fd5530 -> UnlockResultChoice(0x565c5c0) 清零 [ResultUI+0x1488] 与刷新 PVF eplp 按钮表，C1426 与 AutoFreeCard 漏发 N261 会导致 F12 返回城镇灰掉且按键无响应。",
       "related_opcodes": [
         117,
         115,
@@ -1967,9 +1984,14 @@
         "0x3fd8b00",
         "0x3fed210",
         "0x1b35520",
-        "0x4008bb0"
+        "0x4008bb0",
+        "0x3fd5530",
+        "0x3ff9846",
+        "0x56559ad",
+        "0x5647d60",
+        "0x565c5c0"
       ],
-      "verified_source": "Client110DungeonPackets.cs:432-562,644-787; Client110DungeonModule.Settlement.cs:15-657"
+      "verified_source": "Client110DungeonPackets.cs:432-562,644-787; Client110DungeonModule.Settlement.cs:15-657; DNF.exe 0x3fd5530/0x56559ad/0x5647d60; LocalDungeonSettlement.Executor.cs; LocalDeathLifecycle.cs"
     },
     {
       "flow_id": "player_death_revival_and_durability_loop",

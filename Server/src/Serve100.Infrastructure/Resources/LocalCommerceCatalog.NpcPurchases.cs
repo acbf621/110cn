@@ -140,9 +140,9 @@ public sealed partial class LocalCommerceCatalog
         if(priceText.Length==0&&script.Fields.Any(field=>field.Name=="price"))
             throw new InvalidDataException("NPC gold-cost definition is empty");
         uint price=priceText.Length==0?0:Number(priceText,"price");
-        if(price==0&&payments.Count==0)
-            throw new InvalidDataException("NPC product has no positive static gold or material cost");
         var limits=ReadNpcPurchaseLimits(script);
+        if(price==0&&payments.Count==0&&(!_resources.BudgetPolicy.IsClient110||limits.Length==0))
+            throw new InvalidDataException("NPC product has no positive static gold or material cost");
         string minimum=script.Section("purchase minimum level");
         uint minimumLevel=minimum.Length==0?0:Number(minimum,"purchase minimum level");
         if(minimumLevel>byte.MaxValue)throw new InvalidDataException("NPC purchase minimum level is outside native range");

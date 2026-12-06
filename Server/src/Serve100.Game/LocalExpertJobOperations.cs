@@ -252,7 +252,7 @@ public static class LocalExpertJobOperations
     {
         var row=LocalItemRules.All(before).SingleOrDefault(item=>item.Location==0&&item.Slot==slot)
             ??throw new InvalidDataException("Expert source item is missing");
-        if(row.Attributes.Locked||row.Attributes.ExpiresAt is {} end&&end<=now||row.Template.ResourceExpiration is {} expiry&&expiry<=now
+        if(row.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(row,now)
             ||!LocalItemQuickSlots.OpenInventory(row,before)||row.Count==0||row.Raw119.Length!=119)
             throw new InvalidDataException("Expert source is locked, expired or unavailable");
         return row;
@@ -265,7 +265,7 @@ public static class LocalExpertJobOperations
             uint left=payment.Value;
             foreach(var item in rows.Where(item=>item.Location==0&&item.Template.TemplateId==payment.Key).OrderBy(item=>item.Slot))
             {
-                if(item.Attributes.Locked||item.Attributes.ExpiresAt is {} end&&end<=now||item.Template.ResourceExpiration is {} expiry&&expiry<=now||!LocalItemQuickSlots.OpenInventory(item,before))continue;
+                if(item.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(item,now)||!LocalItemQuickSlots.OpenInventory(item,before))continue;
                 uint already=checked((uint)result.Where(row=>row.InstanceId==item.InstanceId).Sum(row=>(long)row.Count));
                 uint count=Math.Min(left,item.Count-already);if(count==0)continue;
                 int at=result.FindIndex(row=>row.InstanceId==item.InstanceId);

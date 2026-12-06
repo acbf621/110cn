@@ -11,6 +11,7 @@ internal static partial class WeiyangGroundRewardTests
     {
         yield return("Weiyang 69 two qualified players invite and join in the lobby",TwoPlayerLobby);
         yield return("Weiyang special channel previews a compass from its confirmed entrance without changing saved town",ChannelPreview);
+        yield return("Weiyang cleared boss room allows compass preview and direct chain admission while blocking active runs",ClearedBossRoomCompassPreviewAndChainEntry);
         yield return("Weiyang personal jade and compass pickups update only committed slots and replay the current inventory",PickupProjection);
         yield return("Weiyang ground rewards freeze complete odd compass recipes and round trip value equality",Recipes);
         yield return("Weiyang ground rejects missing mixed forged and cross-source recipe shapes",Rejected);

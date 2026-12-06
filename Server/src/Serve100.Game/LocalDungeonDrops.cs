@@ -199,7 +199,7 @@ public static class LocalDungeonDropRules
 
     public static ImmutableArray<LocalDungeonGroundDrop> Freeze(LocalDungeonState run,LocalDungeonRoom room,
         ushort actor,ushort ownerActorKey,ImmutableArray<LocalDungeonDropReward> rewards,DateTimeOffset? now=null,bool passive=false,
-        ILocalClient110GrowthCatalog? growth110=null,int monsterId=0)
+        ILocalClient110GrowthCatalog? growth110=null,int monsterId=0,bool arbitratorBalancePity=false)
     {
         if(rewards.IsDefault || rewards.Length>MaximumDropsPerDeath || ownerActorKey is 0 or ushort.MaxValue)
             throw new InvalidDataException("Ground reward owner or capacity is invalid");
@@ -236,7 +236,8 @@ public static class LocalDungeonDropRules
                     SHA256.HashData(Encoding.UTF8.GetBytes($"drop-opt110:{run.RunId:N}:{actor}:{index}:{equipTpl.TemplateId}:{reward.QualitySeed}"),hash);
                     return BinaryPrimitives.ReadUInt64LittleEndian(hash)%bound;
                 }
-                if(growth110.RollDungeonOptionLevel((int)dungeonDef.Id,dungeonDef.Difficulty,isSeon110,monsterId,RollDeterministic) is {} rolledLv
+                int rarityCode=growth110.InspectEquipmentRarity(equipTpl.TemplateId)??4;
+                if(growth110.RollDungeonOptionLevel((int)dungeonDef.Id,dungeonDef.Difficulty,isSeon110,monsterId,rarityCode,arbitratorBalancePity,RollDeterministic) is {} rolledLv
                     && LocalClient110GrowthRules.BuildSeededOptions(equipTpl,growth110,rolledLv) is {} seeded)
                 {
                     reward=reward with {Epic110Options=seeded};

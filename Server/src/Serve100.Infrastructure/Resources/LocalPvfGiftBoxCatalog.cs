@@ -119,7 +119,7 @@ public sealed class LocalPvfGiftBoxCatalog
                 PreparedGiftTemplate cachedTemplate;
                 try
                 {
-                    cachedTemplate=_resources.Cached(_resources.BudgetPolicy.IsClient110?"gift-template-v5":"gift-template-v4",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
+                    cachedTemplate=_resources.Cached(_resources.BudgetPolicy.IsClient110?"gift-template-v6":"gift-template-v4",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
                     {
                         string rawText=_resources.Text(path),rawHash=_resources.Hash(path);
                         if(_resources.BudgetPolicy.IsClient110)rawText=LocalPvfItemTemplates.NormalizeGmFields(rawText);
@@ -307,7 +307,7 @@ public sealed class LocalPvfGiftBoxCatalog
                         return new(target,count,null,"Direct avatar reward lacks an explicitly permanent third creation model");
                     model=3;
                 }
-                if(script.Section("ability case index").Length!=0)
+                if(script.Fields.Any(f=>f.Name=="ability case index"))
                     _abilityCases??=LocalCashAvatarCatalog.ParseAbilityCases(_resources.Text("skill/abilitydatas.dat"));
                 var product=LocalPvfGiftSpecialResources.Parse(target,text,_resources.Hash(path),model,period,_abilityCases,
                     verifiedLifetimeSeconds:LocalPvfGiftItemTemplates.RelativeLifetime(script.Section("usable period")),
@@ -558,7 +558,7 @@ public sealed class LocalPvfGiftBoxCatalog
                 rewards.Add(resolve(values[i],values[i+1],null));
             }
             return new(template,-1,[new(rewards.ToImmutable(),[])]){Materials=source.Materials,UsableFrom=source.UsableFrom,Usage=source.Usage,MaximumLevel=source.MaximumLevel,
-                SetDisjointInstanceType=source.DisjointRestricted,SetBanTransportStone=source.BanTransportStone,OptionLevelRule=source.OptionLevelRule};
+                SetDisjointInstanceType=source.DisjointRestricted,SetBanTransportStone=source.BanTransportStone,OptionLevelRule=source.OptionLevelRule,Client110Verified=isClient110};
         }
         if(categories.Count==0)throw new InvalidDataException("Gift selection categories are absent");
         uint[] count=GiftResourceScript.Integers(script.Section("booster selection num"));
@@ -597,7 +597,7 @@ public sealed class LocalPvfGiftBoxCatalog
             throw new InvalidDataException("Condensed chaos box requires its native level100 Ozma equipment parts");
         return new(template,(int)count[0],categories.ToImmutable()){Materials=source.Materials,UsableFrom=source.UsableFrom,Usage=source.Usage,MaximumLevel=source.MaximumLevel,
             SetEpicExchangeInstanceType=source.EpicExchange||legacyExchange,SetDisjointInstanceType=source.DisjointRestricted,SetBanTransportStone=source.BanTransportStone,
-            OptionLevelRule=source.OptionLevelRule};
+            OptionLevelRule=source.OptionLevelRule,Client110Verified=isClient110};
     }
 
     private static LocalGiftBoxDefinition ParseRandom(LocalItemTemplate template,GiftResourceScript script,
@@ -623,7 +623,7 @@ public sealed class LocalPvfGiftBoxCatalog
         ValidateLotteryPresentation(top,pools,isClient110);
         return new(template,-1,[]){RandomUse=true,RandomPools=pools,Materials=source.Materials,UsableFrom=source.UsableFrom,Usage=source.Usage,MaximumLevel=source.MaximumLevel,
             SetEpicExchangeInstanceType=source.EpicExchange,SetDisjointInstanceType=source.DisjointRestricted,SetBanTransportStone=source.BanTransportStone,
-            OptionLevelRule=source.OptionLevelRule};
+            OptionLevelRule=source.OptionLevelRule,Client110Verified=isClient110};
     }
 
     private static void ValidateLotteryPresentation(IReadOnlyList<GiftResourceScript.Field> fields,ImmutableArray<LocalGiftBoxRandomPool> pools,bool isClient110=false)
@@ -897,7 +897,7 @@ public sealed class LocalPvfGiftBoxCatalog
                 reward=reward with {Enchantment=cardId};
             rewards.Add(reward);
         }
-        return new(template,-1,[new(rewards.ToImmutable(),[])]){OneShotEquipmentBox=true};
+        return new(template,-1,[new(rewards.ToImmutable(),[])]){OneShotEquipmentBox=true,Client110Verified=_resources.BudgetPolicy.IsClient110};
     }
 
     private static OneShotEquipmentBoxTable ParseOneShotEquipmentBoxTable(string text)

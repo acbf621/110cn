@@ -67,7 +67,7 @@ public sealed class LocalLotteryExecutor(ILocalAssetsStore store,ILocalLotteryCa
             assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();
             var source=LocalItemRules.All(assets).SingleOrDefault(x=>x.Location==0&&x.Slot==request.SourceSlot);
             if(source is not null&&catalog.FindLottery(source.Template.TemplateId) is {ForbidScene8:true})
-                LocalNativeItemSceneRules.RequireOrdinaryTown(context,account,towns);
+                _=LocalNativeItemSceneRules.RequireOrdinaryTownOrClient110Lobby(context,account,towns);
             if(context.Snapshot.Get<LocalLotteryReplay>() is {} old&&old.Owner==account.OwnerGuid&&old.Epoch==account.Epoch
                 &&old.Character==account.Selected!.Id&&old.Request==request&&old.Revision==assets.Revision&&old.AccountRevision==assets.AccountRevision)
                 return Reject(LocalLotteryStatus.Replay);

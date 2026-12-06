@@ -59,6 +59,8 @@ public static partial class Client110AdvancedAndNoblesseTests
             SolidarisDcodWcvWarpConnectivityAndPartySyncRegression);
         yield return ("110CN 2026-12-05 advanced dungeon audit: WCV/DCOD/Solidaris state=3 & rewards, shared weekly quota, UnknownForest(ch87), Storm 10334795, Noblesse persistence & sub-char mail",
             AdvancedDungeonAudit20261205EndToEnd);
+        yield return ("110CN advanced clear C1426 and AutoFreeCard emit N261([9]/[5]) while keeping ordinary dungeons unchanged",
+            AdvancedClearCardSkipAndAutoFreeCardEmitN261);
     }
 
     private static byte[] Garbage13(byte seed)

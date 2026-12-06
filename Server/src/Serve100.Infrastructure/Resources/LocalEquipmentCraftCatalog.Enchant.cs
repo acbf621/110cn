@@ -41,32 +41,36 @@ public sealed partial class LocalEquipmentCraftCatalog
             CachedEnchantBatch ParsePending()
             {
                 var found=new List<LocalEquipmentEnchantDefinition>();
-                foreach(var (id,path) in pending)
+                LocalEquipmentEnchantDefinition? ParseOne((uint Id,string Path) row)
                 {
+                    var (id,path)=row;
                     string bead=_resources.Text(path);
                     if(!bead.Contains("`[auto enchant]`",StringComparison.Ordinal)
-                        &&!bead.Contains("`[enchant waste]`",StringComparison.Ordinal))continue;
+                        &&!bead.Contains("`[enchant waste]`",StringComparison.Ordinal))return null;
                     try
                     {
                         string family=new GiftResourceScript(bead).Section("stackable type");
                         if(family=="`[auto enchant]` 0")
                         {
                             const string tablePath="etc/randomtitleenchant.etc";
-                            if(_resources.OptionalText(tablePath) is not {} table)continue;
-                            var definition=ParseRandomTitleEnchant(id,bead,_resources.Hash(path),table,_resources.Hash(tablePath),isClient110);
-                            found.Add(definition);continue;
+                            if(_resources.OptionalText(tablePath) is not {} table)return null;
+                            return ParseRandomTitleEnchant(id,bead,_resources.Hash(path),table,_resources.Hash(tablePath),isClient110);
                         }
-                        if(family!="`[enchant waste]` 0")continue;
+                        if(family!="`[enchant waste]` 0")return null;
                         uint card=EnchantCardIdentity(bead);
-                        string? cardPath=_resources.TryResolve("stackable",card);if(cardPath is null)continue;
-                        found.Add(ParseEnchant(id,bead,_resources.Hash(path),_resources.Text(cardPath),_resources.Hash(cardPath),isClient110));
+                        string? cardPath=_resources.TryResolve("stackable",card);if(cardPath is null)return null;
+                        return ParseEnchant(id,bead,_resources.Hash(path),_resources.Text(cardPath),_resources.Hash(cardPath),isClient110);
                     }
-                    catch(InvalidDataException){/* Unsupported or ambiguous resources never become craft permissions. */}
+                    catch(InvalidDataException){return null;}
                 }
+                if(pending.Count>128)
+                    ResourcePreparationBatch.Run(pending,ParseOne,def=>{if(def is not null)found.Add(def);});
+                else
+                    foreach(var row in pending){if(ParseOne(row) is {} def)found.Add(def);}
                 return new(found.ToArray());
             }
             var batch=pending.Count>1
-                ?_resources.Cached(isClient110?"craft-enchant-batch-v2-110":"craft-enchant-batch-v1",CommerceResourceTexts.KeyHash(pending.Select(row=>row.Id)),ParsePending)
+                ?_resources.Cached(isClient110?"craft-enchant-batch-v2-110":"craft-enchant-batch-v1",CommerceResourceTexts.KeyHash(pending.Select(row=>row.Id)),ParsePending,replaceCategory:pending.Count>=4096)
                 :ParsePending();
             if(batch.Enchants.Length>0)
             {

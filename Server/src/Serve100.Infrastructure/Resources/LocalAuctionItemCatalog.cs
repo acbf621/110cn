@@ -52,9 +52,11 @@ public static class LocalAuctionItemCatalog
             or "equipment duration" or "daily delete item" or "weekly delete item" or "monthly delete item" or "fatiguetime monthly delete"
             or "usable datetime" or "usable period after unsealing" or "title expiry date").ToArray();
         bool daily=LocalAuctionItemRules.DailyTicket(id)&&lifetimes is [{Name:"daily delete item",Value:"1"}];
+        bool tradeOnlyAuction=fields.Any(f=>f.Name=="trade only auction"&&f.Value.Length==0);
         if(fields.Any(f=>Regex.IsMatch(f.Name,@"(?i)trade|sealing|seal count|packagable",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1))
-            &&f.Name is not ("attach type" or "trade limit" or "trade limit max")))rule=LocalMailAttachmentRule.Unsupported;
-        return new(id,resourceHash,rule,lifetimes.Length!=0,limit,account,daily);
+            &&f.Name is not ("attach type" or "trade limit" or "trade limit max")
+            &&!(f.Name=="trade only auction"&&f.Value.Length==0)))rule=LocalMailAttachmentRule.Unsupported;
+        return new(id,resourceHash,rule,lifetimes.Length!=0,limit,account,daily,tradeOnlyAuction);
     }
     public static ImmutableDictionary<ushort,ImmutableHashSet<byte>> ParseOptionCategories(string text)
     {

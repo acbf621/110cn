@@ -125,12 +125,22 @@ public sealed partial class LocalEquipmentCraftCatalog : ILocalEquipmentCraftCat
             var batch=_resources.Cached(EquipmentBatchCacheNamespace,CommerceResourceTexts.KeyHash(pending.Select(row=>row.Id)),()=>
             {
                 var found=new List<LocalEquipmentCraftEquipmentDefinition>(pending.Count);
-                foreach(var (id,path) in pending)
+                if(pending.Count>128)
                 {
-                    if(ReadEquipment(id,path) is {} equipment)found.Add(equipment);
+                    ResourcePreparationBatch.Run(pending,row=>ReadEquipment(row.Id,row.Path),equipment=>
+                    {
+                        if(equipment is not null)found.Add(equipment);
+                    });
+                }
+                else
+                {
+                    foreach(var (id,path) in pending)
+                    {
+                        if(ReadEquipment(id,path) is {} equipment)found.Add(equipment);
+                    }
                 }
                 return new CachedEquipmentBatch(found.ToArray());
-            });
+            },replaceCategory:pending.Count>=4096);
             foreach(var equipment in batch.Items)next[equipment.TemplateId]=equipment;
         }
         _equipment=next.ToImmutable();Optional110(()=>PrepareTickets(all));Optional110(()=>PrepareEnchant(all));Optional110(()=>PrepareDestruction(_equipment.Keys));Optional110(()=>PrepareSelection(all));Optional110(()=>PrepareMythologyTransforms(all));return _equipment.Count;

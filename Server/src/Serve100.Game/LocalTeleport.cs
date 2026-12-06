@@ -90,7 +90,7 @@ public static class LocalTeleportRules
         var source=c.Gameplay.SpecialAssets.Items.SingleOrDefault(row=>row.Location==3&&row.Slot==9);
         if(source is null||source.Template.Kind!=LocalSpecialItemKind.Avatar||source.Template.WornSlot!=9
             ||source.Template.TemplateId!=definition.TemplateId||source.Template.ResourceHash!=definition.ResourceHash||source.Avatar is null
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000||source.Template.ResourceExpiration is {} end&&end<=now/1000
+            ||LocalFixedExpirationPolicy.IsExpired(source,now/1000)
             ||c.Level<source.Template.MinimumLevel||!LocalItemRules.PermitsJob(source.Template.UsableJobs,c.Job))
             throw new InvalidDataException("Aura teleport requires its equipped unexpired source");
         LocalTownPoint destination;

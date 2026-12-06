@@ -14,7 +14,7 @@ public static class LocalExpertJobExtractionOperations
             ??throw new InvalidDataException("Extractor item is absent");
         if(tool.InstanceId==Guid.Empty||tool.Template.Kind!=LocalItemKind.Stackable||tool.Template.StackLimit!=1||tool.Count!=1
             ||tool.Raw119.Length!=119||tool.Attributes.Locked||!LocalItemQuickSlots.OpenInventory(tool,before)
-            ||tool.Attributes.ExpiresAt is {} expiry&&expiry<=now||tool.Template.ResourceExpiration is {} end&&end<=now)
+            ||LocalFixedExpirationPolicy.IsExpired(tool,now))
             throw new InvalidDataException("Extractor is locked, expired or unavailable");
         var definition=catalog.FindExtractor(tool.Template.TemplateId)??throw new InvalidDataException("Extractor definition is unavailable");
         if(definition.Job!=state.Job||definition.RequiredLevel>state.Level)throw new InvalidDataException("Extractor requires its profession and level");

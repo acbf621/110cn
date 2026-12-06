@@ -27,7 +27,7 @@ public static class LocalAvatarBoxRules
         var character=account.Selected??throw new LocalEntryLeaseException();
         var source=LocalItemRules.All(before).SingleOrDefault(r=>r.Location==0 && r.Slot==command.Slot)
             ??throw LocalGiftBoxRules.Reject(LocalGiftFailure.MissingSource,"Avatar box source slot is empty");
-        LocalGiftBoxRules.CheckSource(source,character,now.ToUnixTimeSeconds(),resourceEnd:source.Template.ResourceExpiration);
+        LocalGiftBoxRules.CheckSource(source,character,now.ToUnixTimeSeconds(),resourceEnd:source.Template.ResourceExpiration,allowArcher:definition.Source.ArcherPermitted);
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)
             || !LocalItemRules.OrdinaryNew(source) || source.Count==0
             || !LocalItemQuickSlots.OpenInventory(source,before))
