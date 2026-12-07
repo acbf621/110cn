@@ -15,9 +15,12 @@ internal static class ClientUpdateEndpoints
         if (!string.IsNullOrWhiteSpace(baseUrl) && (!Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? uri) ||
             uri.Scheme != Uri.UriSchemeHttp || uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" || uri.Query.Length != 0 || uri.Fragment.Length != 0))
             throw new InvalidOperationException("HF100_CLIENT_UPDATE_HTTP_BASE_URL must be an HTTP origin URL.");
+        string expectedProfile = string.Equals(Environment.GetEnvironmentVariable("HF100_GATEWAY_CLIENT110"), "true", StringComparison.OrdinalIgnoreCase)
+            ? UpdateRules.Profile110
+            : UpdateRules.Profile;
         Map(app, string.IsNullOrWhiteSpace(configured)
             ? Path.Combine(AppContext.BaseDirectory, "..", "client-updates") : configured,
-            !string.IsNullOrWhiteSpace(configured), ReadHttpPort(), baseUrl);
+            !string.IsNullOrWhiteSpace(configured), ReadHttpPort(), baseUrl, expectedProfile);
     }
 
     internal static int ReadHttpPort()
@@ -37,7 +40,7 @@ internal static class ClientUpdateEndpoints
             path.AsSpan(prefix.Length).ContainsAnyExcept("0123456789abcdefABCDEF") == false;
     }
 
-    internal static void Map(WebApplication app, string root, bool configured, int? httpPort = null, string? baseUrl = null)
+    internal static void Map(WebApplication app, string root, bool configured, int? httpPort = null, string? baseUrl = null, string expectedProfile = UpdateRules.Profile)
     {
         bool invalidRoot = false;
         try { root = Path.GetFullPath(root); }
@@ -46,13 +49,13 @@ internal static class ClientUpdateEndpoints
             invalidRoot = true;
             root = AppContext.BaseDirectory;
         }
-        var store = new UpdateStore(root, configured, httpPort, baseUrl, invalidRoot);
+        var store = new UpdateStore(root, configured, httpPort, baseUrl, invalidRoot, expectedProfile);
         app.MapGet("/api/v1/updates/manifest.json", (Delegate)store.ManifestAsync);
         app.MapGet("/api/v1/updates/files/{hash}", store.FileAsync);
         app.Lifetime.ApplicationStopped.Register(store.Dispose);
     }
 
-    private sealed class UpdateStore(string root, bool configured, int? httpPort, string? baseUrl, bool invalidRoot) : IDisposable
+    private sealed class UpdateStore(string root, bool configured, int? httpPort, string? baseUrl, bool invalidRoot, string expectedProfile) : IDisposable
     {
         private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         {
@@ -86,7 +89,7 @@ internal static class ClientUpdateEndpoints
                     string identity = Convert.ToHexString(SHA256.HashData(bytes));
                     UpdateManifest manifest = JsonSerializer.Deserialize<UpdateManifest>(bytes, Json)
                         ?? throw new InvalidDataException("Missing manifest.");
-                    UpdateRules.Validate(manifest);
+                    UpdateRules.Validate(manifest, expectedProfile);
                     var stamps = new Dictionary<string, Stamp>(StringComparer.OrdinalIgnoreCase);
                     foreach (UpdateFile file in UpdateRules.Blobs(manifest))
                     {

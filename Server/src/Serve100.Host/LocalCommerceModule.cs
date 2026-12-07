@@ -23,6 +23,31 @@ public static class LocalCommerceModule
         };
         return (opcode==305?"开通账号金库":"扩容账号金库")+"失败："+reason;
     }
+
+    internal static string GiftFailureMessage(LocalGiftFailure failure)=>failure switch
+    {
+        LocalGiftFailure.MissingSource=>"该位置已没有礼盒，请重新打开背包。",
+        LocalGiftFailure.Locked=>"礼盒已锁定，请先解锁。",
+        LocalGiftFailure.Expired=>"礼盒已过期。",
+        LocalGiftFailure.TooEarly=>"尚未到该礼盒的使用时间。",
+        LocalGiftFailure.Level=>"当前角色等级不符合礼盒要求。",
+        LocalGiftFailure.Job=>"当前职业无法使用该礼盒。",
+        LocalGiftFailure.Quantity=>"礼盒开启数量无效，请检查持有数量。",
+        LocalGiftFailure.RequestType=>"开启方式与礼盒不符，请重新打开礼盒。",
+        LocalGiftFailure.Selection=>"请选择该礼盒提供的奖励。",
+        LocalGiftFailure.Materials=>"开启礼盒所需的材料不足。",
+        LocalGiftFailure.Cooldown=>"礼盒仍在冷却中，请稍后再使用。",
+        LocalGiftFailure.DailyLimit=>"该礼盒今天的使用次数已用完。",
+        LocalGiftFailure.WeeklyLimit=>"该礼盒本周的使用次数已用完。",
+        LocalGiftFailure.Inventory=>"奖励对应的物品栏空间不足，请清理背包后再开启。",
+        LocalGiftFailure.Weight=>"领取奖励后将超过角色负重上限。",
+        LocalGiftFailure.MaterialLimit=>"领取奖励后将超过该共用材料的堆叠上限。",
+        LocalGiftFailure.GoldLimit=>"领取奖励后将超过可携带的金币上限。",
+        LocalGiftFailure.CoinLimit=>"领取奖励后将超过复活币上限。",
+        LocalGiftFailure.UnavailableReward=>"该礼盒的奖励暂不可领取。",
+        LocalGiftFailure.Scene=>"当前场景无法开启礼盒，请返回城镇后再试。",
+        _=>"当前无法开启此礼盒。"
+    };
     public static IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> WithCatalog(
         IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> routes,ILocalCommerceCatalog catalog)
     {
@@ -375,30 +400,6 @@ public static class LocalCommerceModule
             }
             ValueTask Mail(bool opening=false)=>ProjectMailboxAsync(context,packet.Sequence,outcome.Account,token,opening);
         }
-        private static string GiftFailureMessage(LocalGiftFailure failure)=>failure switch
-        {
-            LocalGiftFailure.MissingSource=>"该位置已没有礼盒，请重新打开背包。",
-            LocalGiftFailure.Locked=>"礼盒已锁定，请先解锁。",
-            LocalGiftFailure.Expired=>"礼盒已过期。",
-            LocalGiftFailure.TooEarly=>"尚未到该礼盒的使用时间。",
-            LocalGiftFailure.Level=>"当前角色等级不符合礼盒要求。",
-            LocalGiftFailure.Job=>"当前职业无法使用该礼盒。",
-            LocalGiftFailure.Quantity=>"礼盒开启数量无效，请检查持有数量。",
-            LocalGiftFailure.RequestType=>"开启方式与礼盒不符，请重新打开礼盒。",
-            LocalGiftFailure.Selection=>"请选择该礼盒提供的奖励。",
-            LocalGiftFailure.Materials=>"开启礼盒所需的材料不足。",
-            LocalGiftFailure.Cooldown=>"礼盒仍在冷却中，请稍后再使用。",
-            LocalGiftFailure.DailyLimit=>"该礼盒今天的使用次数已用完。",
-            LocalGiftFailure.WeeklyLimit=>"该礼盒本周的使用次数已用完。",
-            LocalGiftFailure.Inventory=>"奖励对应的物品栏空间不足。",
-            LocalGiftFailure.Weight=>"领取奖励后将超过角色负重上限。",
-            LocalGiftFailure.MaterialLimit=>"领取奖励后将超过该共用材料的堆叠上限。",
-            LocalGiftFailure.GoldLimit=>"领取奖励后将超过可携带的金币上限。",
-            LocalGiftFailure.CoinLimit=>"领取奖励后将超过复活币上限。",
-            LocalGiftFailure.UnavailableReward=>"该礼盒的奖励暂不可领取。",
-            LocalGiftFailure.Scene=>"当前场景无法开启礼盒，请返回城镇后再试。",
-            _=>"当前无法开启此礼盒。"
-        };
         private static string NpcPurchaseFailure(LocalCommerceOutcome outcome)
         {
             if(outcome.Result==LocalCommerceStatus.PersistenceFailure)return "购买未完成，请稍后重试。";

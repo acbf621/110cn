@@ -518,10 +518,11 @@ public static class Client110HostM7Tests
         var catalog = Client110FestivalCatalog.LoadFromDirectory(Path.Combine(Program.Root, "Data", "110CN"));
         var springBox = Harness.MakeStackable(slot: 65, templateId: 490708020u, count: 1u);
         var unlistedItem = Harness.MakeStackable(slot: 66, templateId: 9999991u, count: 1u);
+        var fullBagPackage = Harness.MakeStackable(slot: 112, templateId: 490713193u, count: 1u);
 
         await using var harness = await Harness.CreateAsync(
             catalog: catalog,
-            initialItems: [springBox, unlistedItem]);
+            initialItems: [springBox, unlistedItem, fullBagPackage]);
 
         // 1) Opening unlisted item via C510 is rejected with 3B ACK before hitting domain executor.
         byte[] c510Unlisted = new PacketWriter(8).U16(66).U8(0).Raw(new byte[5]).Bytes(); // includes block zero padding
@@ -559,6 +560,16 @@ public static class Client110HostM7Tests
 
         Check.True(harness.Sent.Any(p => p.Class == 0 && p.Opcode == 105), "Pet grant from spring package must emit N105");
         Check.True(!harness.Sent.Any(p => p.Class == 0 && p.Opcode == 488), "Special container grants must not emit redundant N488 popup notice");
+
+        // 3) Opening whitelisted 490713193 when inventory is full emits ACK510(error=4) + N12 Chinese notice.
+        harness.ClearSent();
+        byte[] c510FullBag = new PacketWriter(3).U16(112).U8(0).Bytes();
+        var fullRes = await harness.DispatchAsync(510, c510FullBag, seq: 12);
+        Check.Equal("Client110CashPackageRejected", fullRes.Outcome);
+        var fullAck = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 510);
+        Check.Bytes(Client110FestivalItemsPackets.Rejected3B(4), fullAck.Body);
+        var fullNotice = harness.Sent.Single(p => p.Class == 0 && p.Opcode == LocalServerNoticePackets.Opcode);
+        Check.Bytes(LocalServerNoticePackets.Announcement(LocalCommerceModule.GiftFailureMessage(LocalGiftFailure.Inventory)), fullNotice.Body);
     }
 
     private static async Task CloudPetSkinAction227()
@@ -2038,6 +2049,14 @@ public static class Client110HostM7Tests
             {
                 case LocalCashPackageOpenCommand open:
                 {
+                    if (open.Slot == 112)
+                    {
+                        return ValueTask.FromResult(new CommandEffect("CashPackage",
+                            new LocalCommerceOutcome(LocalCommerceStatus.Rejected, account, assets, Reason: "Asset destination category is full", Error: 0)
+                            {
+                                GiftFailure = LocalGiftFailure.Inventory
+                            }));
+                    }
                     var nextItems = assets.Items.RemoveAll(r => r.Location == 0 && r.Slot == open.Slot);
                     var bonusItem = Harness.MakeStackable(slot: 75, templateId: 490708001u, count: 1u);
                     nextItems = nextItems.Add(bonusItem);

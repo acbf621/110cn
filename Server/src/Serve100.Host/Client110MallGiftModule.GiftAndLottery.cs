@@ -72,8 +72,13 @@ public static partial class Client110MallGiftModule
                     && packet.Body.Length != 91
                     ? (ushort)4
                     : (ushort)0;
+                string notice = outcome.Result == LocalCommerceStatus.PersistenceFailure
+                    ? "礼盒开启结果保存失败，请稍后重试。"
+                    : LocalCommerceModule.GiftFailureMessage(outcome.GiftFailure);
                 await SendAckAsync(context, Client110MallGiftPackets.GiftBoxUseOpcode, packet.Sequence,
                     Client110CommercePackets.BoxOpenRejected(error), token);
+                await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
+                    LocalServerNoticePackets.Announcement(notice), token);
                 return new("Client110GiftBox" + outcome.Result, outcome.Reason);
             }
 
@@ -191,8 +196,18 @@ public static partial class Client110MallGiftModule
 
             if (outcome.Result is LocalCommerceStatus.Rejected or LocalCommerceStatus.PersistenceFailure)
             {
+                ushort error = outcome.Error != 0
+                    ? outcome.Error
+                    : outcome.Result == LocalCommerceStatus.Rejected && outcome.GiftFailure == LocalGiftFailure.Inventory
+                        ? (ushort)4
+                        : (ushort)0;
+                string notice = outcome.Result == LocalCommerceStatus.PersistenceFailure
+                    ? "礼盒开启结果保存失败，请稍后重试。"
+                    : LocalCommerceModule.GiftFailureMessage(outcome.GiftFailure);
                 await SendAckAsync(context, Client110MallGiftPackets.CashPackageOpenOpcode, packet.Sequence,
-                    LocalCommercePackets.Rejected(0), token);
+                    LocalCommercePackets.Rejected(error), token);
+                await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
+                    LocalServerNoticePackets.Announcement(notice), token);
                 return new("Client110CashPackage" + outcome.Result, outcome.Reason);
             }
 

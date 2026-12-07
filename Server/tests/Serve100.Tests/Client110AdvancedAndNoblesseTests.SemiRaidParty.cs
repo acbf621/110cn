@@ -60,8 +60,8 @@ public static partial class Client110AdvancedAndNoblesseTests
             leaderFrames.Clear();
             memberFrames.Clear();
             await mate.SendAsync(42, []);
-            Check.True(NoticeStates(leaderFrames).SequenceEqual([4]) && NoticeStates(memberFrames).SequenceEqual([4]),
-                $"Member retreat must end the same C{start} operation for the whole party");
+            Check.True(NoticeStates(leaderFrames).SequenceEqual([5]) && NoticeStates(memberFrames).SequenceEqual([5]),
+                $"Member retreat must end the same C{start} operation for the whole party with state=5");
 
             leaderFrames.Clear();
             memberFrames.Clear();
@@ -231,7 +231,7 @@ public static partial class Client110AdvancedAndNoblesseTests
                 $"Member {i} must receive both party members' N3 State on shared C37 release");
         }
 
-        // 4) 在图内发 C42 撤退：必须保留完整 2 人队伍（绝不走普通白图拆队踢人），双方退回城镇，并向全队广播 N2325(state=4)
+        // 4) 在图内发 C42 撤退：必须保留完整 2 人队伍（绝不走普通白图拆队踢人），双方退回城镇，并向全队广播 N2325(state=5, subState=2)
         foreach (var frames in sent) frames.Clear();
         await DispatchAsync(0, 42, []);
         Check.True(coordinator.For(leaderId) is null && coordinator.For(followerId) is null,
@@ -241,8 +241,10 @@ public static partial class Client110AdvancedAndNoblesseTests
         {
             Check.Equal(LocalDungeonPhase.Idle, sessions[i].Snapshot.Get<LocalDungeonState>()!.Phase);
             Check.True(sent[i].Any(p => p.Class == 0 && p.Opcode == 24), $"Member {i} must receive N24 town return");
-            Check.True(sent[i].Any(p => p.Class == 0 && p.Opcode == 2325 && BinaryPrimitives.ReadInt32LittleEndian(p.Body) == 4),
-                $"Member {i} must receive N2325(state=4) semi-raid end notice after C42 retreat");
+            Check.True(sent[i].Any(p => p.Class == 0 && p.Opcode == 2325
+                    && BinaryPrimitives.ReadInt32LittleEndian(p.Body) == 5
+                    && BinaryPrimitives.ReadUInt32LittleEndian(p.Body.AsSpan(4, 4)) == 2u),
+                $"Member {i} must receive N2325(state=5, subState=2) semi-raid end notice after C42 retreat");
         }
     }
 

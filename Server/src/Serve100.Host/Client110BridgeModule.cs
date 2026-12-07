@@ -38,6 +38,8 @@ public static class Client110BridgeModule
         yield return Route(1842, new StaticAckHandler("Client110AuctionPriceHistoryEmpty", [1, 0]));
         // 110CN DnfSynopsis read confirmation (C2078, 17B) -> persists ReadSynopses and pushes N2318 so client clears unread state.
         yield return Route(Client110PreferencePackets.SynopsisReadOpcode, new SynopsisReadHandler());
+        // 110CN GrowthGuide weapon selection save (C2140, 2B, one-way) -> persists GrowthGuideWeaponSelection and pushes N2435.
+        yield return Route(Client110PreferencePackets.GrowthGuideUiInfoCommandOpcode, new GrowthGuideUiInfoHandler());
         // 110CN DungeonAndLife tutorial confirmation (C1907, 5B) -> persists DungeonAndLifeTutorials, replies ACK1907, and pushes N2082.
         yield return Route(Client110PreferencePackets.DungeonAndLifeTutorialOpcode, new DungeonAndLifeTutorialHandler());
         // 110CN pet satiety sync/depletion report (C101, 2B, one-way) -> synchronizes satiety clock and publishes 10B N103.
@@ -89,6 +91,29 @@ public static class Client110BridgeModule
             string resultName = "Client110SynopsisRead" + outcome.Result;
             await context.RecordResultAsync(resultName, outcome.Reason ?? $"id={synopsisId}");
             return new(resultName, outcome.Reason ?? $"id={synopsisId}");
+        }
+    }
+
+    private sealed class GrowthGuideUiInfoHandler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            byte weaponSelectionPlus1 = Client110PreferencePackets.ReadGrowthGuideUiInfo(packet.Body);
+            var effect = await context.Session.SubmitAsync(new LocalGrowthGuideWeaponCommand(weaponSelectionPlus1), token);
+            if (effect.Outcome is not LocalGameplayOutcome outcome)
+                throw new ProtocolException("Unexpected growth guide UI info owner result");
+            if (outcome.Result == LocalGameplayStatus.LeaseLost)
+                throw new ProtocolException("Growth guide UI info owner was retired");
+            if (outcome.Result is LocalGameplayStatus.ClientPreferenceSaved or LocalGameplayStatus.Unchanged)
+            {
+                byte saved = outcome.Account.Selected?.Gameplay.GrowthGuideWeaponSelection ?? weaponSelectionPlus1;
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0,
+                    Client110PreferencePackets.GrowthGuideUiInfoNoticeOpcode, packet.Sequence,
+                    Client110PreferencePackets.GrowthGuideUiInfo(saved)), token);
+            }
+            string resultName = "Client110GrowthGuideUiInfo" + outcome.Result;
+            await context.RecordResultAsync(resultName, outcome.Reason ?? $"weapon={weaponSelectionPlus1}");
+            return new(resultName, outcome.Reason ?? $"weapon={weaponSelectionPlus1}");
         }
     }
 

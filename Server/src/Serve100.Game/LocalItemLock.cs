@@ -12,6 +12,11 @@ public static class LocalItemLockRules
     // 110CN 单机/私服安全锁解锁倒计时（60 秒），既还原完整解锁倒计时与取消解锁流程，又无需等待 72 小时。
     public const uint UnlockDelaySeconds = 60;
 
+    internal static LocalItemAsset WithoutItemLock(LocalItemAsset row)
+        => row.Attributes.Locked || row.Attributes.UnlockAt is not null
+            ? row with { Attributes = row.Attributes with { Locked = false, UnlockAt = null } }
+            : row;
+
     public static bool IsOnlyItemLockChange(LocalItemAsset old, LocalItemAsset row)
     {
         if (old.InstanceId == Guid.Empty || old.InstanceId != row.InstanceId

@@ -185,7 +185,8 @@ public static class Client110FestivalItemsPackets
     [
         776, 640, 641, 621, 2636, 2449, 414, 462, 482, 642, 2535, 2548,
         181, 281, 282, 2505, 2506, 2631, 2519,
-        2626, 2705
+        2626, 2705,
+        2691, 2692
     ];
 
     public const int UpgradeAcceptedBaseBytes = 37;       // 27B + 10B visualEffect (0x3fa3b13..34)

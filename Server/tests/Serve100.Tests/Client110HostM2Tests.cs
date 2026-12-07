@@ -31,6 +31,10 @@ public static class Client110HostM2Tests
             RecipientLookupC324AndSendPlayerMailC94);
         yield return ("110CN Host M2 mailbox regressions: entry unread N97+N99, tab=1 N2345/C2086, common45/pet7/medal38 claims, C134/C95 errors and Epic110 sealed/long-body mail",
             MailboxRegressions110);
+        yield return ("110CN Host M2 C19 bag<->cargo/extended-cargo/intra-bag skips full N13 and uses 188B N14 on replay",
+            OrdinaryBagCargoMoveSkipsFullN13AndReplaysWithN14);
+        yield return ("110CN Host M2 C1421 reuses cached assets and C19 only emits N1360 when registered buff slots change",
+            BuffRegistrationCacheAndSelectiveN1360);
     }
 
     private static readonly string ResourceHashA = new('A', 64);
@@ -872,6 +876,104 @@ public static class Client110HostM2Tests
         }
     }
 
+    private static async Task OrdinaryBagCargoMoveSkipsFullN13AndReplaysWithN14()
+    {
+        await using var h = new HostHarness();
+        var bagWeapon = MakeWeaponAsset(WeaponTemplate, location: 0, slot: 9, quality: 77777);
+        var bagMat = MakeStackAsset(MaterialTemplate, location: 0, slot: 121, count: 10);
+        h.SeedCharacter(
+            id: 1, name: "FastMove110", job: 0, level: 110, growType: 0, initialized: true,
+            gold: 50000, personalCargoCap: 24, accountCargoCap: 16,
+            weapons: [bagWeapon], items: [bagMat]);
+        await h.EnterTownReadyAsync();
+
+        // 1. 背包(0:9) -> 个人仓库(2:0)：首次成功仅发 11B ACK19，不发全量 N13
+        h.Sent.Clear();
+        byte[] bagToCargo = MoveBody(0, 9, WeaponTemplate.TemplateId, 1, 2, 0, 0, 0);
+        ushort seq1 = await h.DispatchAsync(19, bagToCargo);
+        var ack1 = h.Sent.Single(p => p.Class == 1 && p.Opcode == 19);
+        Check.Equal(11, ack1.Body.Length);
+        Check.Equal((byte)1, ack1.Body[0]);
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 13));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 14));
+
+        // 2. 同 seq 重传 (Replayed)：发 9B ACK19 + 轻量 188B N14 增量，依然 0 帧全量 N13
+        h.Sent.Clear();
+        await h.DispatchWithSeqAsync(19, bagToCargo, seq1);
+        Check.Equal(1, h.Sent.Count(p => p.Class == 1 && p.Opcode == 19));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 13));
+        var replayN14 = h.Sent.Where(p => p.Class == 0 && p.Opcode == 14).ToArray();
+        Check.Equal(2, replayN14.Length);
+        Check.True(replayN14.Any(p => p.Body[0] == 0), "应包含源容器 list=0 的 N14 清槽");
+        Check.True(replayN14.Any(p => p.Body[0] == 2), "应包含目标容器 list=2 的 N14 槽位增量");
+
+        // 3. 个人仓库(2:0) -> 账号金库(12:0)：0 帧全量 N13
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(2, 0, WeaponTemplate.TemplateId, 1, 12, 0, 0, 0));
+        Check.Equal(1, h.Sent.Count(p => p.Class == 1 && p.Opcode == 19));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 13));
+
+        // 4. 账号金库(12:0) -> 扩展个人仓库(0x31:0)：0 帧全量 N13
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(12, 0, WeaponTemplate.TemplateId, 1, LocalItemRules.ExtendedPersonalCargoLocation, 0, 0, 0));
+        Check.Equal(1, h.Sent.Count(p => p.Class == 1 && p.Opcode == 19));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 13));
+
+        // 5. 背包同容器移动(0:121 -> 0:122)：0 帧全量 N13
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(0, 121, MaterialTemplate.TemplateId, 10, 0, 122, 0, 0));
+        Check.Equal(1, h.Sent.Count(p => p.Class == 1 && p.Opcode == 19));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 13));
+    }
+
+    private static async Task BuffRegistrationCacheAndSelectiveN1360()
+    {
+        await using var h = new HostHarness(withBuffRegistration: true);
+        var buffWeapon = MakeWeaponAsset(WeaponTemplate, location: 0, slot: 9, quality: 88888);
+        var otherMat = MakeStackAsset(MaterialTemplate, location: 0, slot: 121, count: 5);
+        h.SeedCharacter(
+            id: 1, name: "BuffOpt110", job: 0, level: 110, growType: 0, initialized: true,
+            gold: 50000, personalCargoCap: 24,
+            weapons: [buffWeapon], items: [otherMat]);
+        await h.EnterTownReadyAsync();
+
+        // 1. 连点 C1421 选技能 + 登记武器：均命中会话缓存 LocalAssetsSnapshot，0 次冗余 ReadAssetsAsync
+        int readsBefore = h.Store.ReadAssetsCalls;
+        h.Sent.Clear();
+        byte[] selectSkill = new PacketWriter(6).U16(10).U8(38).U8(LocalBuffRegistrationPackets.Client110NoList).U16(ushort.MaxValue).Bytes();
+        await h.DispatchAsync(1421, selectSkill);
+        byte[] registerWeapon = new PacketWriter(6).U16(10).U8(12).U8(0).U16(9).Bytes();
+        await h.DispatchAsync(1421, registerWeapon);
+        Check.Equal(readsBefore, h.Store.ReadAssetsCalls);
+        Check.Equal(2, h.Sent.Count(p => p.Class == 1 && p.Opcode == 1421 && p.Body.Length == 1 && p.Body[0] == 1));
+
+        // 2. 移动普通非换装物品 (0:121 -> 2:1)：既不发全量 N13，也不发冗余 191B N1360
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(0, 121, MaterialTemplate.TemplateId, 5, 2, 1, 0, 0));
+        Check.Equal(1, h.Sent.Count(p => p.Class == 1 && p.Opcode == 19));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 13));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 1360));
+
+        // 3. 移动已登记的 BUFF 换装武器 (0:9 -> 2:0)：依然不发 N13，但精准下发 1 帧 191B N1360 且 part=12 更新为 list=2, slot=0
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(0, 9, WeaponTemplate.TemplateId, 1, 2, 0, 0, 0));
+        Check.Equal(1, h.Sent.Count(p => p.Class == 1 && p.Opcode == 19));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 13));
+        var n1360 = h.Sent.Single(p => p.Class == 0 && p.Opcode == 1360);
+        Check.Equal(191, n1360.Body.Length);
+        int part12Offset = 1 + 12 * 5;
+        Check.Equal((byte)1, n1360.Body[part12Offset]);
+        Check.Equal((byte)12, n1360.Body[part12Offset + 1]);
+        Check.Equal((byte)2, n1360.Body[part12Offset + 2]);
+        Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(n1360.Body.AsSpan(part12Offset + 3)));
+
+        // 4. 随后再移动普通物品 (2:1 -> 0:121)：N1360 槽位缓存已更新，继续 0 帧 N1360
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(2, 1, MaterialTemplate.TemplateId, 5, 0, 121, 0, 0));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 13));
+        Check.Equal(0, h.Sent.Count(p => p.Class == 0 && p.Opcode == 1360));
+    }
+
     private static byte[] MoveBody(byte srcList, ushort srcSlot, uint srcTemplate, uint count,
         byte dstList, ushort dstSlot, uint dstTemplate, uint dstStack)
         => new PacketWriter(28)
@@ -912,11 +1014,14 @@ public static class Client110HostM2Tests
         public RouteContext Context { get; }
         public List<WirePacket> Sent { get; } = [];
 
-        public HostHarness()
+        public HostHarness(bool withBuffRegistration = false)
         {
             byte[] script = Encoding.ASCII.GetBytes("[server]\n0\n19 `#ch.19` 22 `local` 0 0 0 0 0 0 0 0 0 0 0 ``\n[/server]\n");
             _entry = new LocalEntryModule(Store, script, () => 28019);
-            _registry = new RouteRegistry(Client110AssetsSkillsModule.Routes(_entry.Routes(), mailServerGroup: 1));
+            var routes = Client110AssetsSkillsModule.Routes(_entry.Routes(), mailServerGroup: 1);
+            if (withBuffRegistration)
+                routes = LocalBuffRegistrationModule.Routes(routes);
+            _registry = new RouteRegistry(routes);
 
             var skills = new TestSkillCatalog();
             var progression = new TestProgressionCatalog();
@@ -926,6 +1031,8 @@ public static class Client110HostM2Tests
 
             ICommandExecutor chain = new LocalEntryExecutor(Store, new LocalEntryTests.SyntheticTemplates());
             chain = new LocalAssetsExecutor(Store, chain, templates);
+            if (withBuffRegistration)
+                chain = new LocalBuffRegistrationExecutor(Store, skills, chain);
             chain = new LocalSkillsExecutor(Store, skills, progression, chain);
             chain = new LocalCommerceExecutor(Store, commerce, templates, chain, skills: skills);
             chain = new LocalPlayerMailExecutor(Store, mailPolicy, chain);
@@ -1006,11 +1113,18 @@ public static class Client110HostM2Tests
         public async Task SeedStateAsync(params IModuleState[] states)
             => await Session.SubmitAsync(new SeedModuleStateCommand(states));
 
-        public async Task DispatchAsync(ushort opcode, byte[] body)
+        public async Task<ushort> DispatchAsync(ushort opcode, byte[] body)
+        {
+            ushort seq = _seq++;
+            await DispatchWithSeqAsync(opcode, body, seq);
+            return seq;
+        }
+
+        public async Task DispatchWithSeqAsync(ushort opcode, byte[] body, ushort seq)
         {
             var key = new RouteKey(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode);
             Check.True(_registry.TryGet(key, out var handler), $"Route op={opcode} must be registered");
-            await handler.HandleAsync(MakeC2SPacket(opcode, body, _seq++), Context, CancellationToken.None);
+            await handler.HandleAsync(MakeC2SPacket(opcode, body, seq), Context, CancellationToken.None);
         }
 
         public async ValueTask DisposeAsync()
@@ -1029,6 +1143,7 @@ public static class Client110HostM2Tests
 
         public List<LocalCharacter> Characters { get; } = [];
         public LocalAccountSnapshot Account { get; private set; } = null!;
+        public int ReadAssetsCalls { get; private set; }
 
         public void Seed(LocalCharacter character, LocalAssetsSnapshot assets, long accountCargoGold)
         {
@@ -1068,6 +1183,7 @@ public static class Client110HostM2Tests
 
         public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, CancellationToken token)
         {
+            ReadAssetsCalls++;
             var selected = expected.Selected ?? throw new LocalEntryLeaseException();
             var stored = _assetsByChar[selected.Id];
             var bound = stored with

@@ -1724,6 +1724,12 @@ public static class Client110RuntimeFixesTests
 
         Check.Bytes(Convert.FromHexString("6E000000"), Client110PreferencePackets.StoryDigestInfo(110));
         Check.Bytes(Convert.FromHexString("0002000C0000000F000000"), Client110PreferencePackets.SynopsisTableInfo([12, 15]));
+        byte[] liveC2140 = Convert.FromHexString("02000000000000000000000000000000");
+        byte[] trimmedC2140 = Client110PacketCodec.TrimKnownC2SPadding(1, Client110PreferencePackets.GrowthGuideUiInfoCommandOpcode, liveC2140);
+        Check.Equal(2, trimmedC2140.Length);
+        Check.Equal((byte)2, Client110PreferencePackets.ReadGrowthGuideUiInfo(trimmedC2140));
+        Check.Bytes([0, 0], Client110PreferencePackets.GrowthGuideUiInfo(0));
+        Check.Bytes([2, 0], Client110PreferencePackets.GrowthGuideUiInfo(2));
 
         // 3. LocalClientPreferences rules + idempotency + SameProfile sensitivity.
         var empty = LocalGameplayProfile.Empty;
@@ -1744,6 +1750,11 @@ public static class Client110RuntimeFixesTests
         Check.Equal(2, readBoth.ReadSynopses!.Value.Length);
         Check.Equal(5, readBoth.ReadSynopses!.Value[0]);
         Check.Equal(12, readBoth.ReadSynopses!.Value[1]);
+        var weapon2 = LocalClientPreferences.SaveGrowthGuideWeapon(readBoth, 2);
+        Check.Equal((byte)2, weapon2.GrowthGuideWeaponSelection);
+        Check.True(!LocalItemRules.SameProfile(readBoth, weapon2), "SameProfile must detect GrowthGuideWeaponSelection change");
+        Check.True(ReferenceEquals(weapon2, LocalClientPreferences.SaveGrowthGuideWeapon(weapon2, 2)),
+            "Repeated same GrowthGuideWeaponSelection must be a reference-equal no-op");
 
         // 4. End-to-end 110CN bridge route verification: C1438 saves StoryDigestLevel (no reply),
         //    C2078 saves ReadSynopses and immediately emits N2318 (even on idempotent repeats),
@@ -1768,6 +1779,7 @@ public static class Client110RuntimeFixesTests
                 LocalStoryDigestUpdateCommand => LocalClientPreferences.MarkStoryDigestSeen(cur.Gameplay, cur.Level),
                 LocalSynopsisReadCommand r => LocalClientPreferences.MarkSynopsisRead(cur.Gameplay, r.SynopsisId),
                 LocalDungeonAndLifeTutorialCommand d => LocalClientPreferences.MarkDungeonAndLifeTutorial(cur.Gameplay, d.TutorialId, d.Step),
+                LocalGrowthGuideWeaponCommand g => LocalClientPreferences.SaveGrowthGuideWeapon(cur.Gameplay, g.WeaponSelectionPlus1),
                 _ => throw new InvalidOperationException($"Unexpected command {cmd.GetType().Name}")
             };
             bool changed = !ReferenceEquals(updated, cur.Gameplay);
@@ -1840,6 +1852,25 @@ public static class Client110RuntimeFixesTests
         Check.Equal("Client110DungeonAndLifeTutorialUnchanged", r1907Repeat.Outcome);
         Check.Equal(2, sent.Count);
         Check.Equal(Client110PreferencePackets.DungeonAndLifeNpcStateNoticeOpcode, sent[1].Opcode);
+
+        // C2140: persists GrowthGuideWeaponSelection and pushes N2435([weapon+1, 0]) without ACK.
+        sent.Clear();
+        var c2140Handler = routes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110PreferencePackets.GrowthGuideUiInfoCommandOpcode)];
+        var pkt2140 = new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110PreferencePackets.GrowthGuideUiInfoCommandOpcode, 4, false, trimmedC2140, []);
+        var r2140First = await c2140Handler.HandleAsync(pkt2140, context, CancellationToken.None);
+        Check.Equal("Client110GrowthGuideUiInfoClientPreferenceSaved", r2140First.Outcome);
+        Check.Equal((byte)2, account.Selected!.Gameplay.GrowthGuideWeaponSelection);
+        Check.Equal(1, sent.Count);
+        Check.Equal((byte)0, sent[0].Class);
+        Check.Equal(Client110PreferencePackets.GrowthGuideUiInfoNoticeOpcode, sent[0].Opcode);
+        Check.Bytes([2, 0], sent[0].Body);
+
+        sent.Clear();
+        var r2140Repeat = await c2140Handler.HandleAsync(pkt2140, context, CancellationToken.None);
+        Check.Equal("Client110GrowthGuideUiInfoUnchanged", r2140Repeat.Outcome);
+        Check.Equal(1, sent.Count);
+        Check.Equal(Client110PreferencePackets.GrowthGuideUiInfoNoticeOpcode, sent[0].Opcode);
+        Check.Bytes([2, 0], sent[0].Body);
     }
 
     private static Task Client110QuestSystemPastChaptersAndSideObjectives()

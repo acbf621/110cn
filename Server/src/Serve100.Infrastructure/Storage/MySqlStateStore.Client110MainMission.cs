@@ -151,13 +151,17 @@ internal sealed partial class MySqlStateStore : IClient110MainMissionStore
             string key = MainMissionKey(account.Account);
             var actual = await ReadReturnValueAsync<MainMissionAccount>(write.Connection, write.Transaction, key, token)
                 ?? MainMissionAccount.Empty;
-            if (!Client110MainMissionPlans.Same(actual.For(character.Id), plan.Previous))
+            var current = actual.For(character.Id);
+            if (!Client110MainMissionPlans.Same(current, plan.Previous))
                 throw new InvalidDataException("Main Mission state changed during preparation");
             CheckMainMissionPeriod(plan, _clock.GetUtcNow().ToUnixTimeSeconds());
-            uint accountFame = actual.Weekly?.Week == plan.Next.Week ? actual.Weekly.AccountFame
-                : await ReadMainMissionAccountFameAsync(write.Connection, write.Transaction, account, token);
-            var expected = Client110MainMissionPlans.Create(account, before, actual.For(character.Id), plan.Request, catalog,
-                plan.At, plan.Seed, accountFame);
+            bool needLiveAccountFame = actual.Weekly?.Week != plan.Next.Week
+                || (plan.Request.Operation == Client110MainMissionOperation.Project && Client110MainMissionRules.CanUpgradeWeekly(current));
+            uint accountFame = needLiveAccountFame
+                ? await ReadMainMissionAccountFameAsync(write.Connection, write.Transaction, account, token)
+                : actual.Weekly!.AccountFame;
+            var expected = Client110MainMissionPlans.Create(account, before, current, plan.Request, catalog,
+                plan.At, plan.Seed, accountFame, plan.Channel);
             if (!Client110MainMissionPlans.Same(expected.Next, plan.Next) ||
                 !LocalItemRules.SameAssets(expected.Assets, plan.Assets) || expected.Fame != plan.Fame || accountFame != plan.AccountFame)
                 throw new InvalidDataException("Main Mission plan differs from persisted selection");
@@ -275,10 +279,8 @@ internal sealed partial class MySqlStateStore : IClient110MainMissionStore
         var stored = await ReadReturnValueAsync<MainMissionAccount>(write.Connection, write.Transaction, key, token)
             ?? MainMissionAccount.Empty;
         var previous = stored.For(character.Id);
-        if (previous is not null && previous.ResourceHash != catalog.ResourceHash &&
-            (previous.Day == day || previous.Week == week)) return null;
         var state = previous;
-        if (state?.Day != day || state?.Week != week)
+        if (state?.Day != day || state?.Week != week || state.ResourceHash != catalog.ResourceHash)
         {
             uint accountFame = state?.Week == week ? state.AccountFame
                 : await ReadMainMissionAccountFameAsync(write.Connection, write.Transaction, updated, token);

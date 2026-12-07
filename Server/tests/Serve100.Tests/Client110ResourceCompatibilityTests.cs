@@ -29,6 +29,10 @@ public static class Client110ResourceCompatibilityTests
             Festival2023PackagesBoxesCollectBoxesAndNpcShopsContract);
         yield return ("110CN 2023 Labor/Summer/Autumn multi-buy rewards match official tiers and tails",
             Festival2023MultiBuyRewardsMatchOfficialTiersAndTails);
+        yield return ("110CN Archer cash package 490713193 and nested cash package 490713194 open from GM and legacy templates",
+            ArcherCashPackage490713193AndNestedPackageOpenContract);
+        yield return ("110CN cloud audit fixes: C5 padded create options, 490033768 empty duplicate categories, Danjin box TradePolicy alignment and 490033836 Storm Wrath reset ticket",
+            CloudAudit20261207FixesContract);
     }
 
     private static Task NoireAndWhiteNightCinematicAicLayerPropagation()
@@ -843,7 +847,7 @@ public static class Client110ResourceCompatibilityTests
 [/package data]
 """;
         var archerPkgTpl = LocalPvfItemTemplates.ParseGm(490713193u, false, archerPkgText, SampleHash)!;
-        Check.True(archerPkgTpl.CashPackage && !archerPkgTpl.PvfGiftItem);
+        Check.True(archerPkgTpl.CashPackage && !archerPkgTpl.PvfGiftItem && archerPkgTpl.ArcherPermitted);
 
         // 5) TownResourcePathResolver preserves Live/Event and Contents roots for npc/itemshop;
         //    TownCommerceVisibility & LocalPvfNpcShopCatalog gate 2023 events and 110CN shop tags behind isClient110
@@ -1012,6 +1016,480 @@ public static class Client110ResourceCompatibilityTests
             Check.Equal(expectedAutumn[i].Count, rewards[0].Count);
         }
 
+        return Task.CompletedTask;
+    }
+
+    private static Task ArcherCashPackage490713193AndNestedPackageOpenContract()
+    {
+        const string archerPkgText = """
+[name]
+`缘定永恒礼包 (弓箭手)`
+[usable job]
+`[archer]`
+[/usable job]
+[attach type]
+`[account]`
+[minimum level]
+1
+[stackable type]
+`[usable cera package]` 0
+[package data]
+490713312 1
+[/package data]
+""";
+        const string nestedPkgText = """
+[name]
+`缘定永恒预约礼包 (弓箭手)`
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[account]`
+[minimum level]
+1
+[stackable type]
+`[usable cera package]` 0
+[package data]
+490712443 1
+[/package data]
+""";
+        const string childPkgText = """
+[name]
+`嵌套子礼包`
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[account]`
+[minimum level]
+1
+[stackable type]
+`[usable cera package]` 0
+[package data]
+490713312 1
+[/package data]
+""";
+        const string rewardStk = "[name]\n`不渝誓约婚礼装扮套装 (弓箭手) 自选礼盒`\n[usable job]\n`[archer]`\n[/usable job]\n[minimum level]\n1\n[stackable type]\n`[booster selection]` 0\n";
+
+        var entries = new (string Path, byte[] Body, int Type)[]
+        {
+            ("list/stackable.lst", System.Text.Encoding.UTF8.GetBytes("490713193 `stackable/cash/chn_490713193.stk`\n490713194 `stackable/cash/chn_490713194.stk`\n490712443 `stackable/cash/chn_490712443.stk`\n490713312 `stackable/cash/chn_490713312.stk`\n"), 0),
+            ("stackable/cash/chn_490713193.stk", System.Text.Encoding.UTF8.GetBytes(archerPkgText), 0),
+            ("stackable/cash/chn_490713194.stk", System.Text.Encoding.UTF8.GetBytes(nestedPkgText), 0),
+            ("stackable/cash/chn_490712443.stk", System.Text.Encoding.UTF8.GetBytes(childPkgText), 0),
+            ("stackable/cash/chn_490713312.stk", System.Text.Encoding.UTF8.GetBytes(rewardStk), 0)
+        };
+        string pvfPath = ResourceCacheTests.Write("archer-cash-pkg-490713193", entries);
+        using var provider = new PvfResourceProvider(pvfPath, null, null, null, true, ResourceBudgetPolicy.Client110);
+        var commerce = new LocalCommerceCatalog(provider);
+        var offer193 = commerce.EnsureCashPackage(490713193u) ?? throw new InvalidDataException("490713193 offer missing");
+        var offer194 = commerce.EnsureCashPackage(490713194u) ?? throw new InvalidDataException("490713194 offer missing");
+
+        Check.True(offer193.Template.CashPackage && offer193.Template.ArcherPermitted && offer193.Template.StackLimit == uint.MaxValue);
+        Check.True(offer194.Contents.Single().Template.CashPackageReward, "Nested cash package reward must set CashPackageReward=true");
+
+        var gm193 = LocalPvfItemTemplates.ParseGm(490713193u, false, archerPkgText, offer193.Template.ResourceHash)!;
+        var gm194 = LocalPvfItemTemplates.ParseGm(490713194u, false, nestedPkgText, offer194.Template.ResourceHash)!;
+        var legacy193 = offer193.Template with { StackLimit = 1000u, ArcherPermitted = false, WeaponQualification = LocalWeaponQualification.Unknown };
+        Check.True(LocalItemRules.SameBoxSourceTemplate(gm193, offer193.Template));
+        Check.True(LocalItemRules.SameBoxSourceTemplate(legacy193, offer193.Template));
+        Check.True(LocalItemRules.SameBoxSourceTemplate(gm194, offer194.Template));
+
+        var archerChar = new LocalCharacter(
+            Id: 1, StorageSlot: 0, Name: "ArcherTest", Job: 16, Level: 110,
+            Created: 1700000000, Revision: 1, Stats: new LocalEntryTests.SyntheticTemplates().Get(0)!.Stats,
+            Town: 38, Area: 0, X: 450, Y: 234, Direction: 0, State: 3, StoredResourceHash: SampleHash);
+        var archerAccount = new LocalAccountSnapshot("local", Guid.NewGuid(), 1, LocalEntryPhase.TownReady, [archerChar], archerChar);
+        var now = DateTimeOffset.FromUnixTimeSeconds(1800000000);
+
+        foreach (var (tpl, offer, expectedReward) in new[]
+        {
+            (gm193, offer193, 490713312u),
+            (legacy193, offer193, 490713312u),
+            (gm194, offer194, 490712443u)
+        })
+        {
+            var src = new LocalItemAsset(Guid.NewGuid(), tpl, 1, 0, 65, new(0, 0), [.. new byte[119]], []);
+            var before = new LocalAssetsSnapshot(archerAccount.OwnerGuid, 1, archerChar.Id, archerChar.Revision, []) { Items = [src] };
+            var after = LocalCashPackageRules.Open(archerAccount, before, 65, offer, now);
+            Check.True(LocalItemRules.All(after).Any(r => r.Template.TemplateId == expectedReward && r.Count == 1));
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task CloudAudit20261207FixesContract()
+    {
+        // 1. C5 create options: 12..19B with zero block padding accepted; malformed or >19B rejected.
+        foreach (int len in new[] { 12, 13, 15, 17, 19 })
+        {
+            byte[] opts = new byte[len];
+            opts[6] = 0xFF;
+            opts[8] = 3; // growType
+            opts[9] = 2; // eventCreateMode
+            Check.True(Client110EntryPackets.IsSupportedCreateOptions(16, opts), $"110CN C5 options length {len} must be accepted");
+            Check.Equal((byte)3, Client110EntryPackets.ReadCreateGrowType(16, opts));
+            Check.Equal((byte)2, Client110EntryPackets.ReadCreateEventMode(16, opts));
+        }
+        byte[] tooLong = new byte[20];
+        tooLong[6] = 0xFF;
+        Check.False(Client110EntryPackets.IsSupportedCreateOptions(16, tooLong), "20B C5 options must stay rejected");
+        byte[] nonZeroPad = new byte[15];
+        nonZeroPad[6] = 0xFF;
+        nonZeroPad[12] = 1;
+        Check.False(Client110EntryPackets.IsSupportedCreateOptions(16, nonZeroPad), "Non-zero tail padding must stay rejected");
+
+        // 2. 490033768-style selection box with duplicate empty placeholder categories on Client110.
+        const string armorEquip = """
+[name]
+`成长型史诗上衣`
+[grade]
+1
+[rarity]
+4
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[trade]`
+[minimum level]
+1
+[equipment type]
+`[coat]` 14
+[durability]
+35
+""";
+        const string duplicateEmptyBox = """
+[name]
+`成长型史诗防具套装礼盒`
+[grade]
+1
+[rarity]
+4
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[trade]`
+[minimum level]
+1
+[stackable type]
+`[booster selection]` 0
+[recommand mark booster]
+1
+[set disjoint instance type]
+[default select auto job and growType]
+1
+[booster category num]
+2 17 5
+[booster selection num]
+0
+[booster select category]
+0 0
+[booster equipment grade]
+5
+[equipment]
+400120348 1
+[/equipment]
+[/booster select category]
+[booster select category]
+16 2
+[/booster select category]
+[booster select category]
+16 2
+[/booster select category]
+""";
+        const string duplicateNonEmptyBox = """
+[name]
+`非法重复非空礼盒`
+[grade]
+1
+[rarity]
+4
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[trade]`
+[minimum level]
+1
+[stackable type]
+`[booster selection]` 0
+[booster category num]
+2 17 5
+[booster selection num]
+0
+[booster select category]
+0 0
+[equipment]
+400120348 1
+[/equipment]
+[/booster select category]
+[booster select category]
+0 0
+[equipment]
+400120348 1
+[/equipment]
+[/booster select category]
+""";
+        const string danjinBox490711293 = """
+[name]
+`+11 装备强化券随机礼盒`
+[grade]
+1
+[rarity]
+3
+[usable job]
+`[all]`
+[/usable job]
+[minimum level]
+1
+[stackable type]
+`[booster]` 0
+[fatiguetime monthly delete]
+[trade limit]
+1 `[account]`
+[stack limit]
+1000
+[booster info]
+[etc]
+1 490711299 10000 1
+[/etc]
+[/booster info]
+[hide booster info]
+1
+[trade only auction]
+""";
+        const string danjinReward490711299 = """
+[name]
+`+11 装备强化券`
+[grade]
+1
+[rarity]
+3
+[usable job]
+`[all]`
+[/usable job]
+[minimum level]
+1
+[stackable type]
+`[waste]` 0
+[stack limit]
+1000
+""";
+        const string danjinJar490711263 = """
+[name]
+`土罐的经典袖珍罐`
+[grade]
+1
+[rarity]
+3
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[account]`
+[minimum level]
+1
+[stackable type]
+`[new lucky box]` 1
+[action type]
+`[danjin jar lucky box]`
+[/action type]
+[action usable place]
+`[seria room]` `[village]` `[dont use assult]`
+[/action usable place]
+[stack limit]
+1000
+""";
+        const string danjinEvt = """
+[lucky box result grade random]
+`new lucky box` `grade b` 98100 `grade a` 1500 `grade s` 400
+[/lucky box result grade random]
+[goods item pool]
+490711299 1 100000
+[/goods item pool]
+[result item group]
+[result grade]
+`grade b`
+[item list]
+490711293 1 100000 0
+[/item list]
+[/result item group]
+[result item group]
+[result grade]
+`grade a`
+[item list]
+490711293 1 100000 0
+[/item list]
+[/result item group]
+[result item group]
+[result grade]
+`grade s`
+[item list]
+490711293 1 100000 0
+[/item list]
+[/result item group]
+""";
+        const string stormTicket490033836 = """
+[name]
+`风暴逆鳞 (每周) 追加入场券`
+[grade]
+1
+[rarity]
+3
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[trade]`
+[minimum level]
+1
+[stackable type]
+`[waste]` 0
+[expiration date]
+`2024-03-07 06:00:00`
+[action type]
+`[outrage of storm add reward count]`
+[/action type]
+[stack limit]
+1000
+[impossible contents]
+`ban redeemitem`
+[/impossible contents]
+[action usable place]
+`[seria room]` `[village]` `[dont use assult]`
+[/action usable place]
+""";
+        var entries = new (string Path, byte[] Body, int Type)[]
+        {
+            ("list/equipment.lst", System.Text.Encoding.UTF8.GetBytes("400120348 `equipment/armor/coat_400120348.equ`\n"), 0),
+            ("equipment/armor/coat_400120348.equ", System.Text.Encoding.UTF8.GetBytes(armorEquip), 0),
+            ("list/stackable.lst", System.Text.Encoding.UTF8.GetBytes(
+                "490033768 `stackable/490033001/chn_490033768.stk`\n" +
+                "490033769 `stackable/490033001/chn_490033769.stk`\n" +
+                "490711263 `stackable/cash/chn_490711263.stk`\n" +
+                "490711293 `stackable/cash/chn_490711293.stk`\n" +
+                "490711299 `stackable/cash/chn_490711299.stk`\n" +
+                "490033836 `stackable/490033001/chn_490033836.stk`\n"), 0),
+            ("stackable/490033001/chn_490033768.stk", System.Text.Encoding.UTF8.GetBytes(duplicateEmptyBox), 0),
+            ("stackable/490033001/chn_490033769.stk", System.Text.Encoding.UTF8.GetBytes(duplicateNonEmptyBox), 0),
+            ("stackable/cash/chn_490711263.stk", System.Text.Encoding.UTF8.GetBytes(danjinJar490711263), 0),
+            ("stackable/cash/chn_490711293.stk", System.Text.Encoding.UTF8.GetBytes(danjinBox490711293), 0),
+            ("stackable/cash/chn_490711299.stk", System.Text.Encoding.UTF8.GetBytes(danjinReward490711299), 0),
+            ("stackable/490033001/chn_490033836.stk", System.Text.Encoding.UTF8.GetBytes(stormTicket490033836), 0),
+            (LocalPvfAncientHeroLuckyBoxCatalog.Client110ConfigurationPath, System.Text.Encoding.UTF8.GetBytes(danjinEvt), 0)
+        };
+        string pvfPath = ResourceCacheTests.Write("cloud-audit-20261207-fixes", entries);
+        bool prevDisableFixed = LocalFixedExpirationPolicy.DisableFixedExpirations;
+        LocalFixedExpirationPolicy.DisableFixedExpirations = true;
+        try
+        {
+            using var provider110 = new PvfResourceProvider(pvfPath, null, null, null, true, ResourceBudgetPolicy.Client110);
+            var gb110 = new LocalPvfGiftBoxCatalog(provider110);
+            gb110.Prepare([490033768u, 490033769u, 490711293u]);
+            var box768 = gb110.Get(490033768u) ?? throw new InvalidDataException("490033768 must parse on Client110");
+            Check.True(box768.Categories.Any(c => c.Index == 0 && c.SubIndex == 0 && c.Rewards.Any(r => r.TemplateId == 400120348u)));
+            Check.True(gb110.Get(490033769u) is null, "Duplicate non-empty category coordinates must still be rejected on Client110");
+
+            // 100-cap must keep strict duplicate category check even for empty blocks.
+            using var provider100 = new PvfResourceProvider(pvfPath, null, null, null, true);
+            var gb100 = new LocalPvfGiftBoxCatalog(provider100);
+            gb100.Prepare([490033768u]);
+            Check.True(gb100.Get(490033768u) is null, "100-cap must still reject duplicate empty category coordinates");
+
+            // 3. Danjin jar 490711293 reward template matches gift box definition with TradePolicy intact.
+            var lucky = new LocalPvfAncientHeroLuckyBoxCatalog(provider110);
+            Check.Equal(1, lucky.Prepare([490711263u]));
+            var luckyTpl293 = lucky.Templates.Single(t => t.TemplateId == 490711293u);
+            var giftBox293 = gb110.Get(490711293u) ?? throw new InvalidDataException("490711293 gift box missing");
+            Check.True(luckyTpl293.TradePolicy is { Limit: 1, AccountAfterTrade: true });
+            Check.True(giftBox293.Template.TradePolicy is { Limit: 1, AccountAfterTrade: true });
+            Check.True(LocalItemRules.SameBoxSourceTemplate(luckyTpl293, giftBox293.Template));
+            Check.True(LocalItemRules.SameBoxSourceTemplate(luckyTpl293 with { TradePolicy = null }, giftBox293.Template));
+
+            var now = DateTimeOffset.FromUnixTimeSeconds(1800000000);
+            long week = LocalOculusEntryRules.Periods(now).Week;
+            var baseCh = new LocalCharacter(
+                Id: 1, StorageSlot: 0, Name: "StormTester", Job: 0, Level: 110,
+                Created: 1700000000, Revision: 5, Stats: new LocalEntryTests.SyntheticTemplates().Get(0)!.Stats,
+                Town: 38, Area: 0, X: 450, Y: 234, Direction: 0, State: 3, StoredResourceHash: SampleHash);
+            var ch = baseCh with
+            {
+                Gameplay = baseCh.Gameplay with
+                {
+                    Initialized = true,
+                    Progression = baseCh.Gameplay.Progression with { Hp = 1000, Mp = 1000 }
+                }
+            };
+            var account = new LocalAccountSnapshot("local", Guid.NewGuid(), 1, LocalEntryPhase.TownReady, [ch], ch);
+
+            var grant293 = LocalGiftBoxRules.Grant(luckyTpl293, 1, now);
+            var asset293 = new LocalItemAsset(Guid.NewGuid(), grant293.Template, 1, 0, 65, grant293.Attributes, grant293.Raw119, []);
+            var before293 = new LocalAssetsSnapshot(account.OwnerGuid, 1, ch.Id, ch.Revision, []) { Items = [asset293] };
+            var plan293 = LocalGiftBoxRules.Plan(account, before293, 65, [], giftBox293, now);
+            Check.True(plan293.Rewards.Any(r => r.TemplateId == 490711299u));
+
+            // 4. Storm's Wrath weekly extra entry ticket 490033836 (C507 action=334).
+            var itemTemplates = new LocalPvfItemTemplates(provider110);
+            var potionDef = itemTemplates.GetPotion(490033836u)
+                ?? throw new InvalidDataException("490033836 Storm's Wrath reset ticket must resolve on-demand");
+            Check.True(potionDef.StormWrathWeeklyReset);
+            var ticketGrant = LocalGiftBoxRules.Grant(potionDef.AcquisitionTemplate!, 2, now);
+            var ticketAsset = new LocalItemAsset(Guid.NewGuid(), ticketGrant.Template, 2, 0, 66, ticketGrant.Attributes, ticketGrant.Raw119, []);
+            var beforeReset = new LocalAssetsSnapshot(account.OwnerGuid, 1, ch.Id, ch.Revision, []) { Items = [ticketAsset] };
+            var useCmd = new LocalPotionUseCommand(1, 66, 0, 0, 490033836u, 0)
+            {
+                Action507 = new(LocalStormWrathWeeklyRules.ExtraEntryTicketAction507, 0, 0)
+            };
+
+            // Must reject when character has not claimed weekly reward yet.
+            bool rejectedBeforeClaim = false;
+            try { LocalPotionRules.Plan(account, beforeReset, useCmd, potionDef, now.ToUnixTimeMilliseconds()); }
+            catch (InvalidDataException ex) when (ex.Message.Contains("风暴逆鳞", StringComparison.Ordinal)) { rejectedBeforeClaim = true; }
+            Check.True(rejectedBeforeClaim, "Storm's Wrath reset ticket must reject characters without weekly clear");
+
+            // Bound + Cleared -> reset removes Cleared, preserves Bound, allows 0-fatigue re-entry and second clear receipt without key collision.
+            var clearedAccount = account with { Adventure = account.Adventure with { StormWrathWeek = new(week, [ch.Id], [ch.Id]) } };
+            var resetPlan = LocalPotionRules.Plan(clearedAccount, beforeReset, useCmd, potionDef, now.ToUnixTimeMilliseconds());
+            var proposedAssets = resetPlan.Assets with { Revision = beforeReset.Revision + 1 };
+            var proposedAccount = LocalAssetsRules.ProposedGameplayAccount(clearedAccount, beforeReset, resetPlan.Character, proposedAssets);
+            Check.True(proposedAccount.Adventure.StormWrathWeek is { } afterReset
+                && afterReset.Week == week
+                && afterReset.Bound.Contains(ch.Id)
+                && !afterReset.Cleared.Contains(ch.Id), "Reset ticket must clear weekly reward lock while retaining bound slot");
+            Check.Equal(1u, LocalItemRules.All(proposedAssets).Single(i => i.Slot == 66).Count);
+
+            var (admittedWeek, fatigueCost) = LocalStormWrathWeeklyRules.Admission(proposedAccount, now);
+            Check.Equal(week, admittedWeek);
+            Check.Equal((ushort)0, fatigueCost);
+
+            // Simulate a second clear in the same week when the legacy primary clear key already exists.
+            var firstClearKey = $"storm-wrath-weekly:{week}:clear";
+            var withFirstClear = proposedAssets with
+            {
+                Receipts = proposedAssets.Receipts.SetItem(firstClearKey, new(firstClearKey, "{}", "cleared") { NoAssetGrants = true })
+            };
+            var secondRunId = Guid.NewGuid();
+            var dummyDungeon = new LocalDungeonDefinition(100003221u, 110, 0, 0, 0, new LocalDungeonRoom(0, 0, 1, []));
+            var secondRun = new LocalDungeonState(account.OwnerGuid, 1, ch.Id, LocalDungeonPhase.Ready, 340, [100003221u], dummyDungeon)
+            {
+                RunId = secondRunId,
+                StormWrathWeek = week
+            };
+            var deathKey = $"dungeon-death:{secondRunId:N}:1";
+            var withDeath = LocalReceiptChanges.Add(withFirstClear, new(
+                deathKey,
+                System.Text.Json.JsonSerializer.Serialize(new { RunId = secondRunId, Dungeon = dummyDungeon.Id, Character = ch.Id, Actor = (ushort)1 }),
+                System.Text.Json.JsonSerializer.Serialize(new { Actor = (ushort)1, RoomCleared = true, DungeonCleared = true })) { NoAssetGrants = true });
+            var secondClearAssets = LocalStormWrathWeeklyRules.Attach(withDeath, secondRun, deathKey) with { Revision = withFirstClear.Revision + 1 };
+            var afterSecondClear = LocalAssetsRules.ProposedGameplayAccount(proposedAccount, withFirstClear, ch with { Revision = withFirstClear.Revision }, secondClearAssets);
+            Check.True(afterSecondClear.Adventure.StormWrathWeek?.Cleared.Contains(ch.Id) == true, "Second weekly clear after reset ticket must commit without receipt key collision");
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations = prevDisableFixed;
+        }
         return Task.CompletedTask;
     }
 }

@@ -89,7 +89,7 @@ public static class LocalCardUpgradeRules
         LocalItemRules.Validate(upgraded,debited,pending:true);
         ushort first = LocalItemRules.BagFirstSlot(target.Template), last = LocalItemRules.BagLastSlot(target,debited);
         int merge = rows.FindIndex(row => row.Location == 0 && row.Slot >= first && row.Slot <= last
-            && row.Count < LocalItemRules.StackCapacity(row.Template) && LocalItemRules.Stack(row, upgraded));
+            && row.Count < LocalItemRules.StackCapacity(row.Template) && LocalItemRules.CanReceiveStack(row, upgraded));
         if (merge >= 0)
         {
             var existing = rows[merge];

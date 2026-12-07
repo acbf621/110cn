@@ -13,7 +13,7 @@ internal static class LauncherUpdateSelfTest
     {
         string root=Path.Combine(Path.GetTempPath(),"hf100-launcher-update-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root,"files"));
-        string[] variables=["HF100_LAUNCHER_UPDATES_ROOT","HF100_CLIENT_UPDATES_ROOT","HF100_CLIENT_UPDATE_HTTP_BASE_URL","HF100_CLIENT_UPDATE_HTTP_PORT"];
+        string[] variables=["HF100_LAUNCHER_UPDATES_ROOT","HF100_CLIENT_UPDATES_ROOT","HF100_CLIENT_UPDATE_HTTP_BASE_URL","HF100_CLIENT_UPDATE_HTTP_PORT","HF100_GATEWAY_CLIENT110"];
         string?[] previous=variables.Select(Environment.GetEnvironmentVariable).ToArray();
         try
         {
@@ -21,6 +21,7 @@ internal static class LauncherUpdateSelfTest
             Environment.SetEnvironmentVariable(variables[1],Path.Combine(root,"resource-updates"));
             Environment.SetEnvironmentVariable(variables[2],null);
             Environment.SetEnvironmentVariable(variables[3],"7080");
+            Environment.SetEnvironmentVariable(variables[4],null);
             await using (var app=CreateApp())
             {
                 await app.StartAsync();using var client=Client(app);
@@ -109,6 +110,18 @@ internal static class LauncherUpdateSelfTest
             var context=new DefaultHttpContext();context.Request.Method="GET";context.Connection.LocalPort=7080;
             context.Request.Path="/api/v1/launcher/files/"+hash;
             if(ClientUpdateEndpoints.IsHttpBlobRequest(context,7080))throw new InvalidOperationException("Launcher download must not gain the HTTP resource-blob exception.");
+            Environment.SetEnvironmentVariable(variables[0],root);
+            Environment.SetEnvironmentVariable(variables[4],"true");
+            string manifest110=manifest.Replace("s9a1-100cn-v1","s9a1-110cn-v1");
+            await File.WriteAllTextAsync(manifestPath,manifest110);
+            await using (var app=CreateApp())
+            {
+                await app.StartAsync();using var client=Client(app);
+                await Status(client,"api/v1/launcher/manifest.json",HttpStatusCode.OK);
+                await File.WriteAllTextAsync(manifestPath,manifest);
+                await Status(client,"api/v1/launcher/manifest.json",HttpStatusCode.ServiceUnavailable);
+                await app.StopAsync();
+            }
             Console.WriteLine("Launcher update endpoint self-test passed (no MySQL).");
         }
         finally

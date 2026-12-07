@@ -5827,6 +5827,7 @@ public static class Client110LegionPreBakalModule
                 var basicLists = new List<Client110LegionRewardItem>?[4];
                 var additionalLists = new List<Client110LegionRewardItem>?[4];
                 byte[] noRewardFlags = [1, 1, 1, 1];
+                bool[] goldCardFlags = new bool[4];
 
                 foreach (var member in scope.OnlineMembers)
                 {
@@ -5853,24 +5854,33 @@ public static class Client110LegionPreBakalModule
                         grantItems.Add((id, cnt));
                         memberBasic.Add(new(id, cnt));
                     }
-                    void AddAdditional(uint id, uint cnt)
+                    void AddAdditional(uint id, uint cnt, ushort goldFlag = 0)
                     {
                         if (id == 0 || cnt == 0) return;
                         grantItems.Add((id, cnt));
-                        memberAdditional.Add(new(id, cnt));
+                        memberAdditional.Add(new(id, cnt, Field0C: goldFlag));
                     }
 
+                    // 基础材料写入 N2260 独立槽位 {0,1,6,10}（最多 4 项，避免踩入 {2..5,7..9} 合并槽被覆盖）
                     AddBasic(ItemIspinsSplitBreath, splitBreathCount);
                     if (fusedBreathCount > 0) AddBasic(ItemIspinsFusedBreath, fusedBreathCount);
-                    foreach (uint equipId in basicEquips)
-                        AddBasic(equipId, 1u);
                     AddBasic(ItemBeryl, berylCount);
                     AddBasic(ItemFlawlessCore, 100u);
 
-                    if (allFourCleared)
-                        AddAdditional(runtime.Catalog.Ispins.TotalRewardItemId, 1u);
+                    // 勇者光迹一关一个（全通 4 龙共 4 个）+ 定制史诗/融合贴膜放入 N2261 独立槽位并触发金牌(Field0C=1)
+                    AddAdditional(runtime.Catalog.Ispins.TotalRewardItemId, 1u);
+                    bool gotGoldItem = false;
+                    foreach (uint equipId in basicEquips)
+                    {
+                        AddAdditional(equipId, 1u, goldFlag: 1);
+                        gotGoldItem = true;
+                    }
                     foreach (uint equipId in additionalEquips)
-                        AddAdditional(equipId, 1u);
+                    {
+                        AddAdditional(equipId, 1u, goldFlag: 1);
+                        gotGoldItem = true;
+                    }
+                    goldCardFlags[slot] = gotGoldItem;
 
                     basicLists[slot] = memberBasic;
                     additionalLists[slot] = memberAdditional;
@@ -5891,6 +5901,8 @@ public static class Client110LegionPreBakalModule
                 FinalizeLegionPopupMatrices(
                     basicLists,
                     additionalLists,
+                    extraHasSeparatorHeader: true,
+                    goldCardFlags,
                     out var basicMatrix,
                     out var additionalMatrix,
                     out bool anyAdditional);
@@ -5994,6 +6006,7 @@ public static class Client110LegionPreBakalModule
                 var basicLists = new List<Client110LegionRewardItem>?[4];
                 var operLists = new List<Client110LegionRewardItem>?[4];
                 byte[] noRewardFlags = [1, 1, 1, 1];
+                bool[] goldCardFlags = new bool[4];
 
                 foreach (var member in scope.OnlineMembers)
                 {
@@ -6020,29 +6033,38 @@ public static class Client110LegionPreBakalModule
                         grantItems.Add((id, cnt));
                         memberBasic.Add(new(id, cnt));
                     }
-                    void AddOper(uint id, uint cnt)
+                    void AddOper(uint id, uint cnt, ushort goldFlag = 0)
                     {
                         if (id == 0 || cnt == 0) return;
                         grantItems.Add((id, cnt));
-                        memberOper.Add(new(id, cnt));
+                        memberOper.Add(new(id, cnt, Field0C: goldFlag));
                     }
 
-                    // 消除 Basic(N2260) 与 Oper(N2324) 双重塞入同一批奖励导致的 itemVector.size() > 7 越界 __fastfail：
-                    // 基础材料与常规史诗入 Basic，阶段专属璀璨迷雾/光迹/扭曲晶体/融合贴膜入 Oper；邮件 grantItems 100% 全额发放。
+                    // 基础材料写入 N2260 独立槽位 {0,1,6,10}（最多 4 项）；勇者光迹(一关一个)与高价值装备/晶体/贴膜写入 N2324
                     AddBasic(ItemCloisterHazyFragment, hazyCount);
-                    foreach (uint equipId in basicEquips)
-                        AddBasic(equipId, 1u);
+                    if (radiantCount > 0)
+                        AddBasic(ItemCloisterRadiantFragment, radiantCount);
                     AddBasic(ItemBeryl, berylCount);
                     AddBasic(ItemFlawlessCore, 200u);
 
-                    if (radiantCount > 0)
-                        AddOper(ItemCloisterRadiantFragment, radiantCount);
-                    if (tier.IsTranscendence || allThreeCleared)
-                        AddOper(ItemCloisterValorTrace, 1u);
+                    AddOper(ItemCloisterValorTrace, 1u);
+                    bool gotGoldItem = false;
                     if (tier.IsTranscendence && DeterministicDraw($"{memberSeed}:cube", 0, 10_000u) < 7_500u)
-                        AddOper(ItemWarpedCube, 1u);
+                    {
+                        AddOper(ItemWarpedCube, 1u, goldFlag: 1);
+                        gotGoldItem = true;
+                    }
+                    foreach (uint equipId in basicEquips)
+                    {
+                        AddOper(equipId, 1u, goldFlag: 1);
+                        gotGoldItem = true;
+                    }
                     foreach (uint equipId in additionalEquips)
-                        AddOper(equipId, 1u);
+                    {
+                        AddOper(equipId, 1u, goldFlag: 1);
+                        gotGoldItem = true;
+                    }
+                    goldCardFlags[slot] = gotGoldItem;
 
                     basicLists[slot] = memberBasic;
                     operLists[slot] = memberOper;
@@ -6063,6 +6085,8 @@ public static class Client110LegionPreBakalModule
                 FinalizeLegionPopupMatrices(
                     basicLists,
                     operLists,
+                    extraHasSeparatorHeader: false,
+                    goldCardFlags,
                     out var basicMatrix,
                     out var operMatrix,
                     out bool anyOper);
@@ -6151,6 +6175,7 @@ public static class Client110LegionPreBakalModule
                 var basicLists = new List<Client110LegionRewardItem>?[4];
                 var additionalLists = new List<Client110LegionRewardItem>?[4];
                 byte[] noRewardFlags = [1, 1, 1, 1];
+                bool[] goldCardFlags = new bool[4];
 
                 foreach (var member in scope.OnlineMembers)
                 {
@@ -6179,31 +6204,43 @@ public static class Client110LegionPreBakalModule
                         grantItems.Add((id, cnt));
                         memberBasic.Add(new(id, cnt));
                     }
-                    void AddAdditional(uint id, uint cnt)
+                    void AddAdditional(uint id, uint cnt, ushort goldFlag = 0)
                     {
                         if (id == 0 || cnt == 0) return;
                         grantItems.Add((id, cnt));
-                        memberAdditional.Add(new(id, cnt));
+                        memberAdditional.Add(new(id, cnt, Field0C: goldFlag));
                     }
 
+                    // 基础材料写入 N2260 独立槽位 {0,1,6,10}（按核心材料优先排序，若溢出则低价值材料让位给装备/贴膜/光迹，邮件仍 100% 全额发放）
                     AddBasic(ItemDuskySettledAura, settledAura);
                     if (floatingAura > 0) AddBasic(ItemDuskyFloatingAura, floatingAura);
-                    if (tier.IsLiberation && !allThreeCleared)
-                        AddBasic(runtime.Catalog.DuskyIsland.TotalRewardItemId, 1u);
-                    foreach (uint equipId in basicEquips)
-                        AddBasic(equipId, 1u);
                     AddBasic(ItemBeryl, berylCount);
                     AddBasic(ItemFlawlessCore, coreCount);
                     AddBasic(ItemDimFloatingStone, 10u);
 
-                    if (allThreeCleared)
+                    // 勇者光迹一关一个（全通 3 关共 3 个）+ 装备/定制/贴膜/制胜者奖章放入 N2261 独立槽位
+                    AddAdditional(runtime.Catalog.DuskyIsland.TotalRewardItemId, 1u);
+                    bool gotGoldItem = false;
+                    if (allThreeCleared && tier.IsLiberation)
                     {
-                        AddAdditional(runtime.Catalog.DuskyIsland.TotalRewardItemId, tier.IsLiberation ? 2u : 1u);
-                        if (tier.IsLiberation)
-                            AddAdditional(ItemDuskyVictorMedal, 1u);
+                        AddAdditional(ItemDuskyVictorMedal, 1u, goldFlag: 1);
+                        gotGoldItem = true;
+                    }
+                    foreach (uint equipId in basicEquips)
+                    {
+                        bool isHighValue = runtime.Catalog.EquipmentRewards.CustomEpics.Contains(equipId)
+                            || runtime.Catalog.EquipmentRewards.DuskyFusions.Contains(equipId)
+                            || tier.IsLiberation;
+                        AddAdditional(equipId, 1u, goldFlag: isHighValue ? (ushort)1 : (ushort)0);
+                        if (isHighValue)
+                            gotGoldItem = true;
                     }
                     foreach (uint equipId in additionalEquips)
-                        AddAdditional(equipId, 1u);
+                    {
+                        AddAdditional(equipId, 1u, goldFlag: 1);
+                        gotGoldItem = true;
+                    }
+                    goldCardFlags[slot] = gotGoldItem;
 
                     basicLists[slot] = memberBasic;
                     additionalLists[slot] = memberAdditional;
@@ -6216,7 +6253,7 @@ public static class Client110LegionPreBakalModule
                             ContentCode: "dusky_island",
                             MailSender: "幽暗岛",
                             MailTitle: tier.IsLiberation ? "幽暗岛因果毁灭通关奖励" : "幽暗岛作战通关奖励",
-                            MailBody: $"已完成幽暗岛阶段 {clearedPhase + 1}（{tier.Name}），请查收通关奖励。",
+                            MailBody: $"已完成幽暗岛阶段 {clearedPhase + 1}（{tier.Name}），请查收奖励。",
                             Items: grantItems.ToImmutable()));
                     }
                 }
@@ -6224,6 +6261,8 @@ public static class Client110LegionPreBakalModule
                 FinalizeLegionPopupMatrices(
                     basicLists,
                     additionalLists,
+                    extraHasSeparatorHeader: true,
+                    goldCardFlags,
                     out var basicMatrix,
                     out var additionalMatrix,
                     out bool anyAdditional);
@@ -6410,6 +6449,8 @@ public static class Client110LegionPreBakalModule
         private static void FinalizeLegionPopupMatrices(
             List<Client110LegionRewardItem>?[] basicLists,
             List<Client110LegionRewardItem>?[] extraLists,
+            bool extraHasSeparatorHeader,
+            ReadOnlySpan<bool> goldCardFlags,
             out IReadOnlyList<Client110LegionRewardItem>?[] basicMatrix,
             out IReadOnlyList<Client110LegionRewardItem>?[] extraMatrix,
             out bool hasAnyExtra)
@@ -6426,6 +6467,9 @@ public static class Client110LegionPreBakalModule
 
             basicMatrix = new IReadOnlyList<Client110LegionRewardItem>?[4];
             extraMatrix = new IReadOnlyList<Client110LegionRewardItem>?[4];
+            int[] independentSlots = Client110LegionPreBakalPackets.BasicIndependentSlotIndices; // {0, 1, 6, 10}
+            int maxExtraSlots = extraHasSeparatorHeader ? 10 : 5;
+
             for (int s = 0; s < 4; s++)
             {
                 var b = basicLists[s];
@@ -6435,29 +6479,53 @@ public static class Client110LegionPreBakalModule
 
                 b ??= [];
                 e ??= [];
-                // DNF.exe 0x1411b9eef + 0x1411bdc60 硬上限：
-                // N2260 对每个有奖励的槽位末尾自动追加 1 个 itemId==0 占位，而 iconVector 跳过 itemId==0 少 1 个元素；
-                // N2261/N2324 在 hasAnyExtra==true 时至多再追加 1 个分隔头元素。
-                // 一旦单槽位总元素数 > 7 进入 0x1411bdc60 滚动渲染，立即触发 iconVector 越界 __fastfail 闪退。
-                // 严格钳制视觉弹窗槽位（邮件实际奖励 grantItems 已在入队时全额保留，绝不删减）：
-                // - 无额外区：B <= 6 (6 + 1 <= 7)
-                // - 有额外区：E <= 4 且 B + E <= 5 (B + E + 2 <= 7)
+                // DNF.exe 0x1411c2be2 / 0x1411b9eef / 0x1411bdc60 / 0x1411badab 实证：
+                // 1) N2260 仅槽位 {0, 1, 6, 10} 为独立展示槽；槽位 {2..5, 7..9} 会被客户端合并覆盖为 1 个加成槽并错乱累加数量；
+                //    严禁写入合并槽后，N2260 精确产出 B (<=4) 个元素，不再产生多余的合并项。
+                // 2) N2261 (伊斯/幽暗岛) 在 hasAnyExtra==true 时会额外插入 1 个分隔头 (flag=1)，故安全总展示上限为 B + 1 + E <= 7 (即 B + E <= 6)；
+                //    N2324 (次元回廊) 不插分隔头，安全总展示上限为 B + E <= 7 (且 E <= 5)。
+                // 3) 优先保留全部额外区高价值奖励（光迹/史诗/定制/贴膜/晶体/奖章），剩余名额全给基础材料；邮件 grantItems 始终 100% 全额发放。
+                // 4) 金牌特效 (0x1411bdae0) 由 N2261/N2324 条目的 Field0C != 0 触发，且 0x1411badb5 循环覆写，故金牌时确保最后一项额外奖励 Field0C=1。
+                int maxTotalItems = hasAnyExtra && extraHasSeparatorHeader ? 6 : 7;
                 if (!hasAnyExtra)
                 {
-                    if (b.Count > 6)
-                        b.RemoveRange(6, b.Count - 6);
+                    if (b.Count > independentSlots.Length)
+                        b.RemoveRange(independentSlots.Length, b.Count - independentSlots.Length);
                     e.Clear();
                 }
                 else
                 {
-                    if (e.Count > 4)
-                        e.RemoveRange(4, e.Count - 4);
-                    int maxBasic = Math.Max(1, 5 - e.Count);
-                    if (b.Count > maxBasic)
-                        b.RemoveRange(maxBasic, b.Count - maxBasic);
+                    int extraCap = Math.Min(maxExtraSlots, maxTotalItems - 1);
+                    if (e.Count > extraCap)
+                    {
+                        // 优先保留尾部高价值装备/贴膜/奖章，必要时保留第 0 项光迹 + 尾部高价值项
+                        var kept = new List<Client110LegionRewardItem>(extraCap);
+                        kept.Add(e[0]);
+                        int tailCount = extraCap - 1;
+                        kept.AddRange(e.GetRange(e.Count - tailCount, tailCount));
+                        e = kept;
+                    }
+
+                    int basicCap = Math.Clamp(maxTotalItems - e.Count, 1, independentSlots.Length);
+                    if (b.Count > basicCap)
+                        b.RemoveRange(basicCap, b.Count - basicCap);
+
+                    bool isGold = s < goldCardFlags.Length && goldCardFlags[s];
+                    if (isGold && e.Count > 0)
+                    {
+                        // 保证最后一项可见额外奖励带 Field0C=1，避免被 0x1411badb5 后续项覆写回 0
+                        e[^1] = e[^1] with { Field0C = 1 };
+                    }
                 }
 
-                basicMatrix[s] = b.ToArray();
+                // 精确映射到 N2260 的 11 槽数组，仅填独立槽位 {0, 1, 6, 10}
+                var sparseBasic = new Client110LegionRewardItem[11];
+                for (int i = 0; i < sparseBasic.Length; i++)
+                    sparseBasic[i] = Client110LegionRewardItem.Empty;
+                for (int i = 0; i < b.Count && i < independentSlots.Length; i++)
+                    sparseBasic[independentSlots[i]] = b[i];
+
+                basicMatrix[s] = sparseBasic;
                 extraMatrix[s] = e.ToArray();
             }
         }

@@ -26,6 +26,7 @@ internal static class Client110CloudAuditBatch6Tests
         yield return ("P1-9c C22 sale codec allows 110CN emblems and list=7 pet items while preserving 100-cap contract", MultiListSaleAndEmblems);
         yield return ("P1-9d C18 discard encodes non-zero list in ACK18 and removes list=7 SpecialAssets through validation", SpecialListDiscardAndAck18List);
         yield return ("P2-10 C267/C268/C269+N251/N252 item lock lifecycle, C47 (11B) drop, and C338 (9B) limit cube wire & state machine", ItemLockDropAndLimitCubeEndToEnd);
+        yield return ("P2-11 Locked/sort-locked stackable materials stack incoming grants and mail while preserving lock state", LockedMaterialAcquisitionStacksAndPreservesLocks);
         yield return ("Real 110CN Script.pvf integration: coupons non-empty, 6 WhiteSea warps non-empty, communicator 10312154 ready", RealClient110PvfVerification);
     }
 
@@ -584,6 +585,152 @@ internal static class Client110CloudAuditBatch6Tests
         Check.Equal(((byte)7, (ushort)162), unlockedSlots[0]);
         Check.True(!expiredChar.Gameplay.SpecialAssets.Items[0].Attributes.Locked);
         LocalAssetsRules.ValidateGameplayPlan(acc5, assets5, expiredChar, expiredAssets);
+        return Task.CompletedTask;
+    }
+
+    private static Task LockedMaterialAcquisitionStacksAndPreservesLocks()
+    {
+        var matTpl = StackableTemplate(10332475, first: 121, last: 176, stackLimit: 100);
+        var account = CreateAccount();
+        long t0 = 1796500000;
+
+        // 1. 物品安全锁（含解锁倒计时）+ 整理锁双锁材料，再次获取自动堆叠且保留原锁
+        var rawSortLocked = new byte[119];
+        rawSortLocked[LocalInventorySortRules.Client110BagSortLockOffset] = 1;
+        var lockedMat = new LocalItemAsset(
+            Guid.NewGuid(),
+            matTpl,
+            Count: 25,
+            Location: 0,
+            Slot: 125,
+            Attributes: new LocalItemAttributes(0, 0, Locked: true) { UnlockAt = t0 + 60 },
+            Raw119: rawSortLocked.ToImmutableArray(),
+            Detail: []);
+        var before = new LocalAssetsSnapshot(account.OwnerGuid, account.Epoch, account.Selected!.Id, 1, [])
+        {
+            Items = [lockedMat],
+            BagExpansion = 24,
+            AccountRevision = 1
+        };
+
+        var grant1 = new LocalAssetGrant(matTpl, 30, new LocalItemAttributes(0, 0));
+        var after1 = LocalAssetMutations.PlanGrant(account, before, grant1);
+        LocalAssetsRules.ValidateGameplayPlan(account, before, account.Selected!, after1);
+        var rows1 = LocalItemRules.All(after1);
+        Check.Equal(1, rows1.Length);
+        Check.Equal(lockedMat.InstanceId, rows1[0].InstanceId);
+        Check.Equal((ushort)125, rows1[0].Slot);
+        Check.Equal(55u, rows1[0].Count);
+        Check.True(rows1[0].Attributes.Locked);
+        Check.Equal(t0 + 60, rows1[0].Attributes.UnlockAt);
+        Check.Equal((byte)1, rows1[0].Raw119[LocalInventorySortRules.Client110BagSortLockOffset]);
+
+        // 2. 溢出单格上限时，原锁格补满 100，溢出部分落入新空格且不带锁
+        var acc2 = LocalAssetsRules.ProposedGameplayAccount(account, before, account.Selected!, after1);
+        var assets2 = after1 with { Revision = acc2.Selected!.Revision };
+        var after2 = LocalAssetMutations.PlanGrant(acc2, assets2, new LocalAssetGrant(matTpl, 60, new LocalItemAttributes(0, 0)));
+        LocalAssetsRules.ValidateGameplayPlan(acc2, assets2, acc2.Selected!, after2);
+        var rows2 = LocalItemRules.All(after2).OrderBy(r => r.Slot).ToArray();
+        Check.Equal(2, rows2.Length);
+        var origRow = rows2.Single(r => r.InstanceId == lockedMat.InstanceId);
+        var spillRow = rows2.Single(r => r.InstanceId != lockedMat.InstanceId);
+        Check.Equal(100u, origRow.Count);
+        Check.True(origRow.Attributes.Locked);
+        Check.Equal((byte)1, origRow.Raw119[LocalInventorySortRules.Client110BagSortLockOffset]);
+        Check.Equal(15u, spillRow.Count);
+        Check.True(!spillRow.Attributes.Locked);
+        Check.Equal((byte)0, spillRow.Raw119[LocalInventorySortRules.Client110BagSortLockOffset]);
+
+        // 3. 满包状态下有未满的加锁材料，再次获取不超过余量时可成功堆叠不报满包
+        var fillerTpl = StackableTemplate(10332499, first: 121, last: 176, stackLimit: 100);
+        var fullItems = new List<LocalItemAsset> { lockedMat };
+        for (ushort s = 121; s <= 176; s++)
+        {
+            if (s == lockedMat.Slot) continue;
+            fullItems.Add(StackableAsset(fillerTpl, 0, s, 1));
+        }
+        var fullBagBefore = before with { Items = fullItems.ToImmutableArray() };
+        var fullBagAfter = LocalAssetMutations.PlanGrant(account, fullBagBefore, new LocalAssetGrant(matTpl, 10, new LocalItemAttributes(0, 0)));
+        LocalAssetsRules.ValidateGameplayPlan(account, fullBagBefore, account.Selected!, fullBagAfter);
+        Check.Equal(35u, LocalItemRules.All(fullBagAfter).Single(r => r.InstanceId == lockedMat.InstanceId).Count);
+
+        // 4. 不同期限的同款材料严格不混叠
+        var timedTpl = new LocalItemTemplate(10332476, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 100, 0, 1, ushort.MaxValue, SampleHash)
+        {
+            PvfGiftItem = true,
+            RelativeLifetimeSeconds = 86400
+        };
+        var rawExp1 = new byte[119];
+        BinaryPrimitives.WriteInt32LittleEndian(rawExp1.AsSpan(56, 4), (int)(t0 + 1000));
+        var lockedTimed = new LocalItemAsset(
+            Guid.NewGuid(), timedTpl, 5, 0, 121,
+            new LocalItemAttributes(0, 0, ExpiresAt: (int)(t0 + 1000), Locked: true),
+            rawExp1.ToImmutableArray(), []);
+        var rawExp2 = new byte[119];
+        BinaryPrimitives.WriteInt32LittleEndian(rawExp2.AsSpan(56, 4), (int)(t0 + 5000));
+        var timedBefore = before with { Items = [lockedTimed] };
+        var timedAfter = LocalAssetMutations.PlanGrant(account, timedBefore,
+            new LocalAssetGrant(timedTpl, 3, new LocalItemAttributes(0, 0, ExpiresAt: (int)(t0 + 5000)), rawExp2.ToImmutableArray()));
+        LocalAssetsRules.ValidateGameplayPlan(account, timedBefore, account.Selected!, timedAfter);
+        Check.Equal(2, LocalItemRules.All(timedAfter).Length);
+
+        // 5. 邮件附件领取：未加锁附件自动堆叠进背包中已加安全锁+整理锁的同款材料并通过完整邮件校验
+        var mailAsset = StackableAsset(matTpl, 0, 121, 12);
+        var mail = new LocalMail(
+            MailId: 9001,
+            DeliveryKey: "test-locked-stack-mail:1",
+            Fingerprint: SampleHash,
+            Sender: "System",
+            Title: "Reward",
+            Body: "Stack into locked",
+            Gold: 0,
+            Created: (uint)t0,
+            Attachments: [new LocalMailAttachment(ClaimId: 1, Asset: mailAsset, Claimed: false)],
+            Read: false,
+            Saved: false,
+            Deleted: false,
+            GoldClaimed: true);
+        var mailChar = account.Selected! with
+        {
+            Gameplay = account.Selected.Gameplay with
+            {
+                Mailbox = new LocalMailboxState(
+                    [mail],
+                    ImmutableDictionary<string, LocalMailDeliveryReceipt>.Empty.Add(
+                        mail.DeliveryKey, new LocalMailDeliveryReceipt(mail.Fingerprint, mail.MailId)))
+            }
+        };
+        var mailAccount = account with { Characters = [mailChar], Selected = mailChar };
+        var (mailAfterAssets, targets) = LocalAssetMutations.PlanMailTransfer(mailAccount, before, mailAsset);
+        Check.Equal(1, targets.Length);
+        Check.Equal(lockedMat.InstanceId, targets[0].InstanceId);
+        Check.Equal(12u, targets[0].Count);
+        var claimedMail = mail with { Read = true, Attachments = [mail.Attachments[0] with { Claimed = true }] };
+        var claimedChar = mailChar with
+        {
+            Gameplay = mailChar.Gameplay with
+            {
+                Mailbox = mailChar.Gameplay.Mailbox with
+                {
+                    Mails = [claimedMail],
+                    ClaimTransfers = ImmutableDictionary<long, LocalMailTransferReceipt>.Empty.Add(
+                        1, new LocalMailTransferReceipt(1, mailAsset, targets))
+                }
+            }
+        };
+        LocalAssetsRules.ValidateGameplayPlan(mailAccount, before, claimedChar, mailAfterAssets);
+        var mergedMailRow = LocalItemRules.All(mailAfterAssets).Single();
+        Check.Equal(37u, mergedMailRow.Count);
+        Check.True(mergedMailRow.Attributes.Locked);
+        Check.Equal((byte)1, mergedMailRow.Raw119[LocalInventorySortRules.Client110BagSortLockOffset]);
+
+        // 6. 特殊保留资产（非 SupportedNew，带 Detail）即使加锁仍严格禁止被增发复制
+        var specialLocked = lockedMat with { Detail = [1, 2, 3] };
+        var specialBefore = before with { Items = [specialLocked] };
+        var forgedAfter = specialBefore with { Items = [specialLocked with { Count = specialLocked.Count + 1 }] };
+        Check.Throws<InvalidDataException>(() =>
+            LocalAssetsRules.ValidateGameplayPlan(account, specialBefore, account.Selected!, forgedAfter));
+
         return Task.CompletedTask;
     }
 

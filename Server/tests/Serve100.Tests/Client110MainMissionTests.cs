@@ -17,6 +17,7 @@ public static class Client110MainMissionTests
         yield return ("110CN Main Mission counts advanced clears separately from special dungeon clears", AdvancedClearClassification);
         yield return ("110CN Main Mission qualifies rare kills from native monster metadata", RareMonsterClassification);
         yield return ("110CN Main Mission republishes stored progress on claim rejection", ClaimRejectionRefresh);
+        yield return ("110CN Main Mission chat, common inventory, special lobby, fame upgrade and hash migration", Client110Repairs);
         if (mySql) yield return ("MySQL C1981 disassembly, claim, rollback, character switch and return 219/220", NativeClaims);
     }
 
@@ -77,7 +78,7 @@ public static class Client110MainMissionTests
             Check.Bytes(Client110MainMissionPackets.Ack(2, 4), frames.Single(frame => frame.Opcode == 1981).Body);
             var weekly = frames.Single(frame => frame.Opcode == Client110MainMissionPackets.WeeklyNotice).Body;
             Check.Equal(50, BinaryPrimitives.ReadInt32LittleEndian(weekly));
-            Check.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(weekly.AsSpan(45)));
+            Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(weekly.AsSpan(45)));
         }
     }
 
@@ -162,17 +163,169 @@ public static class Client110MainMissionTests
         bad[23] = 1;
         Check.Throws<ProtocolException>(() => Client110MainMissionPackets.Read(bad));
         Check.Bytes(Convert.FromHexString("01010000000000000000000000"), Client110MainMissionPackets.Ack(1, 0));
-        var daily = Client110MainMissionPackets.Daily(12, 1, 50, 4, 1, 0, 2, [new(2, 2148, 3, true)]);
+        var daily = Client110MainMissionPackets.Daily(12, 1, 50, 4, 1, 0, 2, [new(2, 2148, 3, true, RestBonus: true), new(1, 832, 2, true, RestBonus: false)]);
         Check.Equal(182, daily.Length);
         Check.Equal(2148, BinaryPrimitives.ReadInt32LittleEndian(daily.AsSpan(102)));
         Check.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(daily.AsSpan(106)));
         Check.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(daily.AsSpan(138)));
+        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(daily.AsSpan(98)));
         Check.Equal(-1, BinaryPrimitives.ReadInt32LittleEndian(daily.AsSpan(22)));
+        using var crypto = new Client110PacketCrypto(Enumerable.Range(0, LocalChannelInformationPackets.CodecMaterialLength).Select(i => (byte)((i * 7 + 3) & 0xFF)).ToArray());
+        var encoded1981 = Client110PacketCodec.EncodeGameC2S(1, 1981, 9, Request(3, 1)[..21], crypto);
+        var decoded1981 = Client110PacketCodec.DecodeGameC2S(encoded1981, crypto);
+        Check.Equal(21, decoded1981.Body.Length);
+        Check.Equal(new Client110MainMissionRequest(3, 1), Client110MainMissionPackets.Read(decoded1981.Body));
         var weekly = Client110MainMissionPackets.Weekly(200, 1, true, [new(0, 0, 1, false)]);
         Check.Equal(169, weekly.Length);
         Check.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(weekly.AsSpan(9)));
         Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(weekly.AsSpan(13)));
         return Task.CompletedTask;
+    }
+
+    private static async Task Client110Repairs()
+    {
+        string hash = new('A', 64);
+        var commonTemplate = new LocalItemTemplate(10345205, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 99999, 0, 1,
+            ushort.MaxValue, hash) { AccountCommonInventory = true };
+        var bagTemplate = new LocalItemTemplate(10350495, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 99999, 0, 1,
+            ushort.MaxValue, hash);
+
+        // 1. Noblesse Code final boss (400001978 / 100003315) satisfies 100003294 mission, and GaeBolg 100003325 satisfies HigherClear.
+        var noblesseMission = new Client110MainMissionDefinition(44, 2, 110, 0, Client110MainMissionGoal.DungeonClear, 1, [100003220, 100003221, 100003294], 50, []);
+        var higherMission = new Client110MainMissionDefinition(66, 3, 110, 0, Client110MainMissionGoal.HigherClear, 2, [], 50, []);
+        var properLow = new Client110MainMissionDefinition(168, 0, 100, 0, Client110MainMissionGoal.ProperClear, 4, [], 50, []) { Variant = 160 };
+        var properHigh = new Client110MainMissionDefinition(172, 0, 110, 45142, Client110MainMissionGoal.ProperClear, 2, [], 50, [new(commonTemplate, 5, new(1, 0))]) { Variant = 160 };
+        var chatNormal = new Client110MainMissionDefinition(2092, 2, 100, 0, Client110MainMissionGoal.NormalChat, 1, [], 50, [new(commonTemplate, 2, new(1, 0)), new(bagTemplate, 1, new(1, 0))]) { Variant = 2080 };
+        var chatGuild = new Client110MainMissionDefinition(2052, 2, 100, 0, Client110MainMissionGoal.GuildChat, 1, [], 50, []) { Variant = 2040 };
+        var weeklyLow = new Client110MainMissionDefinition(40, 2, 100, 0, Client110MainMissionGoal.ProperClear, 8, [], 50, []) { Variant = 40, AccountFame = true };
+        var weeklyHigh = new Client110MainMissionDefinition(45, 2, 110, 36132, Client110MainMissionGoal.DungeonClear, 1, [100003305], 50, []) { Variant = 40, AccountFame = true };
+        var catalog = new Client110MainMissionCatalog(
+            [properLow, properHigh, chatNormal, chatGuild],
+            [noblesseMission, higherMission, weeklyLow, weeklyHigh],
+            [100003305, 100003306, 400001978, 100003325],
+            [..LocalDungeonCatalog.Client110MainMissionAdvancedCompletions],
+            1, [], "hash-v1")
+        {
+            DailyTiers =
+            [
+                new(0, 110, 45142, ImmutableSortedDictionary<int, ImmutableArray<LocalAssetGrant>>.Empty.Add(0, [new(commonTemplate, 1, new(1, 0))])),
+                new(10, 100, 0, ImmutableSortedDictionary<int, ImmutableArray<LocalAssetGrant>>.Empty.Add(0, [new(commonTemplate, 2, new(1, 0))]))
+            ],
+            WeeklyTiers =
+            [
+                new(0, 100, 36132, ImmutableSortedDictionary<int, ImmutableArray<LocalAssetGrant>>.Empty.Add(200, [new(commonTemplate, 1, new(1, 0))])),
+                new(1, 100, 0, ImmutableSortedDictionary<int, ImmutableArray<LocalAssetGrant>>.Empty.Add(200, [new(bagTemplate, 1, new(1, 0))]))
+            ]
+        };
+
+        var dungeonState = new Client110MainMissionState(1, 1, catalog.ResourceHash, [new(0, 172)], [new(2, 44), new(3, 66)]);
+        var afterNoblesse = Client110MainMissionRules.Observe(dungeonState, catalog, Client110MainMissionGoal.DungeonClear, 400001978);
+        Check.Equal(1, afterNoblesse.Weekly.Single(r => r.Id == 44).Progress);
+        Check.Equal(1, afterNoblesse.Weekly.Single(r => r.Id == 66).Progress);
+        Check.Equal(1, afterNoblesse.Daily.Single(r => r.Id == 172).Progress);
+        var afterGaeBolg = Client110MainMissionRules.Observe(afterNoblesse, catalog, Client110MainMissionGoal.DungeonClear, 100003325);
+        Check.Equal(2, afterGaeBolg.Weekly.Single(r => r.Id == 66).Progress);
+        Check.Equal(2, afterGaeBolg.Daily.Single(r => r.Id == 172).Progress);
+
+        // 2. Fame upgrade from 0 -> 50000 when untouched, freeze once progressed, and smooth ResourceHash migration.
+        long now = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        var freshZero = Client110MainMissionRules.Refresh(null, catalog, 110, 0, now, 77, accountFame: 0);
+        Check.Equal(10, freshZero.DailyTier);
+        Check.Equal(1, freshZero.WeeklyTier);
+        Check.Equal(0u, freshZero.AccountFame);
+        Check.Equal(168, freshZero.Daily.Single(r => r.Slot == 0).Id);
+        var upgraded = Client110MainMissionRules.Refresh(freshZero, catalog, 110, 50000, now, 77, accountFame: 50000, allowFameUpgrade: true);
+        Check.Equal(0, upgraded.DailyTier);
+        Check.Equal(0, upgraded.WeeklyTier);
+        Check.Equal(50000u, upgraded.AccountFame);
+        Check.Equal(172, upgraded.Daily.Single(r => r.Slot == 0).Id);
+        var progressedLow = Client110MainMissionRules.Observe(freshZero, catalog, Client110MainMissionGoal.DungeonClear, 100003305);
+        var keptAfterProgress = Client110MainMissionRules.Refresh(progressedLow, catalog, 110, 50000, now, 77, accountFame: 50000, allowFameUpgrade: true);
+        Check.Equal(10, keptAfterProgress.DailyTier);
+        Check.Equal(1, keptAfterProgress.Daily.Single(r => r.Slot == 0).Progress);
+        var migratedCatalog = catalog with { ResourceHash = "hash-v2" };
+        var migrated = Client110MainMissionRules.Refresh(progressedLow, migratedCatalog, 110, 0, now, 77, accountFame: 0);
+        Check.Equal("hash-v2", migrated.ResourceHash);
+        Check.Equal(1, migrated.Daily.Single(r => r.Slot == 0).Progress);
+
+        // 3. 110CN chat outcomes (C17 kind=3, C17 guild, C416 kind=3/6) + ignore party chat kind=2.
+        var chatOps = new List<Client110MainMissionOperation>();
+        var selected = new LocalCharacter(1, 0, "ChatHero", 0, 110, 1, 1,
+            new(ImmutableDictionary<string, long>.Empty), 38, 1, 500, 200, 0, 0, hash);
+        selected = selected with { Gameplay = selected.Gameplay with { Initialized = true } };
+        await using var chatSession = new GameSession(16, new SeedExecutor((request, acc) =>
+        {
+            chatOps.Add(request.Operation);
+            return new(true, freshZero, acc);
+        }));
+        var townAccount = new LocalAccountSnapshot("local", chatSession.Id, 1, LocalEntryPhase.TownReady, [selected], selected);
+        await chatSession.SubmitAsync(new Seed(townAccount, new LocalAssetsSnapshot(chatSession.Id, 1, selected.Id, selected.Revision, [])));
+        var chatFrames = new List<WirePacket>();
+        var chatCtx = new RouteContext(chatSession, (frame, _) =>
+        {
+            chatFrames.Add(PacketCodec.Decode(frame, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+
+        async Task RunChat(ushort opcode, byte kind, string outcome)
+        {
+            var wrapped = Client110MainMissionModule.AfterAction(new StaticHandler(new(outcome)), catalog);
+            await wrapped.HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode, 1, false, [kind], []), chatCtx, default);
+        }
+        await RunChat(LocalChatPackets.Opcode, 2, "Client110ChatDelivered");
+        await RunChat(LocalChatPackets.Opcode, 3, "Client110ChatDelivered");
+        await RunChat(LocalChatPackets.Opcode, 6, "Client110GuildChatDelivered");
+        await RunChat(LocalChatPackets.LinkedOpcode, 3, "Client110LinkedChatDelivered");
+        await RunChat(LocalChatPackets.LinkedOpcode, 6, "Client110LinkedChatDelivered");
+        Check.True(chatOps.SequenceEqual([
+            Client110MainMissionOperation.AcceptedNormalChat,
+            Client110MainMissionOperation.AcceptedGuildChat,
+            Client110MainMissionOperation.AcceptedNormalChat,
+            Client110MainMissionOperation.AcceptedGuildChat
+        ]), $"Unexpected chat ops: {string.Join(',', chatOps)}");
+
+        // 4. Special lobby (ch88 GaeBolg, Phase == Selected) allows CanOperate + C1981 claim emits N14(0) + N14(45) without full N13(0).
+        var specialChannel = new LocalChannelState(LocalChannelKind.SpecialLobby, Ready: true, Position: new(170, 0, 500, 200, 0))
+        {
+            SpecialChannelId = 88,
+            SelectionGeneration = 1,
+            RelaxedClient110Admission = true
+        };
+        var specialAccount = townAccount with { Phase = LocalEntryPhase.Selected };
+        Check.True(Client110MainMissionRules.CanOperate(specialAccount, specialChannel));
+        var beforeAssets = new LocalAssetsSnapshot(chatSession.Id, 1, selected.Id, selected.Revision, []);
+        var claimedPlan = Client110MainMissionPlans.Create(specialAccount, beforeAssets,
+            new(Client110MainMissionRules.DayAt(now), Client110MainMissionRules.WeekAt(now), catalog.ResourceHash, [new(2, 2092, 1)], []),
+            new(5, Client110MainMissionOperation.DailyClaim, 2), catalog, now, 99, 0, specialChannel);
+        Check.True(claimedPlan.Next.Daily.Single().Claimed);
+        Check.True(!claimedPlan.Next.Daily.Single().RestBonus);
+        Check.True(LocalItemRules.All(claimedPlan.Assets).Any(r => r.Location == LocalItemRules.CommonInventoryLocation && r.Template.TemplateId == 10345205));
+        Check.True(LocalItemRules.All(claimedPlan.Assets).Any(r => r.Location == 0 && r.Template.TemplateId == 10350495));
+
+        await using var claimSession = new GameSession(16, new SeedExecutor((request, acc) =>
+            request.Operation == Client110MainMissionOperation.DailyClaim
+                ? new(true, claimedPlan.Next, acc, beforeAssets, claimedPlan.Assets)
+                : new(true, claimedPlan.Next, acc)));
+        await claimSession.SubmitAsync(new Seed(specialAccount, beforeAssets));
+        var claimFrames = new List<WirePacket>();
+        var claimCtx = new RouteContext(claimSession, (frame, _) =>
+        {
+            claimFrames.Add(PacketCodec.Decode(frame, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+        var claimHandler = Client110MainMissionModule.Handler(catalog, null);
+        var claimResult = await claimHandler.HandleAsync(
+            new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1981, 5, false, Request(1, 2)[..21], []), claimCtx, default);
+        Check.Equal("Client110MainMissionApplied", claimResult.Outcome);
+        Check.True(!claimFrames.Any(f => f.Opcode == 13 && f.Body.Length > 0 && f.Body[0] == 0), "MainMission claim must not emit full N13 ordinary bag");
+        Check.True(claimFrames.Any(f => f.Opcode == 14), "Expected N14 ordinary bag delta");
+        Check.True(claimFrames.Any(f => f.Opcode == 13 && f.Body.Length > 0 && f.Body[0] == LocalItemRules.CommonInventoryLocation), "Expected N13 common inventory (list=45) sync");
+    }
+
+    private sealed class StaticHandler(RouteResult result) : IFrameHandler
+    {
+        public ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+            => ValueTask.FromResult(result);
     }
 
     private static async Task NativeClaims()

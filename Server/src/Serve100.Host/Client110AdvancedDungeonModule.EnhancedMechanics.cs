@@ -98,6 +98,8 @@ public static partial class Client110AdvancedDungeonModule
         return null;
     }
 
+    private const ushort SemiRaidStartGateErrorCode = 0x155; // DNF.exe 0x5983fd0 / 0xe6fbf0 / 0x15df6a6 实证：触发原生 0x631 门槛失败弹窗
+
     private static byte[] BuildStartFailureAck(ushort opcode, ushort errorCode, int failedPartySlot = -1)
     {
         if (opcode == Client110AdvancedDungeonPackets.UnknownForestStartOpcode)
@@ -111,11 +113,19 @@ public static partial class Client110AdvancedDungeonModule
             }
             return Client110AdvancedDungeonPackets.AckUnknownForestStartFailure(errorCode, subErr, memberErrs);
         }
-        if (opcode is Client110AdvancedDungeonPackets.GaeBolgStartOpcode or Client110AdvancedDungeonPackets.NoblesseSemiStartOpcode)
+        // DNF.exe 实证：C1986(0x15df530) / C2007(0x1411160) / C2083(0xe563e0) / C2095 / C2129(0x5983e30) / C2131(0xe6fa60)
+        // 失败分支均固定读取 0x14(20B) 额外负载（总 23B），发 3B 会触发客户端 C217 报包错并吞掉拒绝提示。
+        if (opcode is Client110AdvancedDungeonPackets.MeisterStartOpcode
+            or Client110AdvancedDungeonPackets.DcodStartOpcode
+            or Client110AdvancedDungeonPackets.NoblesseSemiStartOpcode
+            or Client110AdvancedDungeonPackets.WhiteCloudValleyStartOpcode
+            or Client110AdvancedDungeonPackets.SolidarisStartOpcode
+            or Client110AdvancedDungeonPackets.GaeBolgStartOpcode)
         {
+            ushort semiErr = errorCode == 4 ? SemiRaidStartGateErrorCode : errorCode;
             return failedPartySlot >= 0
-                ? Client110AdvancedDungeonPackets.AckSemiRaidStartFailure(errorCode, failedSlots: [failedPartySlot])
-                : Client110AdvancedDungeonPackets.AckSemiRaidStartFailure(errorCode);
+                ? Client110AdvancedDungeonPackets.AckSemiRaidStartFailure(semiErr, failedSlots: [failedPartySlot])
+                : Client110AdvancedDungeonPackets.AckSemiRaidStartFailure(semiErr);
         }
         return Client110LegionPreBakalPackets.WrapClass1AckFailure(errorCode);
     }
@@ -583,15 +593,15 @@ public static partial class Client110AdvancedDungeonModule
         return changed;
     }
 
-    private static byte[] BuildSolidarisInfoLocked(CharacterState solState, int? stateOverride, uint now, uint? remainTimeOverride = null)
+    private static byte[] BuildSolidarisInfoLocked(CharacterState solState, int? stateOverride, uint now, uint? remainTimeOverride = null, uint subStateOverride = 0u)
     {
         int effectiveState = stateOverride ?? solState.SolidarisState;
-        uint remain = remainTimeOverride ?? (effectiveState is 3 or 4 or 7
+        uint remain = remainTimeOverride ?? (effectiveState is 3 or 4 or SemiRaidEndState or 7
             ? 0u
             : ComputeRemainingSeconds(solState.SolidarisStartedAtUnix, now, 1800u));
         return Client110AdvancedDungeonPackets.N2424SolidarisInfo(
             state: effectiveState,
-            subState: 0,
+            subState: subStateOverride,
             timeOrFlags: remain,
             paramA: 0,
             enterDeadlineTs: 0,
@@ -603,7 +613,7 @@ public static partial class Client110AdvancedDungeonModule
     }
 
     // -------------------------------------------------------------------------
-    // 6. 白云溪谷 / 毁坏的寂静城 / 索利达里斯 通关瞬间处理（state=3 + 即时发奖）
+    // 6. 白云溪谷 / 毁坏的寂静城 / 索利达里斯 通关瞬间处理（state=5, subState=1 + 即时发奖）
     // -------------------------------------------------------------------------
 
     private static async ValueTask HandleSimpleSemiRaidInDungeonProgressAsync(
@@ -637,12 +647,12 @@ public static partial class Client110AdvancedDungeonModule
                 }
                 clearSeq = state.DcodClearCounter;
                 enhancedMembers = [..state.DcodEnhancedMembers];
-                if (state.DcodState != 3 || state.Active == ActiveKind.Dcod)
+                if (state.DcodState != SemiRaidEndState || state.Active == ActiveKind.Dcod)
                 {
-                    state.DcodState = 3;
+                    state.DcodState = SemiRaidEndState;
                     state.Active = ActiveKind.None;
                     clearNotice = Client110AdvancedDungeonPackets.N2192DcodInfo(
-                        3, 0, 0, 0, 0, 0, state.DcodAttributes);
+                        SemiRaidEndState, SemiRaidClearSubState, 0, 0, 0, 0, state.DcodAttributes);
                 }
             }
 
@@ -688,12 +698,15 @@ public static partial class Client110AdvancedDungeonModule
                     shouldReward = true;
                 }
                 clearSeq = state.WcvClearCounter;
-                if (state.WcvState != 3 || state.Active == ActiveKind.WhiteCloudValley)
+                // DNF.exe 0x5984471 + 0x18493d0 + 0xe021d0 实证：
+                // state=3 会触发 0x4602f40 退图锁且 state∈{1,2,3,4,6} 均使 UI 0xa0 F10/F12 全灰；
+                // 必须下发 state=5, subState=1（跳过退图锁、执行 0x45e9fc0(1) 清理并立刻解锁 F12 返回城镇）。
+                if (state.WcvState != SemiRaidEndState || state.Active == ActiveKind.WhiteCloudValley)
                 {
-                    state.WcvState = 3;
+                    state.WcvState = SemiRaidEndState;
                     state.Active = ActiveKind.None;
                     clearNotice = Client110AdvancedDungeonPackets.N2422WhiteCloudValleyInfo(
-                        3, 0, 0, 0, state.WcvProgressScore, 0, 0,
+                        SemiRaidEndState, SemiRaidClearSubState, 0, 0, state.WcvProgressScore, 0, 0,
                         progressGauge: state.WcvProgressScore, difficulty: state.WcvDifficulty);
                 }
             }
@@ -754,19 +767,20 @@ public static partial class Client110AdvancedDungeonModule
 
                 if (afterRun.DungeonCleared)
                 {
-                    MarkSolidarisNodeClearedLocked(state, 0, 3);
-                    MarkSolidarisNodeClearedLocked(state, 0, 2);
+                    changed |= MarkSolidarisNodeClearedLocked(state, 0, 3);
+                    changed |= MarkSolidarisNodeClearedLocked(state, 0, 2);
                     if (!state.SolidarisRewardGranted)
                     {
                         state.SolidarisRewardGranted = true;
                         state.SolidarisClearCounter++;
                         shouldReward = true;
                     }
-                    if (state.SolidarisState != 3 || state.Active == ActiveKind.Solidaris)
+                    // 同白云溪谷：通关瞬间推 state=5, subState=1，绕过 state=3 退图锁并立刻解锁 UI 0xa0 F12 返回城镇。
+                    if (state.SolidarisState != SemiRaidEndState || state.Active == ActiveKind.Solidaris)
                     {
-                        state.SolidarisState = 3;
+                        state.SolidarisState = SemiRaidEndState;
                         state.Active = ActiveKind.None;
-                        liveNotice = BuildSolidarisInfoLocked(state, stateOverride: 3, now);
+                        liveNotice = BuildSolidarisInfoLocked(state, stateOverride: SemiRaidEndState, now, subStateOverride: SemiRaidClearSubState);
                     }
                 }
                 else if (changed && state.SolidarisState == 2)

@@ -235,7 +235,10 @@ public sealed class LocalPvfAncientHeroLuckyBoxCatalog:ILocalAncientHeroLuckyBox
     {
         try
         {
-            var parsed=LocalPvfGiftItemTemplates.Parse(id,false,text,hash);
+            string normalized=allowClient110Fallback?LocalPvfItemTemplates.NormalizeGmFields(text):text;
+            var parsed=allowClient110Fallback
+                ?LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(id,false,normalized,hash,null,isClient110:true)
+                :LocalPvfGiftItemTemplates.Parse(id,false,text,hash);
             if(parsed.Kind==LocalItemKind.Stackable&&LocalItemRules.ValidTemplate(parsed))return parsed;
         }
         catch(InvalidDataException)

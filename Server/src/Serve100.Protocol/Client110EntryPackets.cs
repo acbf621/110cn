@@ -865,14 +865,16 @@ public static class Client110EntryPackets
         catch (DecoderFallbackException) { return string.Empty; }
     }
 
-    // Native C5 producers: 12B standard (0x6f0b90) or 9B variant (0x420660); job <= 16 includes 110CN Archer.
+    // Native C5 producers: 12B standard (0x6f0b90 ordinary / 0x2eaeeb0 event create, may carry 1..7 zero bytes of 8B cipher-block padding => 12..19B)
+    // or 9B variant (0x420660); job <= 16 includes 110CN Archer.
+    // 12B+ options layout: [0..5]=0, [6]=0xFF, [7]=0, [8]=growType(0..5), [9]=eventCreateMode(0=ordinary, 1=Event368, 2=Event851+368), [10..]=0.
     public static bool IsSupportedCreateOptions(byte job, ReadOnlySpan<byte> options)
     {
         if (LocalEntryPackets.IsSupportedCreateOptions(job, options)) return true;
         return job <= MaximumJob && (
             options.IsEmpty
-            || options.Length == 12 && options[..8].SequenceEqual(new byte[] { 0, 0, 0, 0, 0, 0, 255, 0 })
-                && options[8] <= 5 && options[9..].IndexOfAnyExcept((byte)0) < 0
+            || options.Length is >= 12 and <= 19 && options[..8].SequenceEqual(new byte[] { 0, 0, 0, 0, 0, 0, 255, 0 })
+                && options[8] <= 5 && options[9] <= 2 && options[10..].IndexOfAnyExcept((byte)0) < 0
             || options.Length == 9
                 && options[3] == 0 && options[4] == 0 && options[5] == 255
                 && options[6] == 0 && options[7] == 0 && options[8] == 0);
@@ -883,8 +885,15 @@ public static class Client110EntryPackets
         if (LocalEntryPackets.IsSupportedCreateOptions(job, options))
             return LocalEntryPackets.ReadCreateGrowType(job, options);
         if (IsSupportedCreateOptions(job, options))
-            return options.Length == 12 ? options[8] : (byte)0;
+            return options.Length >= 12 ? options[8] : (byte)0;
         throw new ProtocolException("Unsupported 110CN character creation options");
+    }
+
+    public static byte ReadCreateEventMode(byte job, ReadOnlySpan<byte> options)
+    {
+        if (!IsSupportedCreateOptions(job, options))
+            throw new ProtocolException("Unsupported 110CN character creation options");
+        return options.Length >= 12 ? options[9] : (byte)0;
     }
 
     // Native C36 producers (0x3a3f87a / 0x58b92e9):

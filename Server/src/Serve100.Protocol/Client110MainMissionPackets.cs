@@ -3,11 +3,12 @@ using System.Buffers.Binary;
 namespace Serve100.Protocol;
 
 public readonly record struct Client110MainMissionRequest(int Operation, int Target);
-public readonly record struct Client110MainMissionView(int Slot, int Index, int Progress, bool Claimed);
+public readonly record struct Client110MainMissionView(int Slot, int Index, int Progress, bool Claimed, bool RestBonus = false);
 
 public static class Client110MainMissionPackets
 {
     public const ushort Command = 1981;
+    public const int RequestBytes = 21;
     public const ushort WeeklyNotice = 2172;
     public const ushort DailyNotice = 2173;
     public const ushort ResetDailyNotice = 2268;
@@ -46,7 +47,7 @@ public static class Client110MainMissionPackets
                 if (row.Slot != slot) continue;
                 index = row.Index;
                 progress = row.Progress;
-                status = row.Claimed ? 2 : 0;
+                status = row.Claimed ? (row.RestBonus ? 2 : 1) : 0;
                 break;
             }
             writer.I32(index).I32(progress).Raw(new byte[28]).I32(status);

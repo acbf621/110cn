@@ -181,7 +181,7 @@ public sealed partial class LocalExpertJobShopModule(ILocalSocialTransferStore s
     }
     private async ValueTask<RouteResult> CloseAsync(WirePacket packet,RouteContext context,CancellationToken token)
     {
-        LocalExpertJobShopPackets.ReadClose(packet.Body);
+        LocalExpertJobShopPackets.ReadClose(packet.Body,context.Client110Bridge);
         Require(context.NativeRequestIsNew!=false,"Profession stall close request was already consumed");
         await EndAsync(context,token);return new("LocalExpertJobShopClosed");
     }

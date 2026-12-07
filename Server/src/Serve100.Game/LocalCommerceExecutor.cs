@@ -676,14 +676,15 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                         var row=LocalItemRules.All(before).SingleOrDefault(a=>a.Location==0 && a.Slot==slot)??throw new InvalidDataException("Disassembly source is absent");
                         disassemblySource=LocalDisassemblySource.From(row);
                         if(row.Attributes.DisjointRestricted)throw new InvalidDataException("Acquired equipment forbids disassembly");
+                        if(row.Attributes.Amalgamation is not null)throw new InvalidDataException("Fused equipment must be separated before disassembly");
                         if(slot is <9 or >64 || row.Count!=1 || row.Template.Kind==LocalItemKind.Stackable
                             || !disassemblySource.SupportedUpgrade())
                             throw new InvalidDataException("Disassembly equipment upgrade state is unsupported");
                         if(!disassemblySource.MatchesCore())
                             throw new InvalidDataException("Disassembly equipment upgrade core is inconsistent");
                         consumes.Add(new(row.InstanceId,1,row));foreach(var reward in catalog.NpcDisassemblyRewards(row.Template.TemplateId))rewards[reward.Key]=checked(rewards.GetValueOrDefault(reward.Key)+reward.Value);
-                        if(row.Attributes.Epic110Options is {IsMistGear:true} && growth110?.PrepareStackableTemplate(10344903u) is {Kind:LocalItemKind.Stackable})
-                            rewards[10344903u]=checked(rewards.GetValueOrDefault(10344903u)+1u);
+                        if(LocalMistGearRules.IsPureMistGear(row) && growth110?.PrepareStackableTemplate(LocalMistGearRules.MistGearPartTemplateId) is {Kind:LocalItemKind.Stackable})
+                            rewards[LocalMistGearRules.MistGearPartTemplateId]=checked(rewards.GetValueOrDefault(LocalMistGearRules.MistGearPartTemplateId)+1u);
                         var collectedGameplay=LocalCustomOptionCollectionRules.CollectFromCustomEquipment(nextCharacter.Gameplay,row,growth110);
                         if(!ReferenceEquals(collectedGameplay,nextCharacter.Gameplay))
                             nextCharacter=nextCharacter with {Gameplay=collectedGameplay};

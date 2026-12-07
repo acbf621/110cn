@@ -92,7 +92,12 @@ public static class LocalExpertJobShopRules
                 var source=LocalExpertJobDisassemblyOperations.Plan(before,state,(short)slot,catalog,commerce,random,now,selfService:false);
                 debits.Add(source.Debit);
                 if(source.Debit.Expected is {} sourceItem)
+                {
                     buyerProfile=LocalCustomOptionCollectionRules.CollectFromCustomEquipment(buyerProfile,sourceItem,growth110);
+                    if(LocalMistGearRules.IsPureMistGear(sourceItem)
+                        && (templates.Get(LocalMistGearRules.MistGearPartTemplateId) ?? growth110?.PrepareStackableTemplate(LocalMistGearRules.MistGearPartTemplateId)) is {Kind:LocalItemKind.Stackable})
+                        products[LocalMistGearRules.MistGearPartTemplateId]=checked(products.GetValueOrDefault(LocalMistGearRules.MistGearPartTemplateId)+1u);
+                }
                 foreach(var item in source.Products)products[item.ItemId]=checked(products.GetValueOrDefault(item.ItemId)+item.Count);
                 state=state with {Durability=checked((ushort)(state.Durability-source.DurabilityLoss))};
                 experience=checked(experience+source.Experience);
@@ -117,7 +122,8 @@ public static class LocalExpertJobShopRules
         var output=products.OrderBy(pair=>pair.Key).Select(pair=>new LocalExpertJobMaterial(pair.Key,pair.Value)).ToImmutableArray();
         var grants=output.Select(product=>
         {
-            var template=templates.Get(product.ItemId)??throw new InvalidDataException("Expert shop output template is unavailable");
+            var template=templates.Get(product.ItemId) ?? growth110?.PrepareStackableTemplate(product.ItemId)
+                ?? throw new InvalidDataException("Expert shop output template is unavailable");
             if(template.TemplateId!=product.ItemId||template.AccountCommonInventory||LocalItemRules.BagLocation(template)!=0)
                 throw new InvalidDataException("Expert shop output must use ordinary inventory");
             return LocalGiftBoxRules.Grant(template,product.Count,at);

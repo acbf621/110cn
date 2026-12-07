@@ -73,3 +73,7 @@ Server/Data/*
 Server/Data/Pvf/*
 !Server/Data/Pvf/sk.dat
 !Server/Data/Pvf/Client100Profile.json
+
+# 110CN protocol-db build cache and generated jsonl exports
+Docs/110CN/protocol-db/.binary_scan_cache.json
+Docs/110CN/protocol-db/exports/

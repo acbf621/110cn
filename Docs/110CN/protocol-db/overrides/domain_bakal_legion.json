@@ -1386,12 +1386,12 @@
       "domain": "bakal_legion",
       "logical_len": "1772 (0x6ec)",
       "expects_ack": 0,
-      "client_rvas": ["0x11b8730", "0x11c27a0", "0x11b9eef", "0x11bdc60"],
+      "client_rvas": ["0x11b8730", "0x11c27a0", "0x11c2be2", "0x11b9eef", "0x11badab", "0x11baff0", "0x11bdae0", "0x11bdc60"],
       "server_status": "implemented",
       "server_handler": "Client110LegionPreBakalPackets.cs::Notice2260",
       "wire_layout": "ST_LEGION_REWARD_ITEM[4][11] (1760B, 每条40B: u32 itemId + u32 count + u32 f08 + u16 f0c + bytes[21] customOption + u8 pad + u16 f24 + u16 pad) + U64(clear_time_ms) + U8[4](no_reward_flag)",
-      "notes": "三军团共享。严重坑点(0x11b9eef + 0x11bdc60)：单名成员基础+额外展示元素总数严禁超过 7，否则进入滚动渲染立即触发 iconVector 越界 __fastfail 闪退。",
-      "verified_source": "spec-m0-legion-prebakal.json / Client110LegionPreBakalPackets.cs / Client110LegionPreBakalModule.cs"
+      "notes": "三军团共享。铁律1(0x11c2be2 位掩码0x443)：11槽中仅 {0,1,6,10} 为独立展示槽，其余 {2,3,4,5,7,8,9} 为加成合并槽(0x11c2f08 覆写itemId并累加count且多出1条合并项)，不同道具严禁写入合并槽！铁律2(0x11c2c53)：N2260 不读 Field0C(+0x0c) 永远清零，金牌触发必须通过 N2261/N2324 的 Field0C=1。铁律3(0x11b9eef + 0x11bdc60)：单名成员总展示元素严禁超过 7（N2261 带 1 分隔头故 B+E<=6，N2324 无分隔头故 B+E<=7），否则进滚动渲染触发 __fastfail。",
+      "verified_source": "DNF.exe 0x11c27a0 / 0x11c2be2 / 0x11badab / 0x11baff0 / 0x11bdae0 + Client110LegionPreBakalPackets.cs + Client110LegionPreBakalModule.cs"
     },
     {
       "transport": "game",
@@ -1402,12 +1402,12 @@
       "domain": "bakal_legion",
       "logical_len": "1605 (0x645)",
       "expects_ack": 0,
-      "client_rvas": ["0x11b8660", "0x11c20b0"],
+      "client_rvas": ["0x11b8660", "0x11c20b0", "0x11c2368"],
       "server_status": "implemented",
       "server_handler": "Client110LegionPreBakalPackets.cs::Notice2261",
       "wire_layout": "U8(has_additional_reward) + ST_LEGION_REWARD_ITEM[4][10] (1600B) + U8[4](no_reward_flag) [1605B]",
-      "notes": "has_additional_reward != 1 时客户端直接跳过不渲染额外奖励。",
-      "verified_source": "spec-m0-legion-prebakal.json / Client110LegionPreBakalPackets.cs"
+      "notes": "has_additional_reward != 1 时跳过；为 1 时先插 1 条 flag=1 分隔头，再逐条独立读取 10 槽含 Field0C(+0x0c -> +0x34)。金牌铁律(0x11badab..0x11badb5 -> 0x11baff0 -> 0x11bdae0)：客户端循环覆写 isGold = (item.Field0C != 0)，因此出融合贴膜/定制史诗/奖章/扭曲晶体等金牌奖励时须确保最后一项展示条目的 Field0C=1。",
+      "verified_source": "DNF.exe 0x11c20b0 / 0x11c2368 / 0x11badab / 0x11baff0 / 0x11bdae0 + Client110LegionPreBakalPackets.cs + Client110LegionPreBakalModule.cs"
     },
     {
       "transport": "game",

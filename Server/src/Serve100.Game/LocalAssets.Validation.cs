@@ -189,7 +189,7 @@ public static partial class LocalAssetsRules
         }
         if(increased.Count>0)
         {
-            foreach(var old in original.Values.Where(row=>!LocalItemRules.SupportedNew(row)&&!LocalExpertJobProductRules.SupportedBead(row,expertJobBeads)))
+            foreach(var old in original.Values.Where(row=>!LocalItemRules.SupportedNew(LocalItemLockRules.WithoutItemLock(row))&&!LocalExpertJobProductRules.SupportedBead(row,expertJobBeads)))
                 if(increased.Any(row=>QuantityCompatible(old,row))
                     &&future.Where(row=>QuantityCompatible(old,row)).Sum(row=>(long)row.Count)>original.Values.Where(row=>QuantityCompatible(old,row)).Sum(row=>(long)row.Count))
                     throw new InvalidDataException("A preserved special asset cannot be duplicated by a new grant or stack split");
@@ -283,8 +283,8 @@ public static partial class LocalAssetsRules
                     if(row is null || row.Location!=expectedLocation || row.Slot!=target.Slot
                         || LocalWeiyangAssetRules.IsWeiyang(receipt.Source.Template)
                             && (row.Slot<LocalWeiyangAssetRules.FirstBagSlot(receipt.Source.Template)||row.Slot>LocalWeiyangAssetRules.LastBagSlot(receipt.Source.Template))
-                        ||!(target.InstanceId==receipt.Source.InstanceId?Frozen(receipt.Source,row):LocalItemRules.Stack(receipt.Source,row))
-                        || target.InstanceId!=receipt.Source.InstanceId && !(old is not null && LocalItemRules.Stack(old,receipt.Source) || batchTarget)
+                        ||!(target.InstanceId==receipt.Source.InstanceId?Frozen(receipt.Source,row):LocalItemRules.CanReceiveStack(row,receipt.Source))
+                        || target.InstanceId!=receipt.Source.InstanceId && !(old is not null && LocalItemRules.CanReceiveStack(old,receipt.Source) || batchTarget)
                         || target.InstanceId==receipt.Source.InstanceId && old is not null)
                         throw new InvalidDataException("Mail transfer target is not an exact existing stack or the retained source identity");
                 }

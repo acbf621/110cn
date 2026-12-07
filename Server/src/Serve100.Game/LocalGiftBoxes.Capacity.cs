@@ -136,7 +136,7 @@ public static partial class LocalGiftBoxRules
                     // Different creation policies cannot coexist in the one native shared slot.
                     if(!sharedSeen.Add(sharedSlot))throw CapacityError("Gift random shared material creation variants cannot share the fixed slot");
                     var current=remaining.SingleOrDefault(row=>row.Location==0 && row.Slot==sharedSlot);
-                    if(current is not null && !LocalItemRules.Stack(current,sample))
+                    if(current is not null && !LocalItemRules.CanReceiveStack(current,sample))
                         throw new InvalidDataException("Gift reward is incompatible with the existing shared material");
                     if(item.Count>template.StackLimit-(ulong)(current?.Count??0))
                         throw Reject(LocalGiftFailure.MaterialLimit,"Gift random shared material destination is full");
@@ -147,7 +147,7 @@ public static partial class LocalGiftBoxRules
                 {
                     ulong available=0;
                     foreach(var row in remaining.Where(row=>row.Location==LocalItemRules.BagLocation(template) && row.Slot<=LocalItemRules.BagLastSlot(row,before)
-                        && LocalItemRules.Stack(row,sample)))available=checked(available+template.StackLimit-row.Count);
+                        && LocalItemRules.CanReceiveStack(row,sample)))available=checked(available+template.StackLimit-row.Count);
                     needed=Ceiling(item.Count>available?item.Count-available:0,template.StackLimit);
                 }
                 var range=Range(template);distinctSlots[range]=checked(distinctSlots.GetValueOrDefault(range)+needed);

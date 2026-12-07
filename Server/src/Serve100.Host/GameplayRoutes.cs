@@ -210,9 +210,10 @@ public static class GameplayRoutes
             "Client110AssetsSkills");
 
         // 3. 110CN quests, NPC shop, and class-change routes (explicitly replaces LocalEntry C31)
+        var expertJobs110 = services.GetService<ILocalExpertJobCatalog>();
         if (quests110 is not null)
         {
-            foreach (var kvp in Client110QuestsCommerceModule.BuildCommandHandlers(quests110, unlockSpecialChannelQuests110))
+            foreach (var kvp in Client110QuestsCommerceModule.BuildCommandHandlers(quests110, unlockSpecialChannelQuests110, expertJobs110))
             {
                 var key = RouteTableBuilder.GameKey(kvp.Key);
                 if (kvp.Key == LocalEntryPackets.QuestAcceptOpcode)
@@ -256,6 +257,8 @@ public static class GameplayRoutes
         var skinStorageCatalog110 = services.GetService<IClient110SkinStorageCatalog>();
         var attendanceCatalog110 = services.GetService<Client110AttendanceEventsSupport>()?.Catalog;
         var growthSupportCatalog110 = services.GetService<Client110GrowthSupportSupport>()?.Catalog;
+        var nightmareCloisterCatalog110 = services.GetService<Client110NightmareCloisterSupport>()?.Catalog;
+        var nightmareCloisterRuns110 = services.GetService<Client110NightmareCloisterRunRegistry>();
         var festivalCommands = Client110FestivalItemsModule.BuildCommandHandlers(
             festival110, collectBoxes110, clock110, battlePass110, commerce110, quests110, unlockSpecialChannelQuests110,
             experienceItems: pvf110,
@@ -269,7 +272,9 @@ public static class GameplayRoutes
             skinStorageEnabled: skinStorageStore110 is not null,
             attendanceCatalog: attendanceCatalog110,
             preparePetEvolution: services.GetService<LocalPetEvolutionCatalog>() is { } petEvo110 ? petEvo110.PrepareAny : null,
-            growthSupportCatalog: growthSupportCatalog110);
+            growthSupportCatalog: growthSupportCatalog110,
+            nightmareCloisterCatalog: nightmareCloisterCatalog110,
+            expertJobs: expertJobs110);
         var festivalProjector = Client110FestivalItemsModule.CreateEntryProjector(festival110, collectBoxes110, clock110, battlePass110);
         foreach (var kvp in festivalCommands)
         {
@@ -292,6 +297,26 @@ public static class GameplayRoutes
         builder.Wrap(RouteTableBuilder.GameKey(Client110CargoTransportPackets.Opcode), LocalSessionProjectionGate.Serialize);
         foreach (var kvp in Client110ConsumablesModule.BuildCommandHandlers(services))
             builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110Consumables");
+        if (expertJobs110 is not null)
+        {
+            var expertCatalogConcrete110 = services.GetService<LocalExpertJobCatalog>();
+            Action<IEnumerable<uint>>? prepareExpertDisassembly110 = expertCatalogConcrete110 is null && commerceConcrete110 is null
+                ? null
+                : ids =>
+                {
+                    var prepared = ids.ToArray();
+                    expertCatalogConcrete110?.PrepareDisassembly(prepared);
+                    commerceConcrete110?.PreheatItems(prepared);
+                };
+            builder.AddRangeUnique(
+                LocalExpertJobModule.CommandRoutes(
+                    expertJobs110,
+                    prepareEquipment: craftCatalog110 is null ? null : ids => craftCatalog110.Prepare(ids),
+                    prepareDisassembly: prepareExpertDisassembly110,
+                    quests: quests110,
+                    unlockSpecialChannelQuests: unlockSpecialChannelQuests110),
+                "LocalExpertJob");
+        }
         foreach (var kvp in Client110GrowthModule.BuildCommandHandlers(battlePass110))
             builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110Growth");
         var returnCatalog = services.GetService<Client110ReturnSupport>()?.Catalog;
@@ -545,7 +570,8 @@ public static class GameplayRoutes
             festivalCatalog: festival110,
             battlePass: battlePass110,
             clock: clock110,
-            growthSupportCatalog: growthSupportCatalog110);
+            growthSupportCatalog: growthSupportCatalog110,
+            expertJobs: expertJobs110);
 
         builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode], friends110.WrapEntry);
         builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode], communityStatus110.WrapEntry);
@@ -564,6 +590,18 @@ public static class GameplayRoutes
             builder.WrapManyGame([Client110GrowthPackets.OptionGrowthOpcode, Client110MainMissionPackets.Command],
                 inner => Client110GrowthSupportModule.WrapGameplayAction(inner, growthSupportCatalog110, festival110, clock110));
         }
+        if (nightmareCloisterCatalog110 is { IsEnabled: true } && nightmareCloisterRuns110 is not null)
+        {
+            builder.AddRangeUnique(
+                Client110NightmareCloisterModule.Routes(nightmareCloisterCatalog110, nightmareCloisterRuns110, clock110),
+                "Client110NightmareCloister");
+            builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode],
+                inner => Client110NightmareCloisterModule.WrapEntrySync(inner, nightmareCloisterCatalog110));
+            builder.Wrap(RouteTableBuilder.GameKey(36),
+                inner => Client110NightmareCloisterModule.WrapTownMove(inner, nightmareCloisterCatalog110));
+            builder.Wrap(RouteTableBuilder.GameKey(15),
+                inner => Client110NightmareCloisterModule.WrapStartDungeon(inner, nightmareCloisterCatalog110, nightmareCloisterRuns110, clock110));
+        }
 
         // 13. Outer shared-raid runtime/delivery/rewards wrappers (when raid lobbies are active)
         if (raidDelivery110 is not null)
@@ -577,11 +615,13 @@ public static class GameplayRoutes
                 builder.ApplyAdapter(raidBidding110.Routes, "LocalRaidBidding");
         }
 
-        // 14. Outer cross-account mail & face-to-face player trade coordinators (mirrors 100-cap layering)
+        // 14. Outer cross-account mail, face-to-face player trade & expert job stall coordinators (mirrors 100-cap layering)
         if (services.GetService<LocalCrossAccountMailModule>() is { } crossMail110)
             builder.ApplyAdapter(crossMail110.Routes, "LocalCrossAccountMail");
         if (services.GetService<LocalPlayerTradeModule>() is { } playerTrade110)
             builder.ApplyAdapter(playerTrade110.Routes, "LocalPlayerTrade");
+        if (services.GetService<LocalExpertJobShopModule>() is { } expertShop110)
+            builder.ApplyAdapter(expertShop110.Routes, "LocalExpertJobShop");
 
         // 15. 110CN BUFF 增益强化登记（C1421 / S1421 / N1360 / N1361）
         builder.ApplyAdapter(routes => LocalBuffRegistrationModule.Routes(routes, clock110), "LocalBuffRegistration");
@@ -607,7 +647,8 @@ public static class GameplayRoutes
                 LocalAuctionPackets.PurchaseOpcode, LocalAuctionPackets.PartialPurchaseOpcode],
                 inner => Client110ReturnModule.AfterAction(inner, returnCatalog));
         if (mainMission is not null)
-            builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode, 4, LocalChatPackets.Opcode, 26, 39, 46, 235],
+            builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode, 4,
+                    LocalChatPackets.Opcode, LocalChatPackets.LinkedOpcode, 26, 39, 42, 46, 72, 235],
                 inner => Client110MainMissionModule.AfterAction(inner, mainMission));
         if (battlePass110 is not null)
             builder.WrapManyGame([15, 16, 26, 33, 34, 39, 45, 46, 64, 80, 191, 205, 272, 507],

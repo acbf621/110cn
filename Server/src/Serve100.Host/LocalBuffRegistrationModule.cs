@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Serve100.Game;
 using Serve100.Protocol;
@@ -8,7 +9,20 @@ namespace Serve100.Host;
 public static class LocalBuffRegistrationModule
 {
     private sealed record Stamp(Guid Owner,long Epoch,ushort Character,long Revision);
-    private sealed class Projection {public Stamp? Last {get;set;}}
+    private sealed class Projection
+    {
+        public Stamp? Last {get;set;}
+        public ImmutableArray<LocalBuffRegistrationSlot> LastSlots {get;set;}=[];
+    }
+    private static bool SameSlots(ImmutableArray<LocalBuffRegistrationSlot> a,ImmutableArray<LocalBuffRegistrationSlot> b)
+    {
+        if(a.IsDefault)a=[];
+        if(b.IsDefault)b=[];
+        if(a.Length!=b.Length)return false;
+        for(int i=0;i<a.Length;i++)
+            if(a[i]!=b[i])return false;
+        return true;
+    }
     public static IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> Routes(IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> routes,
         Func<DateTimeOffset>? clock=null)
     {
@@ -56,8 +70,11 @@ public static class LocalBuffRegistrationModule
                 accepted?LocalBuffRegistrationPackets.Accepted():LocalBuffRegistrationPackets.Rejected()),token);
             if(outcome.Account.Selected is {} character&&outcome.Assets is {} assets&&assets.Current(outcome.Account))
             {
-                await Restore(context,packet.Sequence,character,assets,clock().ToUnixTimeSeconds(),token);
-                sent.GetOrCreateValue(context.Session).Last=new(outcome.Account.OwnerGuid,outcome.Account.Epoch,character.Id,assets.Revision);
+                long now=clock().ToUnixTimeSeconds();
+                await Restore(context,packet.Sequence,character,assets,now,token);
+                var proj=sent.GetOrCreateValue(context.Session);
+                proj.Last=new(outcome.Account.OwnerGuid,outcome.Account.Epoch,character.Id,assets.Revision);
+                proj.LastSlots=LocalBuffRegistrationRules.Slots(character,assets,now);
             }
             if(!accepted)await Send(context,488,packet.Sequence,LocalServerNoticePackets.Announcement(Failure(outcome.Result,outcome.Reason)),token);
             return new("LocalBuffRegistration"+outcome.Result,outcome.Reason);
@@ -95,10 +112,28 @@ public static class LocalBuffRegistrationModule
             var projection=sent.GetOrCreateValue(context.Session);var last=projection.Last;
             var stamp=new Stamp(account.OwnerGuid,account.Epoch,character.Id,assets.Revision);
             if(last is null||last.Owner!=stamp.Owner||last.Epoch!=stamp.Epoch||last.Character!=stamp.Character)
-                await Restore(context,packet.Sequence,character,assets,clock().ToUnixTimeSeconds(),token);
+            {
+                long now=clock().ToUnixTimeSeconds();
+                await Restore(context,packet.Sequence,character,assets,now,token);
+                projection.LastSlots=LocalBuffRegistrationRules.Slots(character,assets,now);
+            }
             else if(character.Gameplay.BuffRegistration is {Items.Count:>0}
                 &&(actorRebuilt||last.Revision!=stamp.Revision||packet.Opcode is 19 or 20 or 37))
-                await Send(context,1360,packet.Sequence,Equipment(character,assets,clock().ToUnixTimeSeconds(),context.Client110Bridge),token);
+            {
+                long now=clock().ToUnixTimeSeconds();
+                var currentSlots=LocalBuffRegistrationRules.Slots(character,assets,now);
+                // 110CN 下仅在角色重建(N2 Mode1)或 38 部位换装槽位实际变化（或整理/进图）时推送 191B N1360，
+                // 避免移动普通非换装物品时反复触发客户端重扫 BUFF 换装栏并重绘 UI。
+                bool needSync=!context.Client110Bridge||actorRebuilt||packet.Opcode is 20 or 37||!SameSlots(projection.LastSlots,currentSlots);
+                if(needSync)
+                {
+                    var wire=LocalBuffRegistrationPackets.Equipment(
+                        currentSlots.Select(s=>new LocalBuffRegistrationWireSlot(s.Part,s.List,s.Slot)).ToArray(),
+                        NoList(context.Client110Bridge));
+                    await Send(context,1360,packet.Sequence,wire,token);
+                }
+                projection.LastSlots=currentSlots;
+            }
             projection.Last=stamp;
             return result;
             async ValueTask ObserveActor(byte[] frame,CancellationToken cancellation)

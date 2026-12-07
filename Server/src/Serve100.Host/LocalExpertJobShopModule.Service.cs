@@ -55,7 +55,7 @@ public sealed partial class LocalExpertJobShopModule
                 grants.Select(row=>(row.Slot,row.TemplateId,row.Granted)).ToArray(),checked((uint)buyer.Assets!.Gold),expert.Durability)
                 :LocalEquipmentCraftPackets.ExpertEnchanted(planned.Result.Successes!=0,expert.Experience,0,expert.Durability,expert.Level,rarity);
             // Native callbacks retain old source-slot objects. Success must precede authoritative replacement.
-            var buyerProjection=packet.Opcode==235?Projection(context,buyer,packet.Sequence)
+            var buyerProjection=packet.Opcode==235?Projection(context,buyer,customer.Assets,packet.Sequence)
                 :LocalExpertJobModule.EnchantAssetPackets(context,customer.Assets!,buyer.Assets!,buyer.Account,request.TargetList,request.TargetSlot)
                     .Select(row=>Frame(row.Opcode,row.Body,packet.Sequence));
             buyerFrames=[Frame(packet.Opcode,ack,packet.Sequence,1),..buyerProjection];
@@ -69,11 +69,11 @@ public sealed partial class LocalExpertJobShopModule
             byte[] sellerNotice=packet.Opcode==235?Frame(203,LocalExpertJobShopPackets.DisassemblyServed(checked((uint)seller.Assets!.Gold),expert.Durability,checked((int)planned.Fee)),0)
                 :Frame(519,LocalExpertJobShopPackets.EnchantServed(checked((uint)seller.Assets!.Gold),0),0);
             var nextShop=shop! with {Active=expert.Durability!=0};
-            var sellerProjection=packet.Opcode==235?Projection(peer,seller,0):[ProfessionInfo(seller.Account.Selected!,expert,0)];
+            var sellerProjection=packet.Opcode==235?Projection(peer,seller,keeper.Assets,0):[ProfessionInfo(seller.Account.Selected!,expert,0)];
             sellerFrames=[sellerNotice,..sellerProjection,
                 expert.Durability==0?Frame(526,LocalExpertJobShopPackets.Closed(owner),0)
                     :Frame(531,LocalExpertJobShopPackets.Updated(shop!.Job==3?(byte)0:(byte)3,owner,LocalExpertJobModule.ServiceLevel(expert),Rarities(expert)),0)];
-            if(planned.Result.Tutorial is not null&&Quests is not null)
+            if(planned.Result.Tutorial is not null&&Quests is not null&&!peer.Client110Bridge)
                 sellerFrames=[..sellerFrames,..LocalQuestsModule.ProjectionPackets(seller.Account.Selected!,seller.Assets!,Quests)
                     .Select(row=>PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,row.Opcode,0,row.Body,compressed:row.Opcode==356))];
             var effects=new Dictionary<GameSession,CommandEffect>
@@ -92,15 +92,25 @@ public sealed partial class LocalExpertJobShopModule
         await owners.ReleaseReservationsAsync();
         await Task.WhenAll(LocalSocialDelivery.SendFramesAsync(context,buyerFrames,CancellationToken.None).AsTask(),
             LocalSocialDelivery.SendFramesAsync(peer,sellerFrames,CancellationToken.None).AsTask());
+        if(planned.Result.Tutorial is not null&&Quests is not null&&peer.Client110Bridge)
+            await Client110QuestsCommerceModule.ProjectQuestsInternalAsync(peer,0,seller.Account.Selected!,Quests,seller.Assets!,CancellationToken.None);
         await context.RecordResultAsync("LocalExpertJobShopServed",$"opcode={packet.Opcode}; owner={owner}; fee={planned.Fee}; UI=NOT_OBSERVED");
         return new("LocalExpertJobShopServed");
     }
-    private IEnumerable<byte[]> Projection(RouteContext context,LocalSocialParticipant participant,ushort sequence)
+    private IEnumerable<byte[]> Projection(RouteContext context,LocalSocialParticipant participant,LocalAssetsSnapshot? before,ushort sequence)
     {
         var character=participant.Account.Selected!;
-        foreach(var packet in LocalAssetsModule.GameplayPackets(participant.Assets!,context.CashPurchaseLimits,character,
-            context.CharacterCashPurchaseLimits,context.CashPurchasePolicies,context.CharacterCashPurchasePolicies,context))
-            yield return Frame(packet.Opcode,packet.Body,sequence);
+        if(context.Client110Bridge)
+        {
+            foreach(var packet in Client110AssetsSkillsModule.BuildOrdinaryBagChangePackets110(before,participant.Assets!))
+                yield return Frame(packet.Opcode,packet.Body,sequence);
+        }
+        else
+        {
+            foreach(var packet in LocalAssetsModule.GameplayPackets(participant.Assets!,context.CashPurchaseLimits,character,
+                context.CharacterCashPurchaseLimits,context.CashPurchasePolicies,context.CharacterCashPurchasePolicies,context))
+                yield return Frame(packet.Opcode,packet.Body,sequence);
+        }
         yield return Frame(2,LocalActorProjection.Mode0(context,LocalEntryModule.View(character)),sequence);
         if(character.Gameplay.ExpertJob is {} expert)
             yield return ProfessionInfo(character,expert,sequence);

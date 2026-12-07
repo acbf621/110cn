@@ -76,8 +76,13 @@ if (!(Test-Path -LiteralPath $ClientProfilePath -PathType Leaf)) {
 $cloudRoot = Join-Path $outputRoot 'CloudServer110'
 $gameRoot = Join-Path $cloudRoot 'game'
 $gatewayRoot = Join-Path $cloudRoot 'gateway'
+$deltaBuilderRoot = Join-Path $cloudRoot 'tools/delta-builder'
 Publish-Project (Join-Path $repoRoot 'Server/src/Serve100.Host/Serve100.Host.csproj') 'linux-x64' $gameRoot
 Publish-Project (Join-Path $PSScriptRoot 'Gateway/HF100.CloudGateway.csproj') 'linux-x64' $gatewayRoot
+Publish-Project (Join-Path $PSScriptRoot 'DeltaBuilder/DeltaBuilder.csproj') 'linux-x64' $deltaBuilderRoot @(
+    '-p:PublishSingleFile=true',
+    '-p:EnableCompressionInSingleFile=true'
+)
 
 [IO.Directory]::CreateDirectory((Join-Path $gameRoot 'config')) | Out-Null
 [IO.Directory]::CreateDirectory((Join-Path $gameRoot 'Data/Pvf')) | Out-Null

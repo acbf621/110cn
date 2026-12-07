@@ -499,6 +499,8 @@ public static partial class LocalClient110GrowthRules
             if (donor.Template.Kind != LocalItemKind.Stackable || donor.Count == 0)
                 throw new InvalidDataException("MistGear upgrade requires stackable fusion part");
             var effOpt = ResolveEffectiveOptions(target, catalog) ?? new LocalEpic110OptionState();
+            if (effOpt.IsMistGear || LocalMistGearRules.IsPureMistGear(target))
+                throw new InvalidDataException("Pure MistGear cannot receive MistGear part fusion");
             nextAttrs = target.Attributes with
             {
                 Amalgamation = new LocalAmalgamationState(donor.Template.TemplateId) { Group = 19 },

@@ -86,6 +86,8 @@ public static partial class Client110LegionPreBakalTests
             DuskyIslandLiberationStageSlotsOperParamAndPartyBossControlAlign);
         yield return ("110CN Dusky 2-player leader post-clear C72 returns follower to waiting room, unblocks phase-2 C2044, blocks non-leader retreat & aligns C45/C37",
             DuskyTwoPlayerClearedLeaderC72ReturnsFollowerAndBlocksNonLeaderRetreat);
+        yield return ("110CN Legion clear cards use N2260 independent slots {0,1,6,10}, emit gold-card Field0C=1, and grant 1 valor trace per phase",
+            LegionClearCardsIndependentSlotsGoldFlagAndPerPhaseValorTrace);
     }
 
     private static Task IspinsPhaseBuffNemaugDoorAndLegionRewardSettlement()
@@ -3960,10 +3962,14 @@ public static partial class Client110LegionPreBakalTests
         Check.True(fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.DungeonCleared, "Leader must be mirrored DungeonCleared=true");
         Check.True(fx.Sent[0].Any(f => f.Class == 0 && f.Opcode == 31), "Leader must receive N31 on follower boss kill");
 
-        // 校验下发的 N2260 + N2324 弹窗元素总数严格 <= 7 且无重复 ItemId（防止 DNF.exe 0x1411bdc60 越界 __fastfail）
+        // 校验下发的 N2260 + N2324：
+        // 1) N2260 严格只使用独立槽位 {0,1,6,10}（合并槽 {2..5,7..9} 全为 0，杜绝客户端 0x1411c2f08 覆盖合并物品）；
+        // 2) 客户端 0x21d 真实 itemVector.size() = B + (hasOper ? E : 0) 严格 <= 7 且无重复 ItemId（防止 0x1411bdc60 越界 __fastfail）；
+        // 3) N2324 必含本关勇者光迹 10338517。
         var n2260 = fx.Sent[0].Single(f => f.Class == 0 && f.Opcode == 2260 && f.Body.Length == 1772);
         var n2324 = fx.Sent[0].Single(f => f.Class == 0 && f.Opcode == 2324 && f.Body.Length == 805);
         byte hasOper = n2324.Body[0];
+        var independentSet = Client110LegionPreBakalPackets.BasicIndependentSlotIndices.ToHashSet();
         for (int slot = 0; slot < 2; slot++)
         {
             var basicItems = new List<uint>();
@@ -3971,7 +3977,11 @@ public static partial class Client110LegionPreBakalTests
             {
                 uint itemId = BinaryPrimitives.ReadUInt32LittleEndian(n2260.Body.AsSpan((slot * 11 + k) * 40, 4));
                 if (itemId != 0)
+                {
+                    Check.True(independentSet.Contains(k),
+                        $"Slot {slot} N2260 index {k} is a merge slot (not in {{0,1,6,10}}) and would be swallowed by DNF.exe 0x1411c2f08");
                     basicItems.Add(itemId);
+                }
             }
             var operItems = new List<uint>();
             for (int k = 0; k < 5; k++)
@@ -3981,8 +3991,9 @@ public static partial class Client110LegionPreBakalTests
                     operItems.Add(itemId);
             }
             Check.True(basicItems.Count > 0, $"Slot {slot} must display basic rewards");
+            Check.True(operItems.Contains(10338517u), $"Slot {slot} N2324 must include per-phase Cloister valor trace 10338517");
             Check.Equal(0, basicItems.Intersect(operItems).Count());
-            int simulatedItemVectorSize = basicItems.Count + 1 + (hasOper != 0 ? 1 + operItems.Count : 0);
+            int simulatedItemVectorSize = basicItems.Count + (hasOper != 0 ? operItems.Count : 0);
             Check.True(simulatedItemVectorSize <= 7,
                 $"Slot {slot} simulated 0x21d itemVector.size() must be <= 7 to prevent __fastfail crash (got {simulatedItemVectorSize}: basic={basicItems.Count}, oper={operItems.Count}, hasOper={hasOper})");
         }
@@ -5165,6 +5176,193 @@ public static partial class Client110LegionPreBakalTests
         Check.Equal("Client110LegionEnterAccepted", enter1.Outcome);
         Check.Equal(phase1Id, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Definition!.Id);
         Check.Equal(phase1Id, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Definition!.Id);
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 32: 三大军团翻牌独立槽位 {0,1,6,10}、金牌 Field0C=1 触发与勇者光迹“一关一个”
+    // -------------------------------------------------------------------------
+    private static async Task LegionClearCardsIndependentSlotsGoldFlagAndPerPhaseValorTrace()
+    {
+        var catalog = Client110LegionBakalCatalog.Default;
+
+        static (List<uint> BasicIds, List<(uint Id, ushort Field0C)> ExtraItems) DecodePopup(
+            byte[] n2260Body, byte[] extraBody, int extraSlotsPerMember)
+        {
+            var basics = new List<uint>();
+            for (int k = 0; k < 11; k++)
+            {
+                uint id = BinaryPrimitives.ReadUInt32LittleEndian(n2260Body.AsSpan(k * 40, 4));
+                if (id != 0)
+                {
+                    Check.True(Client110LegionPreBakalPackets.BasicIndependentSlotIndices.Contains(k),
+                        $"N2260 slot {k} must be one of {{0,1,6,10}}");
+                    basics.Add(id);
+                }
+            }
+            var extras = new List<(uint, ushort)>();
+            for (int k = 0; k < extraSlotsPerMember; k++)
+            {
+                int off = 1 + k * 40;
+                uint id = BinaryPrimitives.ReadUInt32LittleEndian(extraBody.AsSpan(off, 4));
+                ushort f0c = BinaryPrimitives.ReadUInt16LittleEndian(extraBody.AsSpan(off + 12, 2));
+                if (id != 0)
+                    extras.Add((id, f0c));
+            }
+            return (basics, extras);
+        }
+
+        // 1) 伊斯大陆（ch81，4 关）：每关都必给 1 个勇者光迹(10332475)，4 关全通共 4 个；N2260 仅写 {0,1,6,10} 且 B+1+E<=7
+        var ispinsGrants = new List<Client110LegionRewardGrant>();
+        uint curIspinsDgn = 0;
+        await using (var h = await CreateHarnessAsync(
+            channelId: catalog.Ispins.ChannelType,
+            townId: catalog.Ispins.TownId,
+            catalog: catalog,
+            strictGates: false,
+            rewardGranter: (_, g, _) => { ispinsGrants.Add(g); return ValueTask.FromResult(true); },
+            innerFallback: async (pkt, ctx) =>
+            {
+                if (pkt.Opcode == 117 && curIspinsDgn != 0)
+                {
+                    var room = new LocalDungeonRoom(0, 0, curIspinsDgn, []);
+                    var def = new LocalDungeonDefinition(curIspinsDgn, 110, 0, 0, 0, room);
+                    await ctx.Session.SubmitAsync(new SeedStateCommand(new LocalDungeonState(ctx.Session.Id, 1, 1001, LocalDungeonPhase.Ready, -81, [curIspinsDgn], def, 1)
+                    {
+                        RunId = Guid.NewGuid(), Room = room, DungeonCleared = true, ClearElapsedMilliseconds = 30_000, Client110SpecialLobbyEntry = true
+                    }));
+                }
+                if (pkt.Opcode == 72)
+                    await ctx.Session.SubmitAsync(new SeedStateCommand(LocalDungeonState.Empty));
+                return new RouteResult("SimulatedClear");
+            }))
+        {
+            ushort seq = 1;
+            await h.SendAsync(2042, BuildC2042((uint)Client110LegionType.Ispins), seq++);
+            for (int phase = 0; phase < 4; phase++)
+            {
+                curIspinsDgn = catalog.Ispins.Dragons[phase].DungeonId;
+                await h.SendAsync(2046, BuildC2046OrC2079(2u, 8), seq++); // 3 阶作战卡
+                await h.SendAsync(2044, BuildC2044((uint)Client110LegionType.Ispins, phase), seq++);
+                var clearFrames = await h.SendAsync(117, [0, 0], seq++);
+                var n2260 = clearFrames.Single(f => f.Class == 0 && f.Opcode == 2260 && f.Body.Length == 1772);
+                var n2261 = clearFrames.Single(f => f.Class == 0 && f.Opcode == 2261 && f.Body.Length == 1605);
+                Check.Equal((byte)1, n2261.Body[0]);
+                var (basics, extras) = DecodePopup(n2260.Body, n2261.Body, 10);
+                Check.True(basics.Count <= 4 && basics.Count + 1 + extras.Count <= 7,
+                    $"Ispins phase {phase} popup count out of bounds: B={basics.Count}, E={extras.Count}");
+                Check.True(extras.Any(e => e.Id == catalog.Ispins.TotalRewardItemId),
+                    $"Ispins phase {phase} N2261 must contain per-phase valor trace 10332475");
+
+                await h.SendAsync(2045, BuildC2045((uint)Client110LegionType.Ispins, phase, (byte)phase), seq++);
+                await h.SendAsync(72, [1, 2, 1], seq++);
+            }
+            Check.Equal(4, ispinsGrants.Count);
+            foreach (var g in ispinsGrants)
+                Check.Equal(1u, g.Items.Single(it => it.ItemId == catalog.Ispins.TotalRewardItemId).Count);
+        }
+
+        // 2) 次元回廊 1 阶（ch84，3 关）：即使非超越难度也每关必给 1 个勇者光迹(10338517)，3 关共 3 个；N2260 仅写 {0,1,6,10} 且 B+E<=7
+        var cloisterGrants = new List<Client110LegionRewardGrant>();
+        uint curCloisterDgn = 0;
+        await using (var h = await CreateHarnessAsync(
+            channelId: catalog.DimensionCloister.ChannelType,
+            townId: catalog.DimensionCloister.TownId,
+            catalog: catalog,
+            strictGates: false,
+            rewardGranter: (_, g, _) => { cloisterGrants.Add(g); return ValueTask.FromResult(true); },
+            innerFallback: async (pkt, ctx) =>
+            {
+                if (pkt.Opcode == 117 && curCloisterDgn != 0)
+                {
+                    var room = new LocalDungeonRoom(0, 0, curCloisterDgn, []);
+                    var def = new LocalDungeonDefinition(curCloisterDgn, 110, 0, 0, 0, room);
+                    await ctx.Session.SubmitAsync(new SeedStateCommand(new LocalDungeonState(ctx.Session.Id, 1, 1001, LocalDungeonPhase.Ready, -84, [curCloisterDgn], def, 1)
+                    {
+                        RunId = Guid.NewGuid(), Room = room, DungeonCleared = true, ClearElapsedMilliseconds = 30_000, Client110SpecialLobbyEntry = true
+                    }));
+                }
+                if (pkt.Opcode == 72)
+                    await ctx.Session.SubmitAsync(new SeedStateCommand(LocalDungeonState.Empty));
+                return new RouteResult("SimulatedClear");
+            }))
+        {
+            ushort seq = 1;
+            await h.SendAsync(2042, BuildC2042((uint)Client110LegionType.DimensionCloister), seq++);
+            for (int phase = 0; phase < 3; phase++)
+            {
+                curCloisterDgn = catalog.DimensionCloister.Bosses[phase].DungeonId;
+                await h.SendAsync(2079, BuildC2046OrC2079(2u, 1), seq++); // 1 阶普通卡
+                await h.SendAsync(2044, BuildC2044((uint)Client110LegionType.DimensionCloister, phase), seq++);
+                var clearFrames = await h.SendAsync(117, [0, 0], seq++);
+                var n2260 = clearFrames.Single(f => f.Class == 0 && f.Opcode == 2260 && f.Body.Length == 1772);
+                var n2324 = clearFrames.Single(f => f.Class == 0 && f.Opcode == 2324 && f.Body.Length == 805);
+                Check.Equal((byte)1, n2324.Body[0]);
+                var (basics, extras) = DecodePopup(n2260.Body, n2324.Body, 5);
+                Check.True(basics.Count <= 4 && basics.Count + extras.Count <= 7,
+                    $"Cloister phase {phase} popup count out of bounds: B={basics.Count}, E={extras.Count}");
+                Check.True(extras.Any(e => e.Id == 10338517u),
+                    $"Cloister phase {phase} N2324 must contain per-phase valor trace 10338517");
+
+                await h.SendAsync(2045, BuildC2045((uint)Client110LegionType.DimensionCloister, phase, (byte)phase), seq++);
+                await h.SendAsync(72, [1, 2, 1], seq++);
+            }
+            Check.Equal(3, cloisterGrants.Count);
+            foreach (var g in cloisterGrants)
+                Check.Equal(1u, g.Items.Single(it => it.ItemId == 10338517u).Count);
+        }
+
+        // 3) 幽暗岛因果毁灭（ch91，3 关）：每关必给 1 个勇者光迹(10350727) + 必出融合贴膜 -> 每关 N2261 末尾必须 Field0C==1（稳定触发金牌！）
+        var duskyGrants = new List<Client110LegionRewardGrant>();
+        uint curDuskyDgn = 0;
+        await using (var h = await CreateHarnessAsync(
+            channelId: catalog.DuskyIsland.ChannelType,
+            townId: catalog.DuskyIsland.TownId,
+            catalog: catalog,
+            strictGates: false,
+            rewardGranter: (_, g, _) => { duskyGrants.Add(g); return ValueTask.FromResult(true); },
+            innerFallback: async (pkt, ctx) =>
+            {
+                if (pkt.Opcode == 117 && curDuskyDgn != 0)
+                {
+                    var room = new LocalDungeonRoom(0, 0, curDuskyDgn, []);
+                    var def = new LocalDungeonDefinition(curDuskyDgn, 110, 0, 0, 0, room);
+                    await ctx.Session.SubmitAsync(new SeedStateCommand(new LocalDungeonState(ctx.Session.Id, 1, 1001, LocalDungeonPhase.Ready, -91, [curDuskyDgn], def, 1)
+                    {
+                        RunId = Guid.NewGuid(), Room = room, DungeonCleared = true, ClearElapsedMilliseconds = 30_000, Client110SpecialLobbyEntry = true
+                    }));
+                }
+                if (pkt.Opcode == 72)
+                    await ctx.Session.SubmitAsync(new SeedStateCommand(LocalDungeonState.Empty));
+                return new RouteResult("SimulatedClear");
+            }))
+        {
+            ushort seq = 1;
+            await h.SendAsync(2042, BuildC2042((uint)Client110LegionType.DuskyIsland), seq++);
+            for (int phase = 0; phase < 3; phase++)
+            {
+                curDuskyDgn = catalog.DuskyIsland.Bosses[phase].DungeonId;
+                short libCard = (short)(15 + phase); // 15/16/17 对应因果毁灭 1/2/3 关
+                await h.SendAsync(2142, BuildC2046OrC2079(2u, libCard), seq++);
+                await h.SendAsync(2044, BuildC2044((uint)Client110LegionType.DuskyIsland, phase), seq++);
+                var clearFrames = await h.SendAsync(117, [0, 0], seq++);
+                var n2260 = clearFrames.Single(f => f.Class == 0 && f.Opcode == 2260 && f.Body.Length == 1772);
+                var n2261 = clearFrames.Single(f => f.Class == 0 && f.Opcode == 2261 && f.Body.Length == 1605);
+                Check.Equal((byte)1, n2261.Body[0]);
+                var (basics, extras) = DecodePopup(n2260.Body, n2261.Body, 10);
+                Check.True(basics.Count >= 1 && basics.Count <= 4 && basics.Count + 1 + extras.Count <= 7,
+                    $"Dusky phase {phase} popup count out of bounds: B={basics.Count}, E={extras.Count}");
+                Check.True(extras.Any(e => e.Id == catalog.DuskyIsland.TotalRewardItemId),
+                    $"Dusky phase {phase} N2261 must contain per-phase valor trace 10350727");
+                Check.Equal((ushort)1, extras[^1].Field0C); // 因果毁灭必出贴膜/定制 -> 末尾 Field0C=1 触发 0x1411bdae0 金牌
+
+                await h.SendAsync(2045, BuildC2045((uint)Client110LegionType.DuskyIsland, phase, (byte)phase), seq++);
+                await h.SendAsync(72, [1, 2, 1], seq++);
+            }
+            Check.Equal(3, duskyGrants.Count);
+            foreach (var g in duskyGrants)
+                Check.Equal(1u, g.Items.Single(it => it.ItemId == catalog.DuskyIsland.TotalRewardItemId).Count);
+            Check.Equal(1u, duskyGrants[^1].Items.Single(it => it.ItemId == 10350728u).Count); // 全通仍给制胜者奖章
+        }
     }
 
     private sealed class DelegateHandler(Func<WirePacket, RouteContext, ValueTask<RouteResult>> fn) : IFrameHandler

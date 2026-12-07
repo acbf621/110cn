@@ -119,7 +119,7 @@ public sealed class LocalPvfGiftBoxCatalog
                 PreparedGiftTemplate cachedTemplate;
                 try
                 {
-                    cachedTemplate=_resources.Cached(_resources.BudgetPolicy.IsClient110?"gift-template-v6":"gift-template-v4",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
+                    cachedTemplate=_resources.Cached(_resources.BudgetPolicy.IsClient110?"gift-template-v7":"gift-template-v4",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
                     {
                         string rawText=_resources.Text(path),rawHash=_resources.Hash(path);
                         if(_resources.BudgetPolicy.IsClient110)rawText=LocalPvfItemTemplates.NormalizeGmFields(rawText);
@@ -373,7 +373,7 @@ public sealed class LocalPvfGiftBoxCatalog
         if(!IsSelectionType(type) && type!="`[usable cera package]` 0")
             throw new InvalidDataException("Gift use requires an unsupported fixed or selection type");
         var categories=ImmutableArray.CreateBuilder<LocalGiftBoxCategory>();int rewardCount=0;
-        var coordinatesSeen=new HashSet<(uint Index,uint SubIndex)>();
+        var coordinatesSeen=new Dictionary<(uint Index,uint SubIndex),int>();
         var top=new List<GiftResourceScript.Field>();
         for(int at=0;at<script.Fields.Count;at++)
         {
@@ -383,9 +383,24 @@ public sealed class LocalPvfGiftBoxCatalog
             if(end==script.Fields.Count)throw new InvalidDataException("Gift selection category is not closed");
             if(categories.Count>=MaximumCategories)throw new InvalidDataException("Gift has too many selection categories");
             var coordinates=GiftResourceScript.Integers(field.Value);
-            if(coordinates.Length!=2 || coordinates.Any(n=>n>byte.MaxValue)
-                || !coordinatesSeen.Add((coordinates[0],coordinates[1])))
+            if(coordinates.Length!=2 || coordinates.Any(n=>n>byte.MaxValue))
                 throw new InvalidDataException("Gift selection category coordinates are unsupported or duplicated");
+            var coord=(coordinates[0],coordinates[1]);
+            int replaceIndex=-1;
+            if(coordinatesSeen.TryGetValue(coord,out int existingIndex))
+            {
+                // 110CN 官方脚本（如 490033768 成长型史诗防具套装礼盒）对未开放转职存在重复空占位类别块；
+                // 仅允许跳过重复空块或用非空块覆盖空占位块，非空重复坐标仍严格拒绝。
+                if(isClient110 && end==at+1)
+                {
+                    at=end;
+                    continue;
+                }
+                if(isClient110 && categories[existingIndex].Rewards.IsEmpty)
+                    replaceIndex=existingIndex;
+                else
+                    throw new InvalidDataException("Gift selection category coordinates are unsupported or duplicated");
+            }
             var upgradeFields=new Dictionary<string,string>();
             var forcedAvatarAbilities=new Dictionary<uint,byte>();
             byte separateUpgrade=0;
@@ -540,7 +555,14 @@ public sealed class LocalPvfGiftBoxCatalog
             if(rewards.Select(r=>r.TemplateId).Distinct().Count()!=rewards.Count)
                 reason??="Gift category repeats a reward identity that the native selection cannot distinguish";
             if(required.Any(id=>!rewards.Any(r=>r.TemplateId==id)))reason??="Gift default selection is absent from its reward category";
-            categories.Add(new(rewards.ToImmutable(),required.ToImmutable()){Index=(byte)coordinates[0],SubIndex=(byte)coordinates[1],UnavailableReason=reason});at=end;
+            var builtCategory=new LocalGiftBoxCategory(rewards.ToImmutable(),required.ToImmutable()){Index=(byte)coordinates[0],SubIndex=(byte)coordinates[1],UnavailableReason=reason};
+            if(replaceIndex>=0)categories[replaceIndex]=builtCategory;
+            else
+            {
+                coordinatesSeen[coord]=categories.Count;
+                categories.Add(builtCategory);
+            }
+            at=end;
         }
         var source=ParseSource(top,type,resolve,template.MinimumLevel,isClient110,template.TemplateId);
         if(type=="`[usable cera package]` 0")
@@ -570,8 +592,8 @@ public sealed class LocalPvfGiftBoxCatalog
             bool singleCount110=isClient110 && shape.Length==1 && shape[0] is >=1 and <=256;
             if(!singleCount110 && (shape[0]>2 || shape.Length!=shape[0]+1))throw new InvalidDataException("Gift category dimension grammar is unsupported");
             uint first=singleCount110?shape[0]:shape[0]==0?1:Math.Max(1,shape[1]),second=singleCount110||shape[0]<2?1:Math.Max(1,shape[2]);
-            bool outOfDeclared=coordinatesSeen.Any(c=>c.Index>=first || c.SubIndex>=second);
-            bool outOfHardBound=coordinatesSeen.Any(c=>c.Index>=256 || c.SubIndex>=256);
+            bool outOfDeclared=coordinatesSeen.Keys.Any(c=>c.Index>=first || c.SubIndex>=second);
+            bool outOfHardBound=coordinatesSeen.Keys.Any(c=>c.Index>=256 || c.SubIndex>=256);
             if(first>256 || second>256 || outOfHardBound || (!isClient110 && outOfDeclared))
                 throw new InvalidDataException("Gift category coordinates exceed their declared dimensions");
         }

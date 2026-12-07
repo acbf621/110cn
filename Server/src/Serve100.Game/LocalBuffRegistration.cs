@@ -98,12 +98,35 @@ public sealed class LocalBuffRegistrationExecutor(ILocalAssetsStore store,ILocal
             return Reject(LocalGameplayStatus.Rejected,"Buff registration requires a ready town");
         try
         {
-            assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();
-            var character=LocalBuffRegistrationRules.Plan(account,assets,registration,skills,(clock??(()=>DateTimeOffset.UtcNow))().ToUnixTimeSeconds());
-            if(ReferenceEquals(character,account.Selected))return Reject(LocalGameplayStatus.Unchanged);
-            var write=townScene is null?await store.PrepareGameplayChangeAsync(account,assets,character,assets,token)
-                :await store.PrepareTownSceneGameplayChangeAsync(account,assets,character,assets,townScene,token);
-            try{return new("LocalBuffRegistration",Prepared:new LocalGameplayPrepared(write,account,assets,character,assets,
+            // 复用会话内已验证的当前资产快照做规划（与 LocalAssetsExecutor L503 一致），
+            // 避免连点登记 12 件 BUFF 换装时每次先执行一次冗余全量 ReadAssetsAsync；
+            // 仅当缓存规划结果为 Unchanged 时才回源 ReadAssetsAsync 核验租约（防退休 owner 漏报 LeaseLost），
+            // 有实际变更时紧随其后的持久化事务会执行完整锁与租约校验。
+            bool usedCached=assets is not null&&assets.Current(account)&&assets.AccountRevision==account.AssetRevision;
+            LocalAssetsSnapshot currentAssets=usedCached
+                ?assets!
+                :await store.ReadAssetsAsync(account,assets?.BelongsTo(account)==true?assets:null,token);
+            token.ThrowIfCancellationRequested();
+            long now=(clock??(()=>DateTimeOffset.UtcNow))().ToUnixTimeSeconds();
+            var character=LocalBuffRegistrationRules.Plan(account,currentAssets,registration,skills,now);
+            if(ReferenceEquals(character,account.Selected))
+            {
+                if(usedCached)
+                {
+                    currentAssets=await store.ReadAssetsAsync(account,currentAssets,token);
+                    token.ThrowIfCancellationRequested();
+                    character=LocalBuffRegistrationRules.Plan(account,currentAssets,registration,skills,now);
+                }
+                if(ReferenceEquals(character,account.Selected))
+                {
+                    assets=currentAssets;
+                    return Reject(LocalGameplayStatus.Unchanged);
+                }
+            }
+            assets=currentAssets;
+            var write=townScene is null?await store.PrepareGameplayChangeAsync(account,currentAssets,character,currentAssets,token)
+                :await store.PrepareTownSceneGameplayChangeAsync(account,currentAssets,character,currentAssets,townScene,token);
+            try{return new("LocalBuffRegistration",Prepared:new LocalGameplayPrepared(write,account,currentAssets,character,currentAssets,
                 (next,items)=>new(LocalGameplayStatus.Accepted,next,items,Apply:true)));}
             catch{write.Dispose();throw;}
         }

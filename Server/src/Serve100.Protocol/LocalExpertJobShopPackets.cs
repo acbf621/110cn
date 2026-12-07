@@ -33,7 +33,13 @@ public static class LocalExpertJobShopPackets
         return owner;
     }
 
-    public static void ReadClose(ReadOnlySpan<byte> body) => LocalExpertJobPackets.ReadEmpty(body);
+    // 100 级为空包 (0B)；110CN DNF.exe (0x3ccf38d / 0x3cd18ed) 固定写入 1B (U8 flag)。
+    public static void ReadClose(ReadOnlySpan<byte> body, bool allowClient110Flag = false)
+    {
+        if (allowClient110Flag && body.Length == 1)
+            return;
+        LocalExpertJobPackets.ReadEmpty(body);
+    }
 
     public static byte[] Created() => [1];
 

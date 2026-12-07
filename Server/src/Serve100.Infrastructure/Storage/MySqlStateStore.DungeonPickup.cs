@@ -20,7 +20,8 @@ internal sealed partial class MySqlStateStore
         PersonalCargo = 2,
         AccountCargo = 4,
         Worn = 8,
-        Medal = 16
+        Medal = 16,
+        ExtendedPersonalCargo = 32
     }
 
     private readonly record struct ScopedAssetRead(
@@ -145,6 +146,7 @@ internal sealed partial class MySqlStateStore
             {
                 0 => ScopedContainers.Bag,
                 2 => ScopedContainers.PersonalCargo,
+                LocalItemRules.ExtendedPersonalCargoLocation => ScopedContainers.ExtendedPersonalCargo,
                 12 => ScopedContainers.AccountCargo,
                 3 => ScopedContainers.Worn,
                 LocalMedalInventory.Location => ScopedContainers.Medal,
@@ -272,6 +274,13 @@ internal sealed partial class MySqlStateStore
             sql.Append(";\n").Append(ScopedItemColumns)
                 .Append(" FROM local_item_assets WHERE account=@account AND character_id=@id AND location=2");
         }
+        if (containers.HasFlag(ScopedContainers.ExtendedPersonalCargo))
+        {
+            sql.Append(";\n").Append(ScopedWeaponColumns)
+                .Append($" FROM local_weapon_assets WHERE account=@account AND character_id=@id AND location={LocalItemRules.ExtendedPersonalCargoLocation}");
+            sql.Append(";\n").Append(ScopedItemColumns)
+                .Append($" FROM local_item_assets WHERE account=@account AND character_id=@id AND location={LocalItemRules.ExtendedPersonalCargoLocation}");
+        }
         if (containers.HasFlag(ScopedContainers.AccountCargo))
         {
             sql.Append(";\n").Append(ScopedWeaponColumns)
@@ -299,6 +308,7 @@ internal sealed partial class MySqlStateStore
     {
         0 => containers.HasFlag(ScopedContainers.Bag),
         2 => containers.HasFlag(ScopedContainers.PersonalCargo),
+        LocalItemRules.ExtendedPersonalCargoLocation => containers.HasFlag(ScopedContainers.ExtendedPersonalCargo),
         12 => containers.HasFlag(ScopedContainers.AccountCargo),
         3 => containers.HasFlag(ScopedContainers.Worn),
         LocalMedalInventory.Location => containers.HasFlag(ScopedContainers.Medal),
@@ -385,6 +395,13 @@ internal sealed partial class MySqlStateStore
             if (!await reader.NextResultAsync(token)) throw new InvalidDataException("Scoped personal cargo weapon projection is absent");
             while (await reader.ReadAsync(token)) weapons.Add(ReadLocalWeaponAsset(reader, 0));
             if (!await reader.NextResultAsync(token)) throw new InvalidDataException("Scoped personal cargo item projection is absent");
+            while (await reader.ReadAsync(token)) items.Add(ReadLocalItemAsset(reader, 0));
+        }
+        if (containers.HasFlag(ScopedContainers.ExtendedPersonalCargo))
+        {
+            if (!await reader.NextResultAsync(token)) throw new InvalidDataException("Scoped extended personal cargo weapon projection is absent");
+            while (await reader.ReadAsync(token)) weapons.Add(ReadLocalWeaponAsset(reader, 0));
+            if (!await reader.NextResultAsync(token)) throw new InvalidDataException("Scoped extended personal cargo item projection is absent");
             while (await reader.ReadAsync(token)) items.Add(ReadLocalItemAsset(reader, 0));
         }
         if (containers.HasFlag(ScopedContainers.AccountCargo))

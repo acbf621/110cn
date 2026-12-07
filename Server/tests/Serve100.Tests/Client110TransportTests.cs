@@ -573,6 +573,27 @@ internal static class Client110TransportTests
         Check.Equal("Hero110", createReq.Name);
         Check.True(Client110EntryPackets.IsSupportedCreateOptions(createReq.Job, createReq.Options), "12B C5 options");
         Check.Equal((byte)0, Client110EntryPackets.ReadCreateGrowType(createReq.Job, createReq.Options));
+        Check.Equal((byte)0, Client110EntryPackets.ReadCreateEventMode(createReq.Job, createReq.Options));
+
+        // C5 12B event create options (0x2eaeeb0): options[9]=1 (Event 368) / options[9]=2 (Event 851 利刃出鞘), with Skipjack 8B zero-tail trim
+        foreach (byte eventMode in new byte[] { 1, 2 })
+        {
+            foreach (string charName in new[] { "Blade1", "Sword77", "利刃剑魂" })
+            {
+                byte[] nameBytes = LocalEntryPackets.EncodeCharacterName(charName);
+                byte[] c5EventBody = new PacketWriter(48).U8(0).Block(nameBytes)
+                    .Raw([0, 0, 0, 0, 0, 0, 255, 0, 1, eventMode, 0, 0]).Bytes();
+                var c5EventDec = Client110PacketCodec.DecodeGameC2S(
+                    Client110PacketCodec.EncodeGameC2S(1, 5, (ushort)(20 + eventMode), c5EventBody, crypto), crypto);
+                Check.Equal(c5EventBody.Length, c5EventDec.Body.Length);
+                var eventReq = Client110EntryPackets.ReadCreateRequest(c5EventDec.Body);
+                Check.Equal(charName, eventReq.Name);
+                Check.True(Client110EntryPackets.IsSupportedCreateOptions(eventReq.Job, eventReq.Options), $"12B C5 eventMode={eventMode} options");
+                Check.Equal((byte)1, Client110EntryPackets.ReadCreateGrowType(eventReq.Job, eventReq.Options));
+                Check.Equal(eventMode, Client110EntryPackets.ReadCreateEventMode(eventReq.Job, eventReq.Options));
+            }
+        }
+        Check.True(!Client110EntryPackets.IsSupportedCreateOptions(0, [0, 0, 0, 0, 0, 0, 255, 0, 1, 3, 0, 0]), "Unknown eventMode=3 rejected");
 
         // C5 9B variant (0x420660)
         byte[] c5Var = new PacketWriter(32).U8(0).Block(Encoding.ASCII.GetBytes("Hero110"))

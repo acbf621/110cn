@@ -1,5 +1,9 @@
-﻿using System.Collections.Immutable;
+﻿using System.Buffers.Binary;
+using System.Collections.Immutable;
 using Serve100.Game;
+using Serve100.Host;
+using Serve100.Infrastructure.Resources;
+using Serve100.Protocol;
 
 namespace Serve100.Tests;
 
@@ -11,6 +15,8 @@ internal static class LocalExpertJobStallTests
         yield return("Expert stall disassembly settles customer equipment, shop fee and keeper progression",()=>Run(Disassemble));
         yield return("Expert stall proof rejects stale participants, expired inputs and forged wallet changes",()=>Run(Rejects));
         yield return("Expert stall enchant consumes customer materials for the keeper's attempt and preserves target identity",()=>Run(Enchant));
+        yield return("110CN ExpertJob and Shop C2S zero-padding trims all 11 opcodes and accepts 1B C592 close",()=>Run(Client110TrimAndClose1B));
+        yield return("110CN ExpertJob C44 learn, C238 craft and 2P C590/C591/C235/C592 stall emit 188B N14 and N525/N526 broadcasts",Client110ExpertJobAndShopEndToEnd);
     }
 
     private const long At=1770000000;
@@ -216,5 +222,303 @@ internal static class LocalExpertJobStallTests
         public long GoldCarryLimit(byte level)=>100000;
         public long ItemWeight(uint templateId)=>1;
         public LocalPlayerMailAttachmentPolicy? Attachment(uint template)=>null;
+    }
+
+    private static void Client110TrimAndClose1B()
+    {
+        static byte[] Pad(byte[] logical, ushort op)
+        {
+            int bs = Client110PacketCrypto.BlockSize(op);
+            int padded = logical.Length == 0 ? bs : ((logical.Length + bs - 1) / bs) * bs;
+            var buf = new byte[padded];
+            logical.CopyTo(buf, 0);
+            return buf;
+        }
+
+        // C235: U16(owner)+U8(0)+U8(2)+U16[2] = 8B
+        byte[] c235 = Convert.FromHexString("3412000209000A00");
+        Check.Bytes(c235, Client110PacketCodec.TrimKnownC2SPadding(1, 235, Pad(c235, 235)));
+        byte[] c235One = Convert.FromHexString("341200010900");
+        Check.Bytes(c235One, Client110PacketCodec.TrimKnownC2SPadding(1, 235, Pad(c235One, 235)));
+
+        // C236/C239/C240/C603: 0B empty (also trims all-zero padded block)
+        foreach (ushort emptyOp in new ushort[] { 236, 239, 240, 603 })
+        {
+            Check.Bytes([], Client110PacketCodec.TrimKnownC2SPadding(1, emptyOp, []));
+            Check.Bytes([], Client110PacketCodec.TrimKnownC2SPadding(1, emptyOp, new byte[Client110PacketCrypto.BlockSize(emptyOp) - 1]));
+        }
+
+        // C238: 8B -> padded to 16B
+        byte[] c238 = Convert.FromHexString("785634120200FFFF");
+        Check.Bytes(c238, Client110PacketCodec.TrimKnownC2SPadding(1, 238, Pad(c238, 238)));
+
+        // C408: 6B -> padded to 16B
+        byte[] c408 = Convert.FromHexString("024100000900");
+        Check.Bytes(c408, Client110PacketCodec.TrimKnownC2SPadding(1, 408, Pad(c408, 408)));
+
+        // C590: 16B exact
+        byte[] c590 = Convert.FromHexString("000100000001320000009A012C010000");
+        Check.Bytes(c590, Client110PacketCodec.TrimKnownC2SPadding(1, 590, Pad(c590, 590)));
+
+        // C591: 2B -> padded to 16B
+        byte[] c591 = Convert.FromHexString("0C00");
+        Check.Bytes(c591, Client110PacketCodec.TrimKnownC2SPadding(1, 591, Pad(c591, 591)));
+
+        // C592: 110CN writes 1B U8 flag -> padded to 16B
+        byte[] c592 = [0x00];
+        byte[] trimmed592 = Client110PacketCodec.TrimKnownC2SPadding(1, 592, Pad(c592, 592));
+        Check.Bytes(c592, trimmed592);
+        LocalExpertJobShopPackets.ReadClose(trimmed592, allowClient110Flag: true);
+        LocalExpertJobShopPackets.ReadClose([], allowClient110Flag: true);
+        Check.Throws<ProtocolException>(() => LocalExpertJobShopPackets.ReadClose([0], allowClient110Flag: false));
+
+        // C593: 13B -> padded to 16B (bs=8B)
+        byte[] c593 = Convert.FromHexString("110099D198000200090000E900");
+        Check.Bytes(c593, Client110PacketCodec.TrimKnownC2SPadding(1, 593, Pad(c593, 593)));
+    }
+
+    private sealed record Boot110Outcome(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) : IModuleOutcome
+    {
+        public string Status => "Boot110";
+        public ImmutableArray<IModuleState> StateChanges => [Account, Assets, new LocalChannelState(LocalChannelKind.Town) { Ready = true }];
+    }
+
+    private sealed class InMemoryExpertShopStore110 : ILocalAssetsStore, ILocalSocialTransferStore
+    {
+        private readonly Dictionary<ushort, LocalSocialParticipant> _byChar = [];
+        public void Put(LocalSocialParticipant p) => _byChar[p.Account.Selected!.Id] = p;
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, CancellationToken token)
+            => Task.FromResult(_byChar[expected.Selected!.Id].Assets!);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalAssetsSnapshot next, CancellationToken token)
+            => PrepareGameplayChangeAsync(expected, before, expected.Selected!, next, token);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareExpertJobAsync(LocalAccountSnapshot account, LocalAssetsSnapshot before, LocalExpertJobPlan plan, CancellationToken token)
+            => PrepareGameplayChangeAsync(account, before, plan.Character, plan.Assets, token);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareGameplayChangeAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalCharacter nextCharacter, LocalAssetsSnapshot next, CancellationToken token)
+        {
+            var all = LocalItemRules.All(next);
+            var materialized = LocalItemRules.WithItems(next, all.Select(r => r.InstanceId == Guid.Empty ? r with { InstanceId = Guid.NewGuid() } : r))
+                with { Revision = before.Revision + 1 };
+            var grants = LocalAssetMutations.Granted(before, materialized);
+            materialized = LocalReceiptChanges.MapNewReceipts(before, materialized, receipt => receipt with { Revision = materialized.Revision, Grants = grants });
+            var updatedChar = nextCharacter with { Revision = materialized.Revision, Weapon = materialized.Equipped, Worn = materialized.Worn };
+            var updatedAcc = expected with { Selected = updatedChar, Characters = [updatedChar], AssetRevision = materialized.AccountRevision };
+            return ValueTask.FromResult<IPreparedLocalAssetsWrite>(new AssetWrite(this, updatedAcc, materialized));
+        }
+        public Task<LocalSocialCharacter?> FindSocialCharacterAsync(string name, CancellationToken token) => Task.FromResult<LocalSocialCharacter?>(null);
+        public Task<LocalSocialParticipant> ReadSocialParticipantAsync(LocalAccountSnapshot expected, CancellationToken token)
+            => Task.FromResult(_byChar[expected.Selected!.Id]);
+        public ValueTask<IPreparedLocalSocialTransferWrite> PrepareSocialTransferAsync(LocalSocialTransferPlan plan, CancellationToken token)
+            => ValueTask.FromResult<IPreparedLocalSocialTransferWrite>(new TransferWrite(this, plan));
+
+        private sealed class AssetWrite(InMemoryExpertShopStore110 store, LocalAccountSnapshot acc, LocalAssetsSnapshot assets) : IPreparedLocalAssetsWrite
+        {
+            public LocalAccountSnapshot ProposedAccount => acc;
+            public LocalAssetsSnapshot ProposedAssets => assets;
+            public void Commit() => store.Put(new(acc, assets));
+            public void Dispose() { }
+        }
+        private sealed class TransferWrite(InMemoryExpertShopStore110 store, LocalSocialTransferPlan plan) : IPreparedLocalSocialTransferWrite
+        {
+            private readonly Prepared _inner = new(plan);
+            public LocalSocialParticipant ProposedSender => _inner.ProposedSender;
+            public LocalSocialParticipant ProposedRecipient => _inner.ProposedRecipient;
+            public LocalCharacter ProposedSenderCharacter => _inner.ProposedSenderCharacter;
+            public LocalCharacter ProposedRecipientCharacter => _inner.ProposedRecipientCharacter;
+            public void Commit()
+            {
+                store.Put(_inner.ProposedSender);
+                store.Put(_inner.ProposedRecipient);
+            }
+            public void Dispose() { }
+        }
+    }
+
+    private sealed class Craft110Resources : ILocalExpertJobCatalog, ILocalItemTemplates, ILocalCommerceCatalog, ILocalEquipmentCraftCatalog
+    {
+        public static readonly LocalItemTemplate RecipeBook = Stack with { TemplateId = 9001 };
+        public static readonly LocalItemTemplate CraftMat = Stack with { TemplateId = 9002 };
+        public static readonly LocalItemTemplate CraftOut = Stack with { TemplateId = 9003 };
+        public LocalExpertJobDefinition? FindJob(byte job) => new(job, 501, [new(1, 100, 20)], [], [], 300, [new(1, 100, 300)], [], [])
+        {
+            MaximumShopFee = 10000,
+            CompoundRates = [new(0, 100, 10, 10)]
+        };
+        public LocalExpertJobRecipe? FindRecipe(uint id) => id == RecipeBook.TemplateId
+            ? new(id, 2, 1, 0, CraftOut.TemplateId, 1, [new(CraftMat.TemplateId, 2)]) : null;
+        public LocalExpertJobRecipe? FindRecipe(byte job, uint index) => null;
+        public LocalExpertJobCard? FindCard(uint id) => null;
+        public LocalExpertJobDisassemblyQuote? QuoteDisassembly(uint template, byte machineLevel, uint saleGold, byte state, Random random, bool selfService = true)
+            => template == Armor.TemplateId ? new([new(Stack.TemplateId, 7)], 3, 1) : null;
+        public LocalItemTemplate? Get(uint template) => template switch
+        {
+            3037 => Stack,
+            9001 => RecipeBook,
+            9002 => CraftMat,
+            9003 => CraftOut,
+            _ => null
+        };
+        public LocalNpcOffer ResolveNpc(LocalCharacter character, uint npc, uint shop, uint template) => throw new NotSupportedException();
+        public LocalCashOffer ResolveCash(LocalCharacter character, uint commodity) => throw new NotSupportedException();
+        public uint SalePrice(uint template) => 100;
+        public IReadOnlyDictionary<uint, uint> DisassemblyRewards(uint template, Random? random = null) => ImmutableDictionary<uint, uint>.Empty;
+        public void RequireNpc(LocalCharacter character, uint npc) => throw new NotSupportedException();
+        public LocalEquipmentCraftEquipmentDefinition? FindEquipment(uint template) => null;
+        public LocalEquipmentEnchantDefinition? FindEnchant(uint template) => null;
+        public LocalEquipmentCraftQuote QuoteUpgrade(LocalEquipmentCraftEquipmentDefinition equipment, byte currentLevel, LocalEquipmentCraftMethod method) => throw new NotSupportedException();
+        public LocalEquipmentCraftQuote QuoteForge(LocalEquipmentCraftEquipmentDefinition equipment, byte currentLevel) => throw new NotSupportedException();
+        public void RequireAccess(LocalCharacter character, LocalEquipmentCraftCommand command) => throw new NotSupportedException();
+    }
+
+    private sealed class BootAndExec110(InMemoryExpertShopStore110 store, LocalSocialParticipant initial, ICommandExecutor inner) : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+        {
+            if (command is ObserveFrameCommand)
+            {
+                var boundAcc = initial.Account with { OwnerGuid = context.SessionId };
+                var boundAssets = initial.Assets! with { Owner = context.SessionId };
+                store.Put(new(boundAcc, boundAssets));
+                return ValueTask.FromResult(new CommandEffect("Boot110", new Boot110Outcome(boundAcc, boundAssets)));
+            }
+            return inner.ExecuteAsync(command, context, token);
+        }
+    }
+
+    private static LocalSocialParticipant Player110(ushort id, LocalExpertJobState? job, long gold, params LocalItemAsset[] rows)
+    {
+        var baseP = Player(id, job, gold, rows);
+        var fullStats = new LocalCharacterStats(
+            new LocalEntryTests.SyntheticTemplates().Get(0)!.Stats.Values.SetItem("inventory_limit", 100000));
+        var updatedChar = baseP.Account.Selected! with { Stats = fullStats };
+        return baseP with { Account = baseP.Account with { Selected = updatedChar, Characters = [updatedChar] } };
+    }
+
+    private static async Task Client110ExpertJobAndShopEndToEnd()
+    {
+        var store = new InMemoryExpertShopStore110();
+        var resources = new Craft110Resources();
+
+        // 1. 炼金术师 (job=2) 验证 C44 学配方 + C238 制作均输出 188B N14 + N205（绝不发 153B）
+        var alchemistBook = Item(Craft110Resources.RecipeBook, 121, 2);
+        var alchemistMat = Item(Craft110Resources.CraftMat, 122, 6);
+        var alchemistInit = Player110(21, new(2, 1, 0, 0, ImmutableHashSet<uint>.Empty), 5000, alchemistBook, alchemistMat);
+        store.Put(alchemistInit);
+
+        ICommandExecutor alchExec = new BootAndExec110(store, alchemistInit,
+            new LocalExpertJobExecutor(store, resources, resources, resources, resources, new FoundationExecutor(),
+                () => DateTimeOffset.FromUnixTimeSeconds(At)));
+        await using var alchSession = new GameSession(16, alchExec);
+        await alchSession.SubmitAsync(new ObserveFrameCommand("Boot110"));
+
+        var alchSent = new List<WirePacket>();
+        var alchCtx = new RouteContext(alchSession, (raw, _) =>
+        {
+            alchSent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true,
+            NativeRequestIsNew = true
+        };
+        var festHandlers = Client110FestivalItemsModule.BuildCommandHandlers(
+            Client110FestivalCatalog.Empty, null, () => DateTimeOffset.FromUnixTimeSeconds(At), expertJobs: resources);
+        var expertRoutes = LocalExpertJobModule.CommandRoutes(resources).ToDictionary(k => k.Key.Opcode, v => v.Value);
+
+        // C44 学习配方书
+        byte[] c44 = new PacketWriter(15).U16(121).U8(0).U32(0x11223344).U32(Craft110Resources.RecipeBook.TemplateId).U32(0).Bytes();
+        await festHandlers[44].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 44, 1, c44), TransportKind.Game, PacketDirection.ClientToServer), alchCtx, default);
+        Check.Equal((byte)1, alchSent.Single(p => p.Class == 1 && p.Opcode == 44).Body[0]);
+        Check.Equal(1, alchSent.Count(p => p.Class == 0 && p.Opcode == 205));
+        var learnN14 = alchSent.Single(p => p.Class == 0 && p.Opcode == 14);
+        Check.Equal(0, (learnN14.Body.Length - 3) % Client110AssetsPackets.ItemRowBytes);
+        Check.True(alchSent.All(p => !(p.Class == 0 && p.Opcode == 13 && (p.Body.Length - 5) % Client110AssetsPackets.ItemRowBytes != 0)));
+
+        // C238 制作 1 次
+        alchSent.Clear();
+        byte[] c238 = new PacketWriter(8).U32(Craft110Resources.RecipeBook.TemplateId).U16(1).U16(unchecked((ushort)(short)-1)).Bytes();
+        await expertRoutes[238].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 238, 2, c238), TransportKind.Game, PacketDirection.ClientToServer), alchCtx, default);
+        Check.Equal((byte)1, alchSent.Single(p => p.Class == 1 && p.Opcode == 238).Body[0]);
+        Check.Equal(1, alchSent.Count(p => p.Class == 0 && p.Opcode == 205));
+        var craftN14 = alchSent.Single(p => p.Class == 0 && p.Opcode == 14);
+        Check.Equal(0, (craftN14.Body.Length - 3) % Client110AssetsPackets.ItemRowBytes);
+
+        // 2. 双人 110CN 城镇摆摊：分解师开摊(C590) -> 广播(N525) -> 顾客进摊(C591) -> 分解(C235 双方收 188B N14) -> 110CN 1B 收摊(C592) -> 广播(N526)
+        var buyerEquip = Item(Armor, 9);
+        var buyerInit = Player110(31, null, 200, buyerEquip);
+        var keeperInit = Player110(32, new(3, 1, 0, 300, ImmutableHashSet<uint>.Empty), 10);
+        store.Put(buyerInit);
+        store.Put(keeperInit);
+
+        await using var buyerSession = new GameSession(16, new BootAndExec110(store, buyerInit, new FoundationExecutor()));
+        await using var keeperSession = new GameSession(16, new BootAndExec110(store, keeperInit, new FoundationExecutor()));
+        await buyerSession.SubmitAsync(new ObserveFrameCommand("Boot110"));
+        await keeperSession.SubmitAsync(new ObserveFrameCommand("Boot110"));
+
+        var buyerSent = new List<WirePacket>();
+        var keeperSent = new List<WirePacket>();
+        RouteContext[] peers = [];
+        RouteContext buyerCtx = new(buyerSession, (raw, _) => { buyerSent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; }, (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true,
+            NativeRequestIsNew = true,
+            NativeRequestPosition = 12,
+            OnlinePeers = () => peers,
+            TrySendProjection = (frames, current, sent) =>
+            {
+                if (!current()) return false;
+                foreach (var f in frames) buyerSent.Add(PacketCodec.Decode(f, TransportKind.Game, PacketDirection.ServerToClient));
+                sent();
+                return true;
+            }
+        };
+        RouteContext keeperCtx = new(keeperSession, (raw, _) => { keeperSent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; }, (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true,
+            NativeRequestIsNew = true,
+            OnlinePeers = () => peers
+        };
+        peers = [buyerCtx, keeperCtx];
+
+        var shopModule = new LocalExpertJobShopModule(store, resources, resources, resources, resources);
+        var shopRoutes = shopModule.Routes(LocalExpertJobModule.CommandRoutes(resources)).ToDictionary(k => k.Key.Opcode, v => v.Value);
+        var projection = new LocalExpertJobShopProjection(shopModule);
+
+        // C590 开分解摊
+        byte[] c590 = new PacketWriter(16).U8(0).U32(1).U8(1).U32(Fee).U16(410).U16(300).U16(0).Bytes();
+        await shopRoutes[590].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 590, 10, c590), TransportKind.Game, PacketDirection.ClientToServer), keeperCtx, default);
+        Check.Equal((byte)1, keeperSent.Single(p => p.Class == 1 && p.Opcode == 590).Body[0]);
+        Check.Equal(1, keeperSent.Count(p => p.Class == 0 && p.Opcode == 525));
+
+        // 城镇围观广播 N525
+        projection.RefreshAll(() => peers);
+        Check.Equal(1, buyerSent.Count(p => p.Class == 0 && p.Opcode == 525));
+
+        // 顾客 C591 进摊
+        buyerSent.Clear();
+        await shopRoutes[591].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 591, 11, new PacketWriter(2).U16(32).Bytes()), TransportKind.Game, PacketDirection.ClientToServer), buyerCtx, default);
+        Check.Equal((byte)1, buyerSent.Single(p => p.Class == 1 && p.Opcode == 591).Body[0]);
+
+        // 顾客 C235 摊位分解
+        buyerSent.Clear();
+        keeperSent.Clear();
+        byte[] c235 = new PacketWriter(6).U16(32).U8(0).U8(1).U16(9).Bytes();
+        var r235 = await shopRoutes[235].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 235, 12, c235), TransportKind.Game, PacketDirection.ClientToServer), buyerCtx, default);
+        Check.True(r235.Outcome == "LocalExpertJobShopServed", $"C235 failed: {r235.Outcome} / {r235.Detail}");
+        Check.Equal((byte)1, buyerSent.Single(p => p.Class == 1 && p.Opcode == 235).Body[0]);
+        var buyerN14 = buyerSent.Single(p => p.Class == 0 && p.Opcode == 14);
+        Check.Equal(0, (buyerN14.Body.Length - 3) % Client110AssetsPackets.ItemRowBytes);
+        Check.Equal(0, buyerSent.Count(p => p.Class == 0 && p.Opcode == 13));
+        Check.Equal(1, keeperSent.Count(p => p.Class == 0 && p.Opcode == 203));
+        Check.Equal(1, keeperSent.Count(p => p.Class == 0 && p.Opcode == 531));
+        var keeperN14 = keeperSent.Single(p => p.Class == 0 && p.Opcode == 14);
+        Check.Equal(0, (keeperN14.Body.Length - 3) % Client110AssetsPackets.ItemRowBytes);
+
+        // 摊主发 110CN 1B C592([0]) 收摊
+        buyerSent.Clear();
+        keeperSent.Clear();
+        await shopRoutes[592].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 592, 13, [0x00]), TransportKind.Game, PacketDirection.ClientToServer), keeperCtx, default);
+        Check.Equal(1, keeperSent.Count(p => p.Class == 0 && p.Opcode == 526));
+        projection.RefreshAll(() => peers);
+        Check.Equal(1, buyerSent.Count(p => p.Class == 0 && p.Opcode == 526));
     }
 }

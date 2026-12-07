@@ -3439,6 +3439,22 @@
       "title": "110CN 进城 N19 先于 N2 Mode1 防脱武器及装备面板增幅双字段铁律",
       "sequence_summary": "1) 110CN 进城(含城镇/特殊大厅/团本/决斗)帧序必须为 N362 -> N2 Mode0 -> N376+N19 -> N2 Mode1 -> N124：因 N2 Mode1(0x4305140)对本机角色跳过内嵌技能树，本机技能只认 N19(0x3feaeb0)，若 Mode1 先于 N19 到达则剑魂/剑帝/武神/缪斯/旅人查不到武器精通被动，进城 65ms 内自动发 C19 卸武器。2) 装备面板显示增幅需同时满足 Mode0 35B reinfFlags bit0=1 (0x4301955) 与 CreateData+0x20(AmplificationType 1..4) + CreateData+0x24(AmplificationValue>0, 0x3f89cae/0x5460490)。",
       "verified_source": "DNF.exe 0x4305140/0x4301949/0x3f89c94/0x5460490 + 云服 MySQL/events.jsonl 实证 + LocalEntryModule.cs + Client110EntryPackets.cs + LocalEquipmentCraft.cs"
+    },
+    {
+      "flow_id": "client110_storm_wrath_reset_c507_334_and_c5_pad",
+      "domain": "entry_assets",
+      "title": "110CN 风暴逆鳞每周追加入场券(C507 action=334)与 C5 建角 12..19B 零填充实证",
+      "sequence_summary": "1) 风暴逆鳞(每周)追加入场券(490033836，PVF [action type] [outrage of storm add reward count])在城镇点击使用发 C507(action=334, arg0=0, arg1=0) -> LocalPotionRules 校验当前角色本周处于 StormWrathWeek Bound&&Cleared 后扣 1 张券并附 storm-wrath-weekly:{week}:reset 回执 -> ProposedGameplayAccount 移除 Cleared 保留 Bound(次次进图免30疲劳) -> ACK507(Accepted) + 188B N13 + N2267(ProjectStormWrathWeeklyAsync)；同周二次通关使用 storm-wrath-weekly:{week}:clear:{runId} 避开主键冲突。2) C5 创建角色请求 12B 标准 options 经 Skipjack 8B 加密块对齐后可能残留 1..7B 全零尾部(总长 12..19B)，Client110EntryPackets.IsSupportedCreateOptions/ReadCreateGrowType/ReadCreateEventMode 均需兼容 12..19B 且校验 [10..] 全零。",
+      "pitfalls": "① C507 action=334 若未分流会落入默认任务完成券分支报 Quest ticket resource is unavailable；② 同周二次通关风暴逆鳞每周严禁复用 storm-wrath-weekly:{week}:clear 导致回执键冲突；③ 调整 LocalAuctionItemCatalog.ParsePermission(如支持 [trade only auction])影响 LocalItemTemplate.TradePolicy 时必须递增 LocalPvfGiftBoxCatalog 磁盘缓存版本(现已升至 gift-template-v7)，否则旧缓存 TradePolicy=null 会导致土罐 490711293/281/283 在 C160 报 Gift box source is unavailable。",
+      "verified_source": "云服 2026-12-07 日志(cc5377/553535) + 真实 110CN Script.pvf(chn_490033836.stk/chn_490033768.stk/chn_490711293.stk) + Client110EntryPackets.cs + LocalStormWrathWeeklyRules.cs + LocalPvfGiftBoxCatalog.cs + Client110ResourceCompatibilityTests.CloudAudit20261207FixesContract",
+      "related_opcodes": [
+        "C5",
+        "C507",
+        "ACK507",
+        "N13",
+        "N2267",
+        "C160"
+      ]
     }
   ]
 }

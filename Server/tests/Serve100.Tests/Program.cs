@@ -37,6 +37,7 @@ internal static class Program
                 .Concat(Group(nameof(Client110ReturnSystemTests), Client110ReturnSystemTests.Cases(suite == "full")))
                 .Concat(Group(nameof(Client110ReturnCatalogTests), Client110ReturnCatalogTests.Cases()))
                 .Concat(Group(nameof(Client110CloudAuditBatch1Tests), Client110CloudAuditBatch1Tests.Cases()))
+                .Concat(Group(nameof(Client110NightmareCloisterTests), Client110NightmareCloisterTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(Client110CloudAuditBatch1Tests), Client110CloudAuditBatch1Tests.MySqlCases()):[])
                 .Concat(Group(nameof(Client110CloudAuditBatch2Tests), Client110CloudAuditBatch2Tests.Cases()))
                 .Concat(Group(nameof(Client110CloudAuditBatch3Tests), Client110CloudAuditBatch3Tests.Cases()))

@@ -119,6 +119,8 @@ public static partial class Program
             builder.Services.AddSingleton<IClient110CardLotteryStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110AttendanceEventsStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110GrowthSupportStore>(sp => sp.GetRequiredService<MySqlStateStore>());
+            builder.Services.AddSingleton<IClient110NightmareCloisterStore>(sp => sp.GetRequiredService<MySqlStateStore>());
+            builder.Services.AddSingleton<Client110NightmareCloisterRunRegistry>();
             builder.Services.AddSingleton<IClient110DungeonAndLifeStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110AdvancedDungeonStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110AccountFriendStore>(sp => sp.GetRequiredService<MySqlStateStore>());
@@ -127,6 +129,8 @@ public static partial class Program
             builder.Services.AddSingleton(sp => Client110AttendanceEventsSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
             builder.Services.AddSingleton(sp => Client110GrowthSupportSupport.Load(
+                sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
+            builder.Services.AddSingleton(sp => Client110NightmareCloisterSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
             builder.Services.AddSingleton(sp => Client110ExchangePaymentItemSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
@@ -304,7 +308,13 @@ public static partial class Program
             builder.Services.AddSingleton<ILocalFateExchangeCatalog>(sp=>sp.GetRequiredService<LocalFateExchangeCatalog>());
             builder.Services.AddSingleton(sp=>new LocalFateRewardBoxCatalog(sp.GetRequiredService<PvfResourceProvider>()));
             builder.Services.AddSingleton<ILocalFateRewardBoxCatalog>(sp=>sp.GetRequiredService<LocalFateRewardBoxCatalog>());
-            builder.Services.AddSingleton<ILocalTownRoutes>(sp=>new LocalFateTownRoutes(sp.GetRequiredService<LocalTownRoutes>(),sp.GetRequiredService<ILocalFateCatalog>()));
+            builder.Services.AddSingleton<ILocalTownRoutes>(sp =>
+            {
+                ILocalTownRoutes routes = new LocalFateTownRoutes(sp.GetRequiredService<LocalTownRoutes>(), sp.GetRequiredService<ILocalFateCatalog>());
+                if (bridge110)
+                    routes = new Client110NightmareTownRoutes(routes, enabled: true);
+                return routes;
+            });
             builder.Services.AddSingleton<ILocalDungeonCatalog>(sp=>new LocalDungeonCatalog(sp.GetRequiredService<PvfResourceProvider>(),sp.GetRequiredService<ILocalQuestCatalog>(),
                 gameplay.ClientDelegatedCombatEnabled?sp.GetRequiredService<ILocalWisdomEquipmentCatalog>():null,tutorials:sp.GetRequiredService<ILocalTutorialCatalog>(),
                 guildDungeons:sp.GetRequiredService<ILocalGuildDungeonCatalog>(),
@@ -589,7 +599,7 @@ public static partial class Program
             evildomChallenge:!bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalEvildomChallengeHost>():null,
             raids:sp.GetService<LocalBlackExileModule>(),cloudDirectAdmission:cloudDirectAdmission,
             playerConnections:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalPlayerConnections>():null,
-            expertShops:!bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalExpertJobShopModule>():null,
+            expertShops:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalExpertJobShopModule>():null,
             adventureDirectory:!bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalEntryModule>().AdventureDirectory:null,
             aradConquest:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalAradConquestService>():null,
             client110DirectAdmission:sp.GetService<Client110DirectAdmission>(),

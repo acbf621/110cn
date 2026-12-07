@@ -22,6 +22,7 @@ internal static class Client110GrowthSupportTests
         yield return ("110CN GrowthSupport 518 roadmap prerequisites, 490033894 coin debit, purchase limits and buffer double reward", Roadmap619PrereqAndCoinExchange);
         yield return ("110CN GrowthSupport 368 town entry auto-claims first-login box once and suppresses repeat UI 0x978", ProjectEntry368AutoClaimFirstLoginAndSuppressRepeatPopup);
         yield return ("110CN GrowthSupport RosterSyncHandler emits N108/N1588/N2100(3) before N2 character list", RosterSyncFramesPrecedingCharacterListN2);
+        yield return ("110CN GrowthSupport C5 event create (options[9]=1/2) auto-designates 368/851 before N2", EventCreateCharacterAutoDesignates368And851BeforeN2);
         yield return ("110CN GrowthSupport Ispins/Cloister/PreBakal/BakalRaid full-clear matching and half-clear guard", LegionPreBakalAndBakalRaidFullClearMatching);
         yield return ("110CN GrowthSupport real Script.pvf (368/851/518) and festival_catalog_110.json (2660/10011/131/368/851/518) probe", RealPvfAndFestivalCatalogProbe);
     }
@@ -564,6 +565,125 @@ internal static class Client110GrowthSupportTests
         Check.True(c5N2100 > 0 && c5N2100 < c5N2, "C5 ACK5 must remain first and N2100(3) must precede N2");
     }
 
+    private static async Task EventCreateCharacterAutoDesignates368And851BeforeN2()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 12, 30, 0, TimeSpan.FromHours(8));
+        var (baseAccount, baseAssets, templates) = BuildSampleActor(level: 1, job: 0, growType: 1);
+        var catalog = BuildSampleCatalog();
+        var festival = LoadTestFestivalCatalog();
+
+        static byte[] BuildC5Body(byte job, string name, byte growType, byte eventMode)
+            => new PacketWriter(48)
+                .U8(job)
+                .Block(LocalEntryPackets.EncodeCharacterName(name))
+                .Raw([0, 0, 0, 0, 0, 0, 255, 0, growType, eventMode, 0, 0])
+                .Bytes();
+
+        var growthStore = new InMemoryClient110GrowthSupportStore();
+        var executor = new TestGrowthSupportSessionExecutor(growthStore, catalog, templates, () => now);
+        await using var session = new GameSession(32, executor);
+
+        long epoch = Math.Max(1L, baseAccount.Epoch);
+        var chOrdinary = baseAccount.Selected! with { Id = 201, Name = "NormalChar" };
+        var chEvent368 = baseAccount.Selected! with { Id = 202, Name = "Event368Char" };
+        var chEvent851 = baseAccount.Selected! with { Id = 203, Name = "Blade851Char" };
+        var currentAccount = baseAccount with
+        {
+            OwnerGuid = session.Id,
+            Epoch = epoch,
+            Phase = LocalEntryPhase.CharacterList,
+            Characters = [],
+            Selected = null
+        };
+        await session.SubmitAsync(new SeedSnapshotCommand(currentAccount, baseAssets), default);
+
+        async Task<List<WirePacket>> RunCreateAsync(LocalCharacter createdChar, byte eventMode, ushort seq)
+        {
+            var c5Inner = new DelegateFrameHandler(async (pkt, ctx, ct) =>
+            {
+                currentAccount = currentAccount with { Characters = [.. currentAccount.Characters, createdChar] };
+                await session.SubmitAsync(new SeedSnapshotCommand(currentAccount, baseAssets), ct);
+                await ctx.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, 5, pkt.Sequence, [1]), ct);
+                await ctx.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, pkt.Sequence, [0, 0, 0, 0]), ct);
+                return new RouteResult("LocalEntryCreated", "Created");
+            });
+            var wrapped = Client110GrowthSupportModule.WrapRosterSync(c5Inner, catalog, festival, null, () => now);
+            var frames = new List<WirePacket>();
+            var ctx = new RouteContext(
+                session,
+                (raw, _) => { frames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+                (_, _) => ValueTask.CompletedTask)
+            {
+                Client110Bridge = true
+            };
+            byte[] body = BuildC5Body(createdChar.Job, createdChar.Name, createdChar.Gameplay.Progression.GrowType, eventMode);
+            var pkt = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 5, seq, body), TransportKind.Game, PacketDirection.ClientToServer);
+            await wrapped.HandleAsync(pkt, ctx, default);
+            return frames;
+        }
+
+        // 1. 普通创建 (options[9]=0)：不自动绑定 368/851
+        await RunCreateAsync(chOrdinary, eventMode: 0, seq: 30);
+        var state0 = await growthStore.ReadClient110GrowthSupportAsync(currentAccount, default);
+        Check.Equal(0u, state0?.Levelup368.DesignatedCharacterId ?? 0u);
+        Check.Equal(0, state0?.SongOfBlade851.Characters.Length ?? 0);
+
+        // 2. 升级支援入口创建 (options[9]=1)：自动绑定 368 到 202，不占 851 名额
+        var frames1 = await RunCreateAsync(chEvent368, eventMode: 1, seq: 31);
+        var state1 = (await growthStore.ReadClient110GrowthSupportAsync(currentAccount, default))!;
+        Check.Equal(202u, state1.Levelup368.DesignatedCharacterId);
+        Check.Equal(0, state1.SongOfBlade851.Characters.Length);
+        var n1588_1 = frames1.Single(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupCharacterNoticeOpcode);
+        Check.Equal(202, BinaryPrimitives.ReadInt32LittleEndian(n1588_1.Body.AsSpan(1, 4)));
+
+        // 3. 利刃出鞘入口创建 (options[9]=2，displayIndex=2)：368 已有绑定安全保持 202，851 精确绑定到 203（不误绑下标 0）
+        var frames2 = await RunCreateAsync(chEvent851, eventMode: 2, seq: 32);
+        var state2 = (await growthStore.ReadClient110GrowthSupportAsync(currentAccount, default))!;
+        Check.Equal(202u, state2.Levelup368.DesignatedCharacterId);
+        Check.Equal(1, state2.SongOfBlade851.Characters.Length);
+        Check.Equal(203u, state2.SongOfBlade851.Characters[0].CharacterId);
+        var n2100_2 = frames2.Single(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.SongOfBladeInfoNoticeOpcode);
+        Check.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(n2100_2.Body.AsSpan(0, 4)));
+        Check.Equal((byte)1, n2100_2.Body[4]);
+        Check.Equal((byte)2, n2100_2.Body[6]); // displayIndex = 2
+
+        // 4. 空账号直接通过利刃出鞘入口创建 (options[9]=2)：同时自动绑定 368 与 851
+        var freshStore = new InMemoryClient110GrowthSupportStore();
+        var freshExec = new TestGrowthSupportSessionExecutor(freshStore, catalog, templates, () => now);
+        await using var freshSession = new GameSession(16, freshExec);
+        var freshChar = baseAccount.Selected! with { Id = 301, Name = "FreshBlade" };
+        var freshAcc = baseAccount with
+        {
+            OwnerGuid = freshSession.Id,
+            Epoch = epoch,
+            Phase = LocalEntryPhase.CharacterList,
+            Characters = [],
+            Selected = null
+        };
+        await freshSession.SubmitAsync(new SeedSnapshotCommand(freshAcc, baseAssets), default);
+        var freshInner = new DelegateFrameHandler(async (pkt, ctx, ct) =>
+        {
+            freshAcc = freshAcc with { Characters = [freshChar] };
+            await freshSession.SubmitAsync(new SeedSnapshotCommand(freshAcc, baseAssets), ct);
+            await ctx.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, 5, pkt.Sequence, [1]), ct);
+            await ctx.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, pkt.Sequence, [0, 0, 0, 0]), ct);
+            return new RouteResult("LocalEntryCreated", "Created");
+        });
+        var freshWrapped = Client110GrowthSupportModule.WrapRosterSync(freshInner, catalog, festival, null, () => now);
+        var freshCtx = new RouteContext(freshSession, (_, _) => ValueTask.CompletedTask, (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+        byte[] freshBody = BuildC5Body(freshChar.Job, freshChar.Name, freshChar.Gameplay.Progression.GrowType, eventMode: 2);
+        var freshPkt = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 5, 33, freshBody), TransportKind.Game, PacketDirection.ClientToServer);
+        await freshWrapped.HandleAsync(freshPkt, freshCtx, default);
+
+        var freshState = (await freshStore.ReadClient110GrowthSupportAsync(freshAcc, default))!;
+        Check.Equal(301u, freshState.Levelup368.DesignatedCharacterId);
+        Check.Equal(1, freshState.SongOfBlade851.Characters.Length);
+        Check.Equal(301u, freshState.SongOfBlade851.Characters[0].CharacterId);
+    }
+
     private static async Task LegionPreBakalAndBakalRaidFullClearMatching()
     {
         var now = new DateTimeOffset(2026, 12, 7, 10, 0, 0, TimeSpan.FromHours(8));
@@ -721,7 +841,16 @@ internal static class Client110GrowthSupportTests
             var account = context.Snapshot.Get<LocalAccountSnapshot>()!;
             var before = account.Selected is not null ? context.Snapshot.Get<LocalAssetsSnapshot>() : null;
             var currentState = await growthStore.ReadClient110GrowthSupportAsync(account, token);
-            var plan = Client110GrowthSupportRules.Plan(account, before, currentState, req, catalog, templates, clock());
+            Client110GrowthSupportPlan plan;
+            try
+            {
+                plan = Client110GrowthSupportRules.Plan(account, before, currentState, req, catalog, templates, clock());
+            }
+            catch (InvalidDataException ex)
+            {
+                return new CommandEffect("Client110GrowthSupport",
+                    new Client110GrowthSupportOutcome(false, currentState ?? Client110GrowthSupportState.Empty, Reason: ex.Message));
+            }
 
             if (Client110GrowthSupportRules.SameState(plan.Previous, plan.Next) && !plan.AssetsChanged && !plan.MailDelivered)
             {

@@ -55,9 +55,11 @@ public static class Client110PreferencePackets
     public const uint DungeonAndLifeOpeningTutorialId = 400001302U; // Native 0x1479c07 (0x17d78916, 开拓者阿伊开场引导)
     public const ushort TCloudLoginCheckOpcode = 1952;   // Native 0x3f5ccdb (shifted from 100-cap 1927)
     public const ushort SynopsisReadOpcode = 2078;       // Native 0x570b50 (ENUM_CMDPACKET_SYNOPSIS_READ: 17B = 13B stack header + I32 id)
+    public const ushort GrowthGuideUiInfoCommandOpcode = 2140; // Native 0x412caa0 (ENUM_CMDPACKET_GROWTH_GUIDE_UI_INFO: 2B, one-way, no ACK)
     public const ushort AntiBotOpcode = 2159;            // Native 0x5953480 (one-way)
     public const ushort DProtoCallbackOpcode = 2161;     // Native 0x59533b0 (one-way)
     public const ushort SynopsisTableInfoOpcode = 2318;  // Native 0x56ffe0 (ENUM_NOTIPACKET_SYNOPSIS_TABLE_INFO: U8 mode + I16 count + count*I32)
+    public const ushort GrowthGuideUiInfoNoticeOpcode = 2435; // Native 0x3fdba00 (ENUM_NOTIPACKET_GROWTH_GUIDE_UI_INFO: I8 weaponIdx+1 + U8 autoOpenFlag)
 
     public const int UdpCharacteristicBytes = 7;
     public const int OperateRidableObjectBytes = 7;
@@ -75,6 +77,7 @@ public static class Client110PreferencePackets
     public const int CinematicBitmapBytes = 5000;        // 40000 bits = 0x1388 bytes
     public const int SynopsisReadBytes = 17;             // 13B uninit stack header + I32(synopsisId)
     public const int SynopsisReadIdOffset = 13;
+    public const int GrowthGuideUiInfoBytes = 2;         // U8(weaponIdx+1) + U8(reserved/autoOpenFlag)
     public const int DungeonAndLifeTutorialBytes = 5;    // U32(tutorialId) + U8(step)
     public const ushort QuestNotificationMaxIdExclusive = ushort.MaxValue;
 
@@ -258,6 +261,27 @@ public static class Client110PreferencePackets
             writer.I32(id);
         }
         return writer.Bytes();
+    }
+
+    // Native C2140 (0x412caa0): 2B = U8(selectedWeaponIdx + 1) + U8(uninit/reserved), one-way without ACK.
+    public static byte ReadGrowthGuideUiInfo(ReadOnlySpan<byte> body)
+    {
+        if (body.Length != GrowthGuideUiInfoBytes)
+            throw new ProtocolException("110CN growth guide UI info requires 2 bytes");
+        byte weaponSelectionPlus1 = body[0];
+        if (weaponSelectionPlus1 > (byte)sbyte.MaxValue)
+            throw new ProtocolException("110CN growth guide weapon selection exceeds signed byte bound");
+        return weaponSelectionPlus1;
+    }
+
+    // Native N2435 (0x3fdba00): 2B = I8(weaponIdx + 1) + U8(autoOpenFlag).
+    // Client writes GrowthGuideManager[+0x78] = (sbyte)byte0 - 1 (0 -> -1 so 110LvGrowthguide.etc single-weapon keys match),
+    // and sets GrowthGuideManager[+0x7c] = 1 when byte1 == 1.
+    public static byte[] GrowthGuideUiInfo(byte weaponSelectionPlus1, byte autoOpenFlag = 0)
+    {
+        if (weaponSelectionPlus1 > (byte)sbyte.MaxValue)
+            throw new ProtocolException("110CN growth guide weapon selection exceeds signed byte bound");
+        return [weaponSelectionPlus1, autoOpenFlag];
     }
 
     // Native C1907 (0x1478690): U32(tutorialId) + U8(step) = 5B.

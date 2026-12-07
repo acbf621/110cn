@@ -58,7 +58,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
             LocalBuffRegistrationCommand or LocalSkillTrainCommand or LocalSkillSlotCommand or LocalSkillResetCommand or LocalSkillStyleSwitchCommand
                 or LocalSkillQuickSlotSortCommand or LocalSkillCommandSaveCommand or LocalSkillCommandLockCommand
                 or LocalComboChainSaveCommand or LocalCinematicSkipCommand or LocalQuestNotificationsCommand
-                or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand
+                or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand
                 or LocalClassChangeCommand or LocalClassReplacementCommand or LocalClassTicketCommand
                 or LocalQuestAcceptCommand or LocalQuestAbandonCommand or LocalQuestTriggerCommand or LocalQuestCompleteCommand
                 or LocalQuestAnswerCommand or LocalDuelTrainingManualCommand or LocalPastQuestsCommand
@@ -102,7 +102,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
         // The selector exists before the room admission proof. Role preferences
         // and personal queries need only the current member's bound selection.
         if(command is LocalSkillCommandLockCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand
-            or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalRejectQuestCommand or LocalBattlePassSocialReadCommand {QueryOnly:true}
+            or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalRejectQuestCommand or LocalBattlePassSocialReadCommand {QueryOnly:true}
             or LocalWeaponRentalReadCommand or LocalAbaddonViewCommand or LocalDuelChannelInfoCommand)
             return currentScene||run.Phase==LocalDungeonPhase.Selecting&&run.Owner==context.SessionId
                 &&LocalEntryRules.Owns(account,context.SessionId)&&run.Epoch==account.Epoch

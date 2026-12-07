@@ -54,6 +54,7 @@ public static partial class Client110FestivalItemsModule
                 264 when skinStorageEnabled => await Client110SkinStorageModule.HandleVoucherAction507Async(dto, packet.Sequence, context, token),
                 294 => await HandleWatcherGaugeBoxAsync(dto, packet.Sequence, context, token),
                 308 => await Client110AttendanceEventsModule.HandleFatigueMileage308Async(dto, packet.Sequence, context, attendanceCatalog, token),
+                LocalPotionRules.StormWrathWeeklyResetAction => await HandleStormWrathResetTicketAsync(dto, packet.Sequence, context, token),
                 358 => await HandleOneShotEquipmentBoxAsync(dto, packet.Sequence, context, token),
                 LocalPotionRules.ArbitratorGaugeAction => await HandleArbitratorGaugePotionAsync(dto, packet.Sequence, context, token),
                 _ => await HandleQuestTicketAsync(dto, packet.Sequence, context, quests, unlockSpecialChannelQuests, token)
@@ -551,6 +552,58 @@ public static partial class Client110FestivalItemsModule
             }
             await SendAllAsync(context,sequence,frames,token);
             return new("Client110ArbitratorGauge"+outcome.Result,outcome.Reason);
+        }
+
+        private static async ValueTask<RouteResult> HandleStormWrathResetTicketAsync(
+            LocalQuestTicketDto dto,ushort sequence,RouteContext context,CancellationToken token)
+        {
+            uint templateId=context.Session.Snapshot.Get<LocalAssetsSnapshot>() is {} snap
+                &&LocalItemRules.All(snap).SingleOrDefault(r=>r.Location==dto.List&&r.Slot==dto.Slot) is {} src
+                ?src.Template.TemplateId:0u;
+            if(templateId==0u)
+            {
+                await SendAckAsync(context,Client110FestivalItemsPackets.ItemActionOpcode,sequence,
+                    LocalQuestTicketPackets.Rejected(dto),token);
+                return new("Client110StormWrathResetRejected","Storm's Wrath extra entry ticket slot is empty");
+            }
+            var use=new LocalPotionUseCommand(sequence,dto.Slot,dto.List,0,templateId,dto.Reserved)
+            {
+                Action507=new(dto.Action,dto.Argument0,dto.Argument1),
+                NativeRequestPosition=context.NativeRequestPosition,
+                NativeRequestIsNew=context.NativeRequestIsNew
+            };
+            var effect=await context.Session.SubmitAsync(use,token);
+            var outcome=effect.Outcome as LocalPotionOutcome
+                ??throw new ProtocolException("Storm's Wrath reset ticket owner omitted its result");
+            if(outcome.Result==LocalPotionStatus.LeaseLost)
+                throw new ProtocolException("Storm's Wrath reset ticket account owner is retired");
+
+            var frames=new List<(byte Class,ushort Opcode,byte[] Body)>
+            {
+                (1,Client110FestivalItemsPackets.ItemActionOpcode,outcome.Result==LocalPotionStatus.Used
+                    ?LocalQuestTicketPackets.Accepted(dto):LocalQuestTicketPackets.Rejected(dto))
+            };
+            if(outcome.Result is LocalPotionStatus.Used or LocalPotionStatus.Replay)
+            {
+                if(outcome.Account.Selected is null||outcome.Assets is not {} assets)
+                    throw new ProtocolException("Storm's Wrath reset ticket omitted committed character or inventory");
+                LocalAssetsRules.Validate(assets,outcome.Account);
+                frames.Add((0,13,OrdinaryBagPacket188(assets)));
+                await SendAllAsync(context,sequence,frames,token);
+                await Client110DungeonModule.ProjectStormWrathWeeklyAsync(outcome.Account,context,sequence,token);
+                return new("Client110StormWrathReset"+outcome.Result,outcome.Reason);
+            }
+            if(outcome.Result==LocalPotionStatus.Rejected&&outcome.Reason is {Length:>0} reason&&reason.Contains("风暴逆鳞",StringComparison.Ordinal))
+                frames.Add((0,LocalServerNoticePackets.Opcode,LocalServerNoticePackets.Announcement(reason)));
+            await SendAllAsync(context,sequence,frames,token);
+            await context.RecordResultAsync("Client110StormWrathReset"+outcome.Result,JsonSerializer.Serialize(new
+            {
+                dto.Slot,
+                dto.Action,
+                TemplateId=templateId,
+                outcome.Reason
+            }));
+            return new("Client110StormWrathReset"+outcome.Result,outcome.Reason);
         }
 
         private static uint NormalizeQuestTicketAction110(uint wireAction) => wireAction switch

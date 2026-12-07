@@ -828,6 +828,10 @@ public static class Client110GrowthSupportModule
             };
 
             var result = await inner.HandleAsync(packet, capturingContext, token);
+            if (packet.Opcode == 5 && result.Outcome == "LocalEntryCreated")
+            {
+                await TryDesignateCreatedEventCharacterAsync(packet, context, catalog, festival, token);
+            }
             List<(byte Class, ushort Opcode, byte[] Body)>? growthFrames = null;
             if (result.Outcome is "LocalEntryList" or "LocalEntryCreated" or "LocalEntryDeleted" or "LocalEntryReturned")
             {
@@ -866,6 +870,83 @@ public static class Client110GrowthSupportModule
                     await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, growthFrames, token);
             }
             return result;
+        }
+    }
+
+    // DNF.exe 0x1406f0901..0x1406f0a88 / 0x142eaeeb0 / 0x1421c7740 实证：
+    // 活动建角入口经确认弹窗发出的 C5 12B options[9] 携带活动模式（1=Event368 升级支援，2=Event851 利刃出鞘+368）；
+    // 当 368 与 851 同时开启时，客户端在 ACK5 成功后不再补发 C681(368,1,charId,0)，需由服务端在建角成功后自动完成指定。
+    private static async ValueTask TryDesignateCreatedEventCharacterAsync(
+        WirePacket packet,
+        RouteContext context,
+        Client110GrowthSupportCatalogData catalog,
+        Client110FestivalCatalog festival,
+        CancellationToken token)
+    {
+        byte eventMode;
+        string createdName;
+        try
+        {
+            var createReq = Client110EntryPackets.ReadCreateRequest(packet.Body);
+            eventMode = Client110EntryPackets.ReadCreateEventMode(createReq.Job, createReq.Options);
+            createdName = createReq.Name;
+        }
+        catch (ProtocolException)
+        {
+            return;
+        }
+
+        if (eventMode is not (1 or 2))
+            return;
+
+        var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+        if (account is null || !LocalEntryRules.Owns(account, context.Session.Id))
+            return;
+
+        int displayIndex = -1;
+        for (int i = 0; i < account.Characters.Length; i++)
+        {
+            if (string.Equals(account.Characters[i].Name, createdName, StringComparison.Ordinal))
+            {
+                displayIndex = i;
+                break;
+            }
+        }
+        if (displayIndex < 0)
+            return;
+
+        var created = account.Characters[displayIndex];
+        var activeIds = festival.GetActiveEventIds();
+        if (eventMode >= 1
+            && catalog.Levelup368 is not null
+            && activeIds.Contains(Client110GrowthSupportPackets.LevelupEventId))
+        {
+            try
+            {
+                await context.Session.SubmitAsync(
+                    new Client110GrowthSupportCommand(
+                        packet.Sequence,
+                        Client110GrowthSupportOperation.Levelup368Designate,
+                        Arg0: checked((int)created.Id)),
+                    token);
+            }
+            catch (NotSupportedException) { }
+        }
+
+        if (eventMode == 2
+            && catalog.SongOfBlade851 is not null
+            && activeIds.Contains(Client110GrowthSupportPackets.SongOfBladeEventId))
+        {
+            try
+            {
+                await context.Session.SubmitAsync(
+                    new Client110GrowthSupportCommand(
+                        packet.Sequence,
+                        Client110GrowthSupportOperation.SongOfBlade851Designate,
+                        Arg0: displayIndex),
+                    token);
+            }
+            catch (NotSupportedException) { }
         }
     }
 

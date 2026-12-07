@@ -300,6 +300,17 @@ public static partial class Program
                 services.GetService<ILocalItemTemplates>(),
                 executor);
         }
+        if (planningAssets is null && assets is IClient110NightmareCloisterStore nightmareCloisterStore)
+        {
+            var nightmareCatalog = services.GetService<Client110NightmareCloisterSupport>()?.Catalog
+                ?? Client110NightmareCloisterCatalogData.Empty;
+            executor = new Client110NightmareCloisterExecutor(
+                assets,
+                nightmareCloisterStore,
+                nightmareCatalog,
+                services.GetService<ILocalItemTemplates>(),
+                executor);
+        }
         if (planningAssets is null && services.GetService<Client110ExchangePaymentItemSupport>()?.Catalog is { } exchangePaymentItem)
             executor = new Client110ExchangePaymentItemExecutor(assets, exchangePaymentItem, executor);
         return new ChannelEntryExecutor(new LocalMailboxPresentationExecutor(executor));

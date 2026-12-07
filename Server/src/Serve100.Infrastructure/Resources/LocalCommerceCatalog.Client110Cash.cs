@@ -295,19 +295,22 @@ public sealed partial class LocalCommerceCatalog
         if(isCashPackage)
         {
             if(!allowCashPackage)return null;
+            LocalItemTemplate pkg;
             try
             {
-                return LocalPvfCashPackageTemplates.Parse(id,text,hash);
+                pkg=LocalPvfCashPackageTemplates.Parse(id,text,hash);
             }
             catch(InvalidDataException)
             {
                 long? pkgExpiry=ParseClient110Expiration(id,text);
                 byte pkgLevel=ParseClient110MinimumLevel(text);
-                uint pkgLimit=ParseClient110StackLimit(text);
-                var pkg=new LocalItemTemplate(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,pkgLimit,0,pkgLevel,ushort.MaxValue,hash)
+                uint pkgLimit=ParseClient110StackLimit(text,uint.MaxValue);
+                pkg=new LocalItemTemplate(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,pkgLimit,0,pkgLevel,ushort.MaxValue,hash)
                     {CashPackage=true,ResourceExpiration=pkgExpiry};
-                return LocalItemRules.ValidTemplate(pkg)?pkg:null;
             }
+            if(asPackageReward)pkg=pkg with {CashPackageReward=true};
+            if(text.Contains("[archer]",StringComparison.OrdinalIgnoreCase))pkg=pkg with {ArcherPermitted=true};
+            return LocalItemRules.ValidTemplate(pkg)?pkg:null;
         }
 
         try
@@ -365,13 +368,13 @@ public sealed partial class LocalCommerceCatalog
         catch(InvalidDataException){return 1;}
     }
 
-    private static uint ParseClient110StackLimit(string text)
+    private static uint ParseClient110StackLimit(string text,uint defaultLimit=1000u)
     {
         try
         {
-            double value=CommerceResourceTexts.Number(text,"stack limit",1000);
-            return value is >=1 and <=uint.MaxValue&&value==Math.Truncate(value)?(uint)value:1000u;
+            double value=CommerceResourceTexts.Number(text,"stack limit",defaultLimit);
+            return value is >=1 and <=uint.MaxValue&&value==Math.Truncate(value)?(uint)value:defaultLimit;
         }
-        catch(InvalidDataException){return 1000u;}
+        catch(InvalidDataException){return defaultLimit;}
     }
 }

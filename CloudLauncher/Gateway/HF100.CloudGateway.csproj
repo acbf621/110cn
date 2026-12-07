@@ -14,6 +14,7 @@
     <ProjectReference Include="../../Server/src/Serve100.Infrastructure/Serve100.Infrastructure.csproj" />
     <Compile Include="../../Server/src/Serve100.Host/CloudTunnelTicket.cs" Link="CloudTunnelTicket.cs" />
     <Compile Include="../../Server/src/Serve100.Host/CloudDirectTicket.cs" Link="CloudDirectTicket.cs" />
+    <Compile Include="../../Server/src/Serve100.Host/Client110NativeTicket.cs" Link="Client110NativeTicket.cs" />
     <Compile Include="../../Server/src/Serve100.Host/CloudTunnelAdmission.cs" Link="CloudTunnelAdmission.cs" />
     <Compile Include="../../Server/src/Serve100.Host/BoundedConsoleTextWriter.cs" Link="BoundedConsoleTextWriter.cs" />
     <PackageReference Include="MySqlConnector" Version="2.6.2" />

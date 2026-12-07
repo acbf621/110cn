@@ -12,7 +12,7 @@ internal sealed partial class MySqlStateStore
         LocalAssetsSnapshot before,LocalAssetsSnapshot after,LocalInventoryAction action,long now,CancellationToken token)
     {
         static Dictionary<(byte Location,ushort Slot),InventorySlotFact> Inventory(LocalAssetsSnapshot assets)
-            =>LocalItemRules.All(assets).Where(row=>row.Location is 0 or 2 or 3 or 12)
+            =>LocalItemRules.All(assets).Where(row=>row.Location is 0 or 2 or 3 or 12 or LocalItemRules.ExtendedPersonalCargoLocation)
                 .ToDictionary(row=>(row.Location,row.Slot),row=>new InventorySlotFact(row.InstanceId,row.Template.TemplateId,row.Count));
 
         var previous=Inventory(before);

@@ -543,7 +543,11 @@ public static partial class LocalClient110GrowthRules
 
         var debits = ImmutableArray.CreateBuilder<LocalAssetDebit>();
         if (!isTransfer)
+        {
+            if (material.Attributes.Amalgamation is not null)
+                throw new InvalidDataException("Fused equipment cannot be consumed as growth material");
             debits.Add(new LocalAssetDebit(material.InstanceId, 1, material));
+        }
 
         var targetOpt = ResolveEffectiveOptions(target, catalog) ?? new LocalEpic110OptionState();
         var matOpt = ResolveEffectiveOptions(material, catalog) ?? new LocalEpic110OptionState();
@@ -900,6 +904,18 @@ public static partial class LocalClient110GrowthRules
     {
         var aTarget = target.Attributes;
         var aMat = material.Attributes;
+
+        bool targetHasHazy = LocalMistGearRules.IsHazyMistGearFusion(target);
+        bool matHasHazy = LocalMistGearRules.IsHazyMistGearFusion(material);
+        bool targetIsPureMist = !targetHasHazy && nextTargetOpt.IsMistGear;
+        bool matIsPureMist = !matHasHazy && nextMaterialOpt.IsMistGear;
+        if ((targetIsPureMist && matHasHazy) || (matIsPureMist && targetHasHazy))
+            throw new InvalidDataException("Cannot swap MistGear part fusion onto pure MistGear equipment");
+
+        // Group 19 朦胧星辰百变的视觉标志 IsMistGear 必须随 Amalgamation(Group 19) 同步迁移，
+        // 严禁转移走 Amalgamation 后在源装备遗留 IsMistGear=true 导致分解+提炼 1 变 2 刷部件。
+        nextTargetOpt = nextTargetOpt with { IsMistGear = targetIsPureMist || matHasHazy };
+        nextMaterialOpt = nextMaterialOpt with { IsMistGear = matIsPureMist || targetHasHazy };
 
         var nextTargetAttr = aTarget with
         {
@@ -1290,10 +1306,10 @@ public static partial class LocalClient110GrowthRules
         }
         else
         {
-            // 仅允许已是星辰百变装备的源装进行形态/词条变换，且穿戴中（Location==3）禁止跨部位变换以防槽位错配
+            // 仅允许纯净星辰百变装备（非 Group 19 朦胧融合态）进行形态/词条变换，且穿戴中（Location==3）禁止跨部位变换以防槽位错配
             var oldOpt = source.Attributes.Epic110Options;
-            if (oldOpt is not { IsMistGear: true })
-                throw new InvalidDataException("Source equipment is not a MistGear item");
+            if (oldOpt is null || !LocalMistGearRules.IsPureMistGear(source))
+                throw new InvalidDataException("Source equipment is not a pure MistGear item");
             if (cmd.SourceList == 3 && targetTemplate.WornSlot != source.Template.WornSlot)
                 throw new InvalidDataException("Equipped MistGear cannot change equipment slot while worn");
 

@@ -87,7 +87,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
-        if(command is not (LocalGameplayInitializeCommand or LocalAutomaticAwakeningRecoverCommand or LocalSkillTrainCommand or LocalSkillSlotCommand or LocalSkillQuickSlotSortCommand or LocalSkillResetCommand or LocalSkillCommandLockCommand or LocalSkillStyleSwitchCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalTrainingRoomDamageSaveCommand or LocalTrainingRoomStopwatchSaveCommand or LocalComboChainSaveCommand))return await inner.ExecuteAsync(command,context,token);
+        if(command is not (LocalGameplayInitializeCommand or LocalAutomaticAwakeningRecoverCommand or LocalSkillTrainCommand or LocalSkillSlotCommand or LocalSkillQuickSlotSortCommand or LocalSkillResetCommand or LocalSkillCommandLockCommand or LocalSkillStyleSwitchCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalTrainingRoomDamageSaveCommand or LocalTrainingRoomStopwatchSaveCommand or LocalComboChainSaveCommand))return await inner.ExecuteAsync(command,context,token);
         var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
         var assets=context.Snapshot.Get<LocalAssetsSnapshot>();
         CommandEffect Reject(LocalGameplayStatus result,string? reason=null,ushort error=7)=>new("LocalSkills",new LocalGameplayOutcome(result,account,assets,Error:error,Reason:reason));
@@ -97,7 +97,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
         bool commandLocks=command is LocalSkillCommandLockCommand;
         bool commandSave=command is LocalSkillCommandSaveCommand;
         bool quickSlotSync=command is LocalSkillQuickSlotSortCommand {Parameter:0,Context:1 or 3};
-        bool preference=command is LocalCinematicSkipCommand or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalTrainingRoomDamageSaveCommand or LocalTrainingRoomStopwatchSaveCommand;
+        bool preference=command is LocalCinematicSkipCommand or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalTrainingRoomDamageSaveCommand or LocalTrainingRoomStopwatchSaveCommand;
         bool duel=LocalSkillBuilds.IsDuel(context.Snapshot.Get<LocalChannelState>());
         var dungeon=context.Snapshot.Get<LocalDungeonState>();var recovery=context.Snapshot.Get<LocalTownRecovery>();
         // Duel lobbies deliberately retain Selected, so the general town asset
@@ -186,6 +186,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
                     LocalStoryDigestUpdateCommand=>LocalClientPreferences.MarkStoryDigestSeen(profile,selected.Level),
                     LocalSynopsisReadCommand read=>LocalClientPreferences.MarkSynopsisRead(profile,read.SynopsisId),
                     LocalDungeonAndLifeTutorialCommand dnl=>LocalClientPreferences.MarkDungeonAndLifeTutorial(profile,dnl.TutorialId,dnl.Step),
+                    LocalGrowthGuideWeaponCommand gg=>LocalClientPreferences.SaveGrowthGuideWeapon(profile,gg.WeaponSelectionPlus1),
                     LocalTrainingRoomDamageSaveCommand trDmg=>LocalTrainingRoomRules.SaveDamage(profile,trDmg.MonsterId,trDmg.ModeType,trDmg.Skills,trDmg.IsSpecialFlag),
                     LocalTrainingRoomStopwatchSaveCommand trSw=>LocalTrainingRoomRules.SaveStopwatch(profile,trSw.MonsterId,trSw.StopwatchMs,trSw.IsSpecialFlag),
                     _=>throw new InvalidOperationException("Unexpected preference command")
@@ -296,7 +297,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
     private bool SettingsUnchanged(SessionCommand command,LocalCharacter character,bool duel)
     {
         if(command is not (LocalSkillCommandLockCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand
-            or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalComboChainSaveCommand))return false;
+            or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalComboChainSaveCommand))return false;
         var original=character.Gameplay;
         if(duel&&original.DuelSkills is null)return false;
         try
@@ -311,6 +312,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
                 LocalStoryDigestUpdateCommand=>ReferenceEquals(original,LocalClientPreferences.MarkStoryDigestSeen(original,character.Level)),
                 LocalSynopsisReadCommand read=>ReferenceEquals(original,LocalClientPreferences.MarkSynopsisRead(original,read.SynopsisId)),
                 LocalDungeonAndLifeTutorialCommand dnl=>ReferenceEquals(original,LocalClientPreferences.MarkDungeonAndLifeTutorial(original,dnl.TutorialId,dnl.Step)),
+                LocalGrowthGuideWeaponCommand gg=>ReferenceEquals(original,LocalClientPreferences.SaveGrowthGuideWeapon(original,gg.WeaponSelectionPlus1)),
                 LocalComboChainSaveCommand combo when !duel&&character.Job==LocalSkillCombinations.Job
                     &&!combo.Chains.IsDefaultOrEmpty&&combo.Chains.Length<=LocalSkillCombinations.MaximumGroups=>SameComboSettings(profile,combo.Chains,character.Job),
                 _=>false

@@ -13,8 +13,16 @@ public static class LocalExpertJobModule
         foreach(var route in routes)
             yield return route.Key is {Transport:TransportKind.Game,Direction:PacketDirection.ClientToServer,Class:1,Opcode:44 or 120}
                 ?new(route.Key,new Wrapper(route.Value,catalog)):route;
+        foreach(var route in CommandRoutes(catalog,prepareEquipment,prepareDisassembly,quests))
+            yield return route;
+    }
+    internal static IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> CommandRoutes(
+        ILocalExpertJobCatalog catalog,Action<IEnumerable<uint>>? prepareEquipment=null,Action<IEnumerable<uint>>? prepareDisassembly=null,
+        ILocalQuestCatalog? quests=null,bool unlockSpecialChannelQuests=false)
+    {
         foreach(ushort opcode in new ushort[]{235,238,236,239,240,603,593,408})
-            yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,opcode),new Handler(opcode,catalog,prepareEquipment,prepareDisassembly,quests));
+            yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,opcode),
+                new Handler(opcode,catalog,prepareEquipment,prepareDisassembly,quests,unlockSpecialChannelQuests));
     }
     public static async ValueTask ProjectAsync(RouteContext context,ushort sequence,LocalCharacter character,CancellationToken token,ILocalExpertJobCatalog? catalog=null)
     {
@@ -64,7 +72,7 @@ public static class LocalExpertJobModule
         }
     }
     private sealed class Handler(ushort opcode,ILocalExpertJobCatalog catalog,Action<IEnumerable<uint>>? prepare,
-        Action<IEnumerable<uint>>? prepareDisassembly,ILocalQuestCatalog? quests):IFrameHandler
+        Action<IEnumerable<uint>>? prepareDisassembly,ILocalQuestCatalog? quests,bool unlockSpecialChannelQuests=false):IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
         {
@@ -142,19 +150,28 @@ public static class LocalExpertJobModule
                 var character=outcome.Account.Selected!;
                 await Send(outcome.Replayed?LocalExpertJobPackets.Rejected():LocalExpertJobPackets.GivenUp(checked((uint)next.Gold),
                     GiveUpCount(character.Gameplay)));
-                await Publish(context,packet.Sequence,outcome,token,catalog);
-                await LocalSkillsModule.ProjectAsync(context,packet.Sequence,character,token);
-                if(quests is not null)
-                    foreach(var projection in LocalQuestsModule.ProjectionPackets(character,next,quests).OrderBy(row=>row.Opcode==356?0:1))
-                        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,projection.Opcode,packet.Sequence,
-                            projection.Body,compressed:projection.Opcode==356),token);
+                await Publish(context,packet.Sequence,outcome,token,catalog,original);
+                if(context.Client110Bridge)
+                {
+                    await Client110AssetsSkillsModule.ProjectSkillsAsync(context,packet.Sequence,character,token);
+                    if(quests is not null)
+                        await Client110QuestsCommerceModule.ProjectQuestsInternalAsync(context,packet.Sequence,character,quests,next,token,unlockSpecialChannelQuests);
+                }
+                else
+                {
+                    await LocalSkillsModule.ProjectAsync(context,packet.Sequence,character,token);
+                    if(quests is not null)
+                        foreach(var projection in LocalQuestsModule.ProjectionPackets(character,next,quests).OrderBy(row=>row.Opcode==356?0:1))
+                            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,projection.Opcode,packet.Sequence,
+                                projection.Body,compressed:projection.Opcode==356),token);
+                }
                 return new("LocalExpertJobCompleted");
             }
             if(opcode==408)
             {
                 await Send(outcome.Replayed?LocalExpertJobPackets.Rejected():LocalExpertJobPackets.Extracted(0,checked((ushort)request.SourceSlot),
                     outcome.Grants.Select(row=>(row.Slot,row.TemplateId,row.Granted)).ToArray()));
-                await Publish(context,packet.Sequence,outcome,token,catalog);return new("LocalExpertJobCompleted");
+                await Publish(context,packet.Sequence,outcome,token,catalog,original);return new("LocalExpertJobCompleted");
             }
             if(opcode==593)
             {
@@ -173,7 +190,7 @@ public static class LocalExpertJobModule
                             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,projection.Opcode,packet.Sequence,projection.Body),token);
                         await ProjectAsync(context,packet.Sequence,character,token,catalog);
                     }
-                    else await Publish(context,packet.Sequence,outcome,token,catalog);
+                    else await Publish(context,packet.Sequence,outcome,token,catalog,original);
                     await Tutorial();
                 }
                 return new("LocalExpertJobCompleted");
@@ -182,7 +199,7 @@ public static class LocalExpertJobModule
             {
                 await Send(outcome.Replayed?LocalExpertJobPackets.Rejected():LocalExpertJobPackets.Disassembled(0,request.Owner,request.SourceSlots,
                     outcome.Grants.Select(row=>(row.Slot,row.TemplateId,row.Granted)).ToArray(),checked((uint)next.Gold),outcome.Account.Selected!.Gameplay.ExpertJob!.Durability));
-                await Publish(context,packet.Sequence,outcome,token,catalog);
+                await Publish(context,packet.Sequence,outcome,token,catalog,original);
                 if(context.Client110Bridge&&!outcome.Replayed
                     &&LocalCustomOptionCollectionRules.HasChanged(originalGameplay,outcome.Account.Selected?.Gameplay))
                 {
@@ -193,7 +210,7 @@ public static class LocalExpertJobModule
                 }
                 await Tutorial();return new("LocalExpertJobCompleted");
             }
-            await Publish(context,packet.Sequence,outcome,token,catalog);
+            await Publish(context,packet.Sequence,outcome,token,catalog,original);
             var state=outcome.Account.Selected!.Gameplay.ExpertJob!;
             byte[] body=opcode switch
             {
@@ -208,6 +225,11 @@ public static class LocalExpertJobModule
             async ValueTask Tutorial()
             {
                 if(result.Tutorial is null||outcome.Replayed||quests is null)return;
+                if(context.Client110Bridge)
+                {
+                    await Client110QuestsCommerceModule.ProjectQuestsInternalAsync(context,packet.Sequence,outcome.Account.Selected!,quests,next,token,unlockSpecialChannelQuests);
+                    return;
+                }
                 bool inDungeon=context.Session.Snapshot.Get<LocalDungeonState>() is {Phase:LocalDungeonPhase.Loading or LocalDungeonPhase.Ready};
                 foreach(var projection in LocalQuestsModule.ProjectionPackets(outcome.Account.Selected!,next,quests,inDungeon))
                     await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,projection.Opcode,packet.Sequence,
@@ -220,6 +242,23 @@ public static class LocalExpertJobModule
     {
         // ACK593 looks up the old inputs. Apply only committed slot changes
         // after the callback, keeping the active inventory and shop windows intact.
+        if(context.Client110Bridge)
+        {
+            foreach(var packet in Client110AssetsSkillsModule.BuildOrdinaryBagChangePackets110(before,after))
+                yield return packet;
+            if(targetList!=3)yield break;
+            var old110=before.Worn.Single(row=>row.Slot==targetSlot);
+            var current110=after.Worn.Single(row=>row.Slot==targetSlot);
+            if(LocalItemRules.Same(old110,current110))yield break;
+            yield return (14,Client110AssetsPackets.OrdinaryWornDelta([LocalAssetsModule.ItemView(current110)]));
+            if(context.Session.Snapshot.Get<LocalDungeonState>()?.Current(account)!=true&&account.Selected is {} selected)
+            {
+                yield return (2,LocalActorProjection.Mode1(context,LocalEntryModule.View(selected),full:true,after));
+                uint fame=LocalActorProjection.ResolveClient110Fame(account,selected,after);
+                yield return (Client110EntryPackets.FameUpdateNoticeOpcode,Client110EntryPackets.FameUpdate(selected.Id,fame));
+            }
+            yield break;
+        }
         foreach(var delta in LocalInventoryAcquisitionModule.Delta(before,after,refreshWallets:false))
             yield return (14,delta);
         if(targetList!=3)yield break;
@@ -231,10 +270,13 @@ public static class LocalExpertJobModule
             yield return (2,LocalActorProjection.Mode1(context,LocalEntryModule.View(account.Selected!),true));
     }
 
-    private static async ValueTask Publish(RouteContext context,ushort sequence,LocalExpertJobOutcome outcome,CancellationToken token,ILocalExpertJobCatalog catalog)
+    internal static async ValueTask Publish(RouteContext context,ushort sequence,LocalExpertJobOutcome outcome,CancellationToken token,ILocalExpertJobCatalog catalog,LocalAssetsSnapshot? before=null)
     {
         var character=outcome.Account.Selected!;var assets=outcome.Assets!;
-        await LocalAssetsModule.ProjectGameplayAsync(context,sequence,outcome.Account,assets,token);
+        if(context.Client110Bridge)
+            await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(context,sequence,before,assets,token);
+        else
+            await LocalAssetsModule.ProjectGameplayAsync(context,sequence,outcome.Account,assets,token);
         if(context.Session.Snapshot.Get<LocalDungeonState>()?.Current(outcome.Account)!=true)
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,2,sequence,LocalActorProjection.Mode0(context,LocalEntryModule.View(character))),token);
         await ProjectAsync(context,sequence,character,token,catalog);

@@ -143,11 +143,17 @@ public static partial class Client110AdvancedAndNoblesseTests
         await h.SendAsync(16, new PacketWriter(21).U32(100003312u).Raw(new byte[17]).Bytes());
         Check.True(outbound.Any(p => p.Class == 1 && p.Opcode == 16 && p.Body[0] == 0), "Direct WCV C16 without C2129 must be rejected");
 
-        // 3b. 名望不足 (10000 < 36132) 发 C2129 必须直接预检拒绝
+        // 3b. 名望不足 (10000 < 36132) 发 C2129/C2131/C2007/C1986 必须预检拒绝且返回 23B 失败 ACK (err=0x155)，杜绝 3B 触发客户端 C217 吞提示
         await session.SubmitAsync(new SeedStateCommand(acc with { Characters = [lowFameHero], Selected = lowFameHero }));
-        outbound.Clear();
-        await h.SendAsync(2129, []);
-        Check.True(outbound.Any(p => p.Class == 1 && p.Opcode == 2129 && p.Body[0] == 0), "WCV C2129 must reject fame below 36132");
+        foreach (ushort startOp in (ushort[])[2129, 2131, 2007, 1986])
+        {
+            outbound.Clear();
+            await h.SendAsync(startOp, []);
+            var failAck = outbound.Single(p => p.Class == 1 && p.Opcode == startOp);
+            Check.Equal((byte)0, failAck.Body[0]);
+            Check.Equal(23, failAck.Body.Length);
+            Check.Equal((ushort)0x155, BinaryPrimitives.ReadUInt16LittleEndian(failAck.Body.AsSpan(1, 2)));
+        }
 
         // 3c. 恢复高名望 -> C2129 启动白云溪谷 -> C2130 达成悬赏任务 -> Boss 房通关瞬间立刻推 N2422(state=3) 且即时发奖落库！
         await session.SubmitAsync(new SeedStateCommand(acc));
@@ -169,12 +175,20 @@ public static partial class Client110AdvancedAndNoblesseTests
         outbound.Clear();
         deliveredMailKeys.Clear();
         await h.SendAsync(46, []);
-        var wcvClearNotice = outbound.Single(p => p.Class == 0 && p.Opcode == 2422);
-        Check.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(wcvClearNotice.Body.AsSpan(0, 4)));
+        // DNF.exe 0x5984471 + 0x18493d0 + 0xe021d0 铁证：通关瞬间推 N2422(state=5, subState=1)
+        // 既完全绕过 state=3 的 0x4602f40 退图锁，又让 SemiRaidManager::0x18493d0() 返回 false 立即亮起 UI 0xa0 F12 返回城镇！
+        var wcvClearNotice = outbound.LastOrDefault(p => p.Class == 0 && p.Opcode == 2422)
+            ?? throw new InvalidOperationException("WCV clear must immediately push N2422(state=5, subState=1)");
+        Check.Equal(5, BinaryPrimitives.ReadInt32LittleEndian(wcvClearNotice.Body.AsSpan(0, 4)));
+        Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(wcvClearNotice.Body.AsSpan(4, 4)));
         Check.True(!deliveredMailKeys.Any(k => k.StartsWith("client110:wcv:", StringComparison.Ordinal)),
             "WCV clear rewards now belong to clear cards and must not double-grant background mail");
+        outbound.Clear();
+        await h.SendAsync(42, []);
+        Check.True(!outbound.Any(p => p.Class == 0 && p.Opcode == 2422),
+            "WCV exit after already-emitted N2422(state=5) must be idempotent");
 
-        // 3d. 索利达里斯：第 2 次使用共享白海配额 (1/2 -> 0/2)，且 N2424 包含 11 节点、C2132 上限 3 级、通关瞬间推 state=3
+        // 3d. 索利达里斯：第 2 次使用共享白海配额 (1/2 -> 0/2)，且 N2424 包含 11 节点、C2132 上限 3 级、通关瞬间推 state=5, subState=1
         outbound.Clear();
         await h.SendAsync(2131, []);
         var solStartN2424 = outbound.Last(p => p.Class == 0 && p.Opcode == 2424);
@@ -191,16 +205,42 @@ public static partial class Client110AdvancedAndNoblesseTests
         outbound.Clear();
         deliveredMailKeys.Clear();
         await h.SendAsync(46, []);
-        var solClearNotice = outbound.Single(p => p.Class == 0 && p.Opcode == 2424);
-        Check.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(solClearNotice.Body.AsSpan(0, 4)));
+        var solClearNotice = outbound.LastOrDefault(p => p.Class == 0 && p.Opcode == 2424)
+            ?? throw new InvalidOperationException("Solidaris clear must immediately push N2424(state=5, subState=1)");
+        Check.Equal(5, BinaryPrimitives.ReadInt32LittleEndian(solClearNotice.Body.AsSpan(0, 4)));
+        Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(solClearNotice.Body.AsSpan(4, 4)));
         Check.True(!deliveredMailKeys.Any(k => k.StartsWith("client110:solidaris:", StringComparison.Ordinal)),
             "Solidaris clear rewards now belong to clear cards and must not double-grant background mail");
+        outbound.Clear();
+        await h.SendAsync(42, []);
+        Check.True(!outbound.Any(p => p.Class == 0 && p.Opcode == 2424),
+            "Solidaris exit after already-emitted N2424(state=5) must be idempotent");
 
-        // 3e. 共享每周 2 次配额用尽 -> 第 3 次进白云溪谷必须拒绝；跨周四 06:00 后自动恢复！
+        // 3d-2. 毁坏的寂静城：通关瞬间推 N2192(state=5, subState=1)，退图幂等不重复发
+        outbound.Clear();
+        await h.SendAsync(2007, []);
+        var dcodClearRoom = new LocalDungeonRoom(0, 5, 100008610u, [new LocalDungeonMonster(109015500u, 110, 3, BlocksRoom: true)]);
+        var dcodClearDef = new LocalDungeonDefinition(100002627u, 1, 0, 0, 5, dcodClearRoom) { Difficulty = 0, Rooms = [dcodClearRoom] };
+        await session.SubmitAsync(new SeedStateCommand(new LocalDungeonState(session.Id, 1, 1001, LocalDungeonPhase.Ready, 328, [100002627u])
+        { Definition = dcodClearDef, Room = dcodClearRoom, DungeonCleared = true }));
+        outbound.Clear();
+        await h.SendAsync(46, []);
+        var dcodClearNotice = outbound.LastOrDefault(p => p.Class == 0 && p.Opcode == 2192)
+            ?? throw new InvalidOperationException("DCOD clear must immediately push N2192(state=5, subState=1)");
+        Check.Equal(5, BinaryPrimitives.ReadInt32LittleEndian(dcodClearNotice.Body.AsSpan(0, 4)));
+        Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(dcodClearNotice.Body.AsSpan(4, 4)));
+        outbound.Clear();
+        await h.SendAsync(42, []);
+        Check.True(!outbound.Any(p => p.Class == 0 && p.Opcode == 2192),
+            "DCOD exit after already-emitted N2192(state=5) must be idempotent");
+
+        // 3e. 共享每周 2 次配额用尽 -> 第 3 次进白云溪谷必须返回 23B 拒绝 ACK (err=0x155)；跨周四 06:00 后自动恢复！
         outbound.Clear();
         await h.SendAsync(2129, []);
-        Check.True(outbound.Any(p => p.Class == 1 && p.Opcode == 2129 && p.Body[0] == 0),
-            "WCV & Solidaris must share 2/week quota and reject the 3rd weekly start");
+        var quotaFailAck = outbound.Single(p => p.Class == 1 && p.Opcode == 2129);
+        Check.Equal((byte)0, quotaFailAck.Body[0]);
+        Check.Equal(23, quotaFailAck.Body.Length);
+        Check.Equal((ushort)0x155, BinaryPrimitives.ReadUInt16LittleEndian(quotaFailAck.Body.AsSpan(1, 2)));
         currentTime = currentTime.AddDays(7);
         outbound.Clear();
         await h.SendAsync(2129, []);
@@ -620,6 +660,17 @@ public static partial class Client110AdvancedAndNoblesseTests
         Check.Equal(1, enteredRecords.Count);
         Check.Equal(Client110AdvancedClearCards.MeisterPhase1DungeonId, enteredRecords[0].DungeonId);
         Check.Equal((byte)2, enteredRecords[0].Difficulty);
+        // 建队托管进图首房 N29 尾字节必须为 0xFF，与 LocalPartyDungeonHost / 军团本首房一致
+        WirePacket? autoN29 = null;
+        for (int wait = 0; wait < 40 && autoN29 is null; wait++)
+        {
+            lock (autoOut)
+                autoN29 = autoOut.LastOrDefault(p => p.Class == 0 && p.Opcode == 29);
+            if (autoN29 is null)
+                await Task.Delay(25);
+        }
+        Check.True(autoN29 is not null, "Advanced countdown auto-entry must publish first-room N29");
+        Check.Equal((byte)0xFF, autoN29!.Body[^1]);
 
         // 倒计时期间 C1735 放弃 -> 必须取消倒计时且绝不自动进图
         await autoSession.SubmitAsync(new SeedStateCommand(LocalDungeonState.Empty));

@@ -11,9 +11,9 @@ public static class LauncherUpdateRules
     public const int MaximumManifestBytes=16*1024;
     public const long MaximumFileBytes=256L*1024*1024;
 
-    public static void Validate(LauncherUpdateManifest manifest)
+    public static void Validate(LauncherUpdateManifest manifest,string expectedProfile=Profile)
     {
-        if(manifest is null || manifest.Schema!=1 || manifest.Profile!=Profile || manifest.Architecture!=Architecture ||
+        if(manifest is null || manifest.Schema!=1 || manifest.Profile!=expectedProfile || manifest.Architecture!=Architecture ||
             manifest.Size is <=0 or >MaximumFileBytes || manifest.Sha256 is not {Length:64} ||
             manifest.Sha256.Any(c=>!char.IsAsciiHexDigit(c)))
             throw new InvalidDataException("登录器更新清单的版本、架构、大小或摘要无效。");

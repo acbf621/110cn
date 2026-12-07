@@ -67,13 +67,15 @@ public static partial class Client110FestivalItemsModule
         bool skinStorageEnabled = false,
         Client110AttendanceEventCatalogData? attendanceCatalog = null,
         Action<uint, uint>? preparePetEvolution = null,
-        Client110GrowthSupportCatalogData? growthSupportCatalog = null)
+        Client110GrowthSupportCatalogData? growthSupportCatalog = null,
+        Client110NightmareCloisterCatalogData? nightmareCloisterCatalog = null,
+        ILocalExpertJobCatalog? expertJobs = null)
     {
         var collectHandler = new CollectBoxHandler(catalog, collectBoxes, clock);
         return new Dictionary<ushort, IFrameHandler>
         {
             [Client110FestivalItemsPackets.DisassembleOpcode] = new DisassembleHandler(battlePass),
-            [Client110FestivalItemsPackets.PotionOpcode] = new PotionHandler(experienceItems, quests, unlockSpecialChannelQuests),
+            [Client110FestivalItemsPackets.PotionOpcode] = new PotionHandler(experienceItems, quests, unlockSpecialChannelQuests, expertJobs),
             [Client110FestivalItemsPackets.UpgradeOpcode] = new Upgrade80Handler(prepareCraft),
             [Client110FestivalItemsPackets.QualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.QualityBoxOpcode),
             [Client110FestivalItemsPackets.AvatarEmblemOpcode] = new AvatarEmblemHandler(quests, unlockSpecialChannelQuests),
@@ -98,7 +100,7 @@ public static partial class Client110FestivalItemsModule
             [Client110FestivalItemsPackets.MythologyQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologyQualityBoxOpcode),
             [Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode),
             [Client110FestivalItemsPackets.FestivalLotteryOpcode] = new FestivalLottery1934Handler(),
-            [Client110FestivalItemsPackets.EventRewardOpcode] = new EventReward680Handler(attendanceCatalog, growthSupportCatalog, catalog, battlePass, clock),
+            [Client110FestivalItemsPackets.EventRewardOpcode] = new EventReward680Handler(attendanceCatalog, growthSupportCatalog, nightmareCloisterCatalog, catalog, battlePass, clock),
             [Client110FestivalItemsPackets.EpicTheoryOpcode] = new EpicTheory1873Handler(clock),
             [Client110FestivalItemsPackets.CardLotteryOpcode] = Client110CardLotteryModule.CommandHandler(),
             [Client110FestivalItemsPackets.ExchangePaymentItemOpcode] = Client110ExchangePaymentItemModule.CommandHandler()
@@ -342,13 +344,24 @@ public static partial class Client110FestivalItemsModule
                 SpringWhitelistHit = springWhitelistHit,
                 outcome.Reason,
                 outcome.Error,
+                outcome.GiftFailure,
                 Revision = outcome.Account.Selected?.Revision
             }));
 
             if (outcome.Result is LocalCommerceStatus.Rejected or LocalCommerceStatus.PersistenceFailure)
             {
+                ushort error = outcome.Error != 0
+                    ? outcome.Error
+                    : outcome.Result == LocalCommerceStatus.Rejected && outcome.GiftFailure == LocalGiftFailure.Inventory
+                        ? (ushort)4
+                        : (ushort)0;
+                string notice = outcome.Result == LocalCommerceStatus.PersistenceFailure
+                    ? "礼盒开启结果保存失败，请稍后重试。"
+                    : LocalCommerceModule.GiftFailureMessage(outcome.GiftFailure);
                 await SendAckAsync(context, Client110FestivalItemsPackets.CashPackageOpenOpcode, packet.Sequence,
-                    Client110FestivalItemsPackets.Rejected3B(outcome.Error), token);
+                    Client110FestivalItemsPackets.Rejected3B(error), token);
+                await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
+                    LocalServerNoticePackets.Announcement(notice), token);
                 return new("Client110CashPackage" + outcome.Result, outcome.Reason);
             }
 
@@ -409,11 +422,42 @@ public static partial class Client110FestivalItemsModule
     private sealed class PotionHandler(
         ILocalExperienceItemCatalog? experienceItems = null,
         ILocalQuestCatalog? quests = null,
-        bool unlockSpecialChannelQuests = false) : IFrameHandler
+        bool unlockSpecialChannelQuests = false,
+        ILocalExpertJobCatalog? expertJobs = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             var use = Client110FestivalItemsPackets.ReadPotion110(packet.Body);
+
+            // 110CN 副职业设计图 / 配方书走 C44：在药水前分流到 LocalExpertJobCommand(Learn) 并输出 188B 背包增量与 N205。
+            if (expertJobs is not null && use.List == 0
+                && context.Session.Snapshot.Get<LocalAssetsSnapshot>() is { } beforeAssets
+                && beforeAssets.Items.FirstOrDefault(item => item.Location == 0 && item.Slot == use.Slot) is { } recipeSource
+                && expertJobs.FindRecipe(recipeSource.Template.TemplateId) is not null)
+            {
+                if (context.NativeRequestIsNew == false || use.TemplateId != recipeSource.Template.TemplateId)
+                {
+                    await SendAckAsync(context, Client110FestivalItemsPackets.PotionOpcode, packet.Sequence,
+                        LocalPotionPackets.Rejected(use), token);
+                    return new("LocalExpertJobRejected", context.NativeRequestIsNew == false
+                        ? "Old native recipe request" : "Recipe source identity changed");
+                }
+                var learnEffect = await context.Session.SubmitAsync(
+                    new LocalExpertJobCommand(packet.Sequence, LocalExpertJobOperation.Learn, use.TemplateId,
+                        SourceSlot: checked((short)use.Slot)), token);
+                var learnOutcome = learnEffect.Outcome as LocalExpertJobOutcome
+                    ?? throw new ProtocolException("Recipe owner omitted its result");
+                if (learnOutcome.LeaseLost)
+                    throw new ProtocolException("Recipe owner is retired");
+                await SendAckAsync(context, Client110FestivalItemsPackets.PotionOpcode, packet.Sequence,
+                    learnOutcome.Result is null || learnOutcome.Replayed
+                        ? LocalPotionPackets.Rejected(use)
+                        : LocalPotionPackets.Accepted(use), token);
+                if (learnOutcome.Result is not null)
+                    await LocalExpertJobModule.Publish(context, packet.Sequence, learnOutcome, token, expertJobs, beforeAssets);
+                await context.RecordResultAsync("LocalExpertJob" + learnOutcome.Status, learnOutcome.Reason);
+                return new("LocalExpertJob" + learnOutcome.Status, learnOutcome.Reason);
+            }
 
             // 110CN 经验药水 / 经验胶囊同样走 C44，必须优先分流到 LocalExperienceItemCommand 并按 110CN 协议回推 188B 资产与角色刷新。
             if (experienceItems?.GetExperienceItem(use.TemplateId) is not null)
@@ -685,6 +729,7 @@ public static partial class Client110FestivalItemsModule
     private sealed class EventReward680Handler(
         Client110AttendanceEventCatalogData? attendanceCatalog,
         Client110GrowthSupportCatalogData? growthSupportCatalog,
+        Client110NightmareCloisterCatalogData? nightmareCloisterCatalog,
         Client110FestivalCatalog festivalCatalog,
         Func<LocalBattlePassDefinition?>? battlePass,
         Func<DateTimeOffset> clock) : IFrameHandler
@@ -713,6 +758,13 @@ public static partial class Client110FestivalItemsModule
             {
                 return await Client110GrowthSupportModule.HandleEventReward680Async(
                     request, packet.Sequence, context, growthSupportCatalog, festivalCatalog, clock, token);
+            }
+
+            if (nightmareCloisterCatalog is { IsEnabled: true }
+                && request.EventId == Client110NightmareCloisterPackets.BookEventId)
+            {
+                return await Client110NightmareCloisterModule.HandleEventReward680Async(
+                    request, packet.Sequence, context, nightmareCloisterCatalog, token);
             }
 
             // 未挂载实体发奖的活动（如已关闭的 2023 活动 389 或历史活动 312）严格返回 7B ACK680 拒绝，避免客户端流读穿或死等。

@@ -146,7 +146,12 @@ public static class LocalExpertJobOperations
                     var operation=LocalExpertJobDisassemblyOperations.Plan(before,nextState,checked((short)slot),catalog,commerce,random,now);
                     direct.Add(operation.Debit);
                     if(operation.Debit.Expected is {} sourceItem)
+                    {
                         profile=LocalCustomOptionCollectionRules.CollectFromCustomEquipment(profile,sourceItem,growth110);
+                        if(LocalMistGearRules.IsPureMistGear(sourceItem)
+                            && (templates.Get(LocalMistGearRules.MistGearPartTemplateId) ?? growth110?.PrepareStackableTemplate(LocalMistGearRules.MistGearPartTemplateId)) is {Kind:LocalItemKind.Stackable})
+                            Add(products,LocalMistGearRules.MistGearPartTemplateId,1u);
+                    }
                     foreach(var product in operation.Products)Add(products,product.ItemId,product.Count);
                     nextState=nextState with {Durability=checked((ushort)(nextState.Durability-operation.DurabilityLoss))};
                     gained=checked(gained+operation.Experience);successes++;
@@ -185,7 +190,8 @@ public static class LocalExpertJobOperations
         var debits=Debits(before,payments,direct,now);
         var grants=products.OrderBy(pair=>pair.Key).Select(pair=>
         {
-            var grant=LocalGiftBoxRules.Grant(templates.Get(pair.Key)??throw new InvalidDataException("Expert product template is unavailable"),
+            var grant=LocalGiftBoxRules.Grant(
+                templates.Get(pair.Key) ?? growth110?.PrepareStackableTemplate(pair.Key) ?? throw new InvalidDataException("Expert product template is unavailable"),
                 pair.Value,DateTimeOffset.FromUnixTimeSeconds(now));
             return pair.Key==beadProduct?grant with {Attributes=grant.Attributes with {EnchantUpgradeCount=beadUpgrade},
                 Raw119=grant.Raw119.SetItem(18,beadUpgrade)}:grant;

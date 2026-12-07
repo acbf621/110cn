@@ -148,9 +148,10 @@ public static class Client110QuestsCommerceModule
 
     internal static Dictionary<ushort, IFrameHandler> BuildCommandHandlers(
         ILocalQuestCatalog quests,
-        bool unlockSpecialChannelQuests = false)
+        bool unlockSpecialChannelQuests = false,
+        ILocalExpertJobCatalog? expertJobs = null)
     {
-        var questHandler = new QuestHandler(quests, unlockSpecialChannelQuests);
+        var questHandler = new QuestHandler(quests, unlockSpecialChannelQuests, expertJobs);
         var pastQuestsHandler = new PastQuestsHandler(quests, unlockSpecialChannelQuests);
         var classHandler = new ClassChangeHandler(quests, unlockSpecialChannelQuests);
         return new Dictionary<ushort, IFrameHandler>
@@ -229,6 +230,13 @@ public static class Client110QuestsCommerceModule
                     ids.Add(unlockId);
                 }
             }
+        }
+
+        // 噩梦回廊（倒塌的记忆图书馆）DNF.exe 0x140435a26 硬编码校验的已下架前置任务 26533 (0x67a5)
+        if (character.Level >= Serve100.Infrastructure.Resources.Client110NightmareTownRoutes.MinimumLevel
+            && 26533u < Client110QuestPackets.MaxClearedQuestId)
+        {
+            ids.Add(26533u);
         }
 
         var result = ids.ToArray();
@@ -509,7 +517,7 @@ public static class Client110QuestsCommerceModule
         }
     }
 
-    private sealed class QuestHandler(ILocalQuestCatalog quests, bool unlockSpecialChannelQuests = false) : IFrameHandler
+    private sealed class QuestHandler(ILocalQuestCatalog quests, bool unlockSpecialChannelQuests = false, ILocalExpertJobCatalog? expertJobs = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -727,7 +735,7 @@ public static class Client110QuestsCommerceModule
                     LocalActorProjection.Mode0(context, LocalEntryModule.View(character)), token);
                 await LocalSkillsModule.ProjectAsync(context, packet.Sequence, character, token);
                 if (expertJob != 0)
-                    await LocalExpertJobModule.ProjectAsync(context, packet.Sequence, character, token);
+                    await LocalExpertJobModule.ProjectAsync(context, packet.Sequence, character, token, expertJobs);
             }
 
             byte[] completeBody = expertJob != 0 && character is not null

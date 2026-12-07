@@ -341,6 +341,22 @@ public static class Client110AssetsSkillsModule
             await ReplyAsync(context, 19, packet.Sequence,
                 LocalAssetsPackets.MoveAccepted(move.SourceList, move.SourceSlot, move.Count, move.DestinationList, move.DestinationSlot), token);
 
+            // DNF.exe 110CN ACK19 (0x3f8ada0 -> 0x3f8b673 -> 0x467f880, 掩码 0x2000000001004) 实证：
+            // 客户端收到 11B ACK19 已原生完成普通背包(0)/个人仓(2)/账号金库(12)/扩展仓(0x31) 内的同容器及跨容器移动、合并与交换。
+            // 首次成功移动严禁紧跟重发整包全量 N13（单次 30~140KB 且迫使客户端销毁重建全部数百件物品与 UI，连拖 12 件 BUFF 换装极卡）；
+            // 仅网络重传 (Replayed) 时按需用 188B N14 (0x3fed210 支持全容器 GetInventory) 精准重断言受影响的 1~2 个槽位。
+            bool pureOrdinaryBagOrCargo =
+                move.SourceList is 0 or 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation
+                && move.DestinationList is 0 or 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation;
+            if (pureOrdinaryBagOrCargo)
+            {
+                if (outcome.Result == LocalAssetsStatus.Replayed)
+                {
+                    await ReassertOrdinaryMoveSlots110Async(context, packet.Sequence, assets, command, move, token);
+                }
+                return new("Client110Assets" + outcome.Result);
+            }
+
             if (move.SourceList == 0 || move.DestinationList == 0)
                 await NoticeAsync(context, packet.Sequence, Client110EntryPackets.CargoNoticeOpcode, OrdinaryBagPacket110(assets), token);
 
@@ -393,6 +409,43 @@ public static class Client110AssetsSkillsModule
             }
 
             return new("Client110Assets" + outcome.Result);
+        }
+
+        private static async ValueTask ReassertOrdinaryMoveSlots110Async(
+            RouteContext context,
+            ushort sequence,
+            LocalAssetsSnapshot assets,
+            LocalAssetMove command,
+            LocalAssetMoveResult move,
+            CancellationToken token)
+        {
+            var allRows = LocalItemRules.All(assets);
+            var slotsByList = new (byte List, ushort Slot)[]
+            {
+                (move.SourceList, move.SourceSlot),
+                (move.DestinationList, move.DestinationSlot)
+            }
+            .GroupBy(x => x.List);
+
+            bool twoWaySwap = command.SourceTemplate != 0 && command.DestinationTemplate != 0;
+            foreach (var group in slotsByList)
+            {
+                byte list = group.Key;
+                ushort[] slots = group.Select(x => x.Slot).Distinct().ToArray();
+                var present = allRows
+                    .Where(row => row.Location == list && slots.Contains(row.Slot))
+                    .Select(LocalAssetsModule.ItemView)
+                    .ToArray();
+                ushort[] cleared = slots.Except(present.Select(row => row.Slot)).ToArray();
+
+                if (twoWaySwap && present.Length > 0)
+                {
+                    await NoticeAsync(context, sequence, 14,
+                        Client110AssetsPackets.OrdinaryBagDelta(list, [], present.Select(row => row.Slot).ToArray()), token);
+                }
+                await NoticeAsync(context, sequence, 14,
+                    Client110AssetsPackets.OrdinaryBagDelta(list, present, cleared), token);
+            }
         }
 
         private static async ValueTask<RouteResult> HandleSpecialMoveAsync(

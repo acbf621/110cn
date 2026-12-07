@@ -15,12 +15,15 @@ public sealed partial record LocalGameplayProfile
     public ImmutableArray<int>? ReadSynopses {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableDictionary<uint,byte>? DungeonAndLifeTutorials {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public byte? GrowthGuideWeaponSelection {get;init;}
 }
 public sealed record LocalCinematicSkipCommand(ushort Movie) : SessionCommand;
 public sealed record LocalQuestNotificationsCommand(ImmutableArray<ushort> Quests) : SessionCommand;
 public sealed record LocalStoryDigestUpdateCommand : SessionCommand;
 public sealed record LocalSynopsisReadCommand(int SynopsisId) : SessionCommand;
 public sealed record LocalDungeonAndLifeTutorialCommand(uint TutorialId,byte Step) : SessionCommand;
+public sealed record LocalGrowthGuideWeaponCommand(byte WeaponSelectionPlus1) : SessionCommand;
 
 public static class LocalClientPreferences
 {
@@ -67,5 +70,11 @@ public static class LocalClientPreferences
         if(!previous.ContainsKey(tutorialId) && previous.Count>=byte.MaxValue)
             throw new InvalidDataException("Saved dungeon-and-life tutorial flags exceed wire limit");
         return profile with {DungeonAndLifeTutorials=previous.SetItem(tutorialId,normalizedStep)};
+    }
+    public static LocalGameplayProfile SaveGrowthGuideWeapon(LocalGameplayProfile profile,byte weaponSelectionPlus1)
+    {
+        if(weaponSelectionPlus1>(byte)sbyte.MaxValue)throw new InvalidDataException("Growth guide weapon selection exceeds signed byte bound");
+        if((profile.GrowthGuideWeaponSelection??0)==weaponSelectionPlus1)return profile;
+        return profile with {GrowthGuideWeaponSelection=weaponSelectionPlus1};
     }
 }

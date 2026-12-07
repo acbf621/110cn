@@ -1,17 +1,17 @@
 # 110CN 协议与函数知识库 (`dnf110_knowledge.db`)
 
-> 生成时间：`2026-12-07T02:05:57Z` | 构建耗时：`2.49s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
+> 生成时间：`2026-12-07T12:58:22Z` | 构建耗时：`2.21s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
 
 ## 1. 数据总览
 
 | 维度 | 数量 | 说明 |
 | :--- | ---: | :--- |
-| **协议总记录 (`packets`)** | **4187** | C2S: 1320 / ACK: 1156 / NOTI: 1711 |
-| **客户端函数 (`functions`)** | **694** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
-| **关键流程/避坑 (`flows`)** | **134** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
+| **协议总记录 (`packets`)** | **4188** | C2S: 1321 / ACK: 1156 / NOTI: 1711 |
+| **客户端函数 (`functions`)** | **708** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
+| **关键流程/避坑 (`flows`)** | **138** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
 | **DNF.exe 二进制直扫** | C2S 1297 / ACK 1147 / NOTI 1708 | 附官方枚举名表 CMD 2163 + NOTI 2475 |
-| **C2S 服务端对接状态** | implemented 404 / silent 24 / missing 892 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
-| **协议验证层级** | curated 726 / index_asset 112 / auto_binary 3344 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
+| **C2S 服务端对接状态** | implemented 420 / silent 24 / missing 877 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
+| **协议验证层级** | curated 768 / index_asset 111 / auto_binary 3304 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
 
 ## 2. 常用秒查与增量回写命令
 
@@ -44,26 +44,27 @@ python build_knowledge_db.py --no-cache
 
 | 业务域 (`domain`) | 总协议数 | C2S | ACK | NOTI | C2S 已实现 | C2S 静默 | 精标 (`curated`) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `uncategorized` | 1136 | 330 | 326 | 480 | 25 | 4 | 1 |
-| `dungeon_combat` | 730 | 220 | 159 | 351 | 38 | 3 | 98 |
-| `events_misc` | 350 | 66 | 73 | 211 | 6 | 2 | 9 |
-| `quest_adventure` | 273 | 108 | 98 | 67 | 27 | 2 | 62 |
-| `inventory_assets` | 270 | 96 | 93 | 81 | 39 | 0 | 47 |
+| `uncategorized` | 1119 | 323 | 320 | 476 | 25 | 4 | 1 |
+| `dungeon_combat` | 729 | 220 | 159 | 350 | 38 | 3 | 97 |
+| `events_misc` | 362 | 70 | 76 | 216 | 10 | 2 | 21 |
+| `quest_adventure` | 270 | 107 | 97 | 66 | 27 | 2 | 62 |
+| `inventory_assets` | 268 | 95 | 92 | 81 | 39 | 0 | 47 |
 | `social_guild` | 182 | 60 | 78 | 44 | 19 | 0 | 30 |
-| `entry_assets` | 146 | 80 | 30 | 36 | 73 | 7 | 146 |
-| `entry_system` | 146 | 41 | 44 | 61 | 3 | 0 | 6 |
-| `bakal_legion` | 140 | 50 | 31 | 59 | 42 | 1 | 118 |
+| `entry_assets` | 148 | 80 | 31 | 37 | 73 | 7 | 148 |
+| `entry_system` | 145 | 41 | 43 | 61 | 3 | 0 | 6 |
 | `commerce_mall` | 133 | 38 | 39 | 56 | 2 | 4 | 4 |
+| `bakal_legion` | 128 | 46 | 28 | 54 | 42 | 1 | 118 |
 | `party_coop` | 123 | 36 | 25 | 62 | 1 | 0 | 2 |
 | `advanced_dungeon` | 104 | 37 | 30 | 37 | 36 | 1 | 103 |
 | `raid_shared` | 99 | 24 | 18 | 57 | 0 | 0 | 0 |
 | `social_chat` | 78 | 28 | 22 | 28 | 13 | 0 | 23 |
-| `equipment_growth` | 71 | 25 | 25 | 21 | 5 | 0 | 3 |
+| `equipment_growth` | 68 | 24 | 24 | 20 | 6 | 0 | 5 |
 | `skills_prefs` | 39 | 16 | 13 | 10 | 10 | 0 | 3 |
 | `客户端遥测与零填充裁剪` | 28 | 26 | 2 | 0 | 26 | 0 | 0 |
+| `expert_job` | 27 | 11 | 10 | 6 | 11 | 0 | 27 |
 | `party_p2p` | 23 | 9 | 6 | 8 | 9 | 0 | 23 |
 | `商城与礼包` | 19 | 3 | 10 | 6 | 3 | 0 | 0 |
-| `背包装备与喂养` | 19 | 7 | 12 | 0 | 7 | 0 | 0 |
+| `背包装备与喂养` | 18 | 7 | 11 | 0 | 7 | 0 | 0 |
 | `选角建角与进城` | 15 | 4 | 4 | 7 | 4 | 0 | 1 |
 | `春节与活动道具` | 8 | 3 | 5 | 0 | 3 | 0 | 0 |
 | `event_mall` | 7 | 3 | 0 | 4 | 3 | 0 | 7 |

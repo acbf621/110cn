@@ -153,18 +153,20 @@ public static partial class Client110DungeonModule
             or 100003219u // 机械崛起：开战（专属 N2292 结算，避免普通 N34/N35 覆盖）
             or (>= 100003149u and <= 100003165u) // 机械崛起：巴卡尔攻坚战 17 图（PVF 声明 ignore default dungeon clear / disable clear reward）
             or 100003322u or 100003323u or 100003324u or 100003325u // 代号：盖波加 F1~F4（F1~F3 进电梯间不弹普通黑牌翻牌，F4 使用专属 N2362 结算）
-            or (>= 400001974u and <= 400002065u); // 原版贵族机要 35 张棋盘图（PVF 声明 disable clear reward / direct eplp，严禁走普通 N34/N35/Rechallenge 绕过棋盘）
+            or (>= 400001974u and <= 400002065u) // 原版贵族机要 35 张棋盘图（PVF 声明 disable clear reward / direct eplp，严禁走普通 N34/N35/Rechallenge 绕过棋盘）
+            or (>= 400002169u and <= 400002177u); // 110CN 噩梦回廊（倒塌的记忆图书馆，专属 N2411 结算界面，严禁下发普通 N34/N35）
 
     private static bool TryMatchUnsettledRetreat110(SessionSnapshot snapshot, LocalDungeonSettlementExit exit)
     {
-        if (exit.Action != 1 || exit.Option != 2)
+        var run = snapshot.Get<LocalDungeonState>() ?? LocalDungeonState.Empty;
+        bool isNightmareCloister = run.Definition is { Id: >= 400002169u and <= 400002177u };
+        if (exit.Action != 1 || (exit.Option != 2 && !(isNightmareCloister && exit.Option == 1)))
             return false;
 
         var account = snapshot.Get<LocalAccountSnapshot>();
         if (account?.Selected is null)
             return false;
 
-        var run = snapshot.Get<LocalDungeonState>() ?? LocalDungeonState.Empty;
         var settlement = snapshot.Get<LocalDungeonSettlementState>();
 
         // 1. 活跃副本尚未进入普通 C46 结算（含加载中/就绪态未通关撤退，以及声明 ignore default dungeon clear / direct eplp 跳过 C46 的已通关退图）：直接走回城事务。

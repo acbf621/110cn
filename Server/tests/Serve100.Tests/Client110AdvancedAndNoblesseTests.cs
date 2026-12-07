@@ -230,8 +230,9 @@ public static partial class Client110AdvancedAndNoblesseTests
         if (innerFailCalled)
             throw new InvalidOperationException("Active M1 semi-raid should intercept C1735");
         var abortNotice = h.Outbound.Single(p => p.Class == 0 && p.Opcode == 2181);
-        if (BinaryPrimitives.ReadInt32LittleEndian(abortNotice.Body.AsSpan(4, 4)) != 6)
-            throw new InvalidOperationException("Aborted Meister should push N2181 state=6");
+        if (BinaryPrimitives.ReadInt32LittleEndian(abortNotice.Body.AsSpan(4, 4)) != 5
+            || BinaryPrimitives.ReadUInt32LittleEndian(abortNotice.Body.AsSpan(8, 4)) != 2u)
+            throw new InvalidOperationException("Aborted Meister should push N2181 state=5, subState=2");
     }
 
     private static async Task MeisterLaboratoryFullRegression()
@@ -527,8 +528,8 @@ public static partial class Client110AdvancedAndNoblesseTests
             if (BinaryPrimitives.ReadUInt32LittleEndian(n2183.Body.AsSpan(0, 4)) != 1u)
                 throw new InvalidOperationException($"2P C1991 all agree {who} N2183 expected result=1");
             var resetInfo = ReadN2181(list.Single(p => p.Class == 0 && p.Opcode == 2181));
-            if (resetInfo.Phase != -1 || resetInfo.State != 6)
-                throw new InvalidOperationException($"2P C1991 all agree {who} must reset to N2181(phase=-1,state=6), got ({resetInfo.Phase},{resetInfo.State})");
+            if (resetInfo.Phase != -1 || resetInfo.State != 5)
+                throw new InvalidOperationException($"2P C1991 all agree {who} must reset to N2181(phase=-1,state=5), got ({resetInfo.Phase},{resetInfo.State})");
         }
 
         // =====================================================================
@@ -674,7 +675,11 @@ public static partial class Client110AdvancedAndNoblesseTests
                     throw new InvalidOperationException($"Boss room {bIdx} clear {who} must keep 16 grids with boss coord (4,{bIdx}) protected");
                 if (who == "leader") lastLeaderGrids = coords; else lastMemberGrids = coords;
 
-                var info = ReadN2181(list.Single(p => p.Class == 0 && p.Opcode == 2181));
+                var infoPacket = list.Single(p => p.Class == 0 && p.Opcode == 2181);
+                var info = ReadN2181(infoPacket);
+                uint subState = BinaryPrimitives.ReadUInt32LittleEndian(infoPacket.Body.AsSpan(8, 4));
+                if (bIdx == 3 && (info.Phase != 1 || info.State != 5 || subState != 1u))
+                    throw new InvalidOperationException($"Boss 3 final clear {who} must immediately push N2181(phase=1,state=5,subState=1) to unlock UI 0xa0 F12, got ({info.Phase},{info.State},{subState})");
                 uint[] expectedBossIds = [407003280u, 407003556u, 407002200u, 407003879u];
                 for (int k = 0; k < 4; k++)
                 {
@@ -708,17 +713,13 @@ public static partial class Client110AdvancedAndNoblesseTests
             throw new InvalidOperationException("BuildMeisterClearRewards(4) mismatch");
         }
 
-        // 4f. 2 阶段 (400001392) 通关退图回城 -> 全队收到 N2181(phase=1, state=4) 并通过 LocalSystemMailCommand 幂等领奖
+        // 4f. 2 阶段 (400001392) 通关瞬间已广播 N2181(phase=1, state=5, subState=1)，队长随后点 F12 (C72) 退图回城幂等不重复发 N2181
         ClearBoth();
         await lead.SendAsync(72, [0]);
-        foreach (var (who, list) in new[] { ("leader", leadOutbound), ("member", mateOutbound) })
-        {
-            var endInfo = ReadN2181(list.Single(p => p.Class == 0 && p.Opcode == 2181));
-            if (endInfo.Phase != 1 || endInfo.State != 4)
-                throw new InvalidOperationException($"Meister P2 cleared exit {who} expected N2181(phase=1,state=4), got ({endInfo.Phase},{endInfo.State})");
-        }
+        if (leadOutbound.Any(p => p.Class == 0 && p.Opcode == 2181) || mateOutbound.Any(p => p.Class == 0 && p.Opcode == 2181))
+            throw new InvalidOperationException("Meister P2 cleared C72 exit after already-emitted N2181(state=5) must be idempotent");
 
-        // 模拟第二名队员也在 2 阶段通关态随后发 C72 退图：绝不重复触发发奖或重复推送 N2181(state=4)
+        // 模拟第二名队员也在 2 阶段通关态随后发 C72 退图：绝不重复触发发奖或重复推送 N2181(state=5)
         await mateSession.SubmitAsync(new SeedStateCommand(new LocalDungeonState(mateSession.Id, 1, 1002, LocalDungeonPhase.Ready, 323, [400001392u])
         {
             Definition = p2Def,
@@ -728,7 +729,7 @@ public static partial class Client110AdvancedAndNoblesseTests
         ClearBoth();
         await mate.SendAsync(72, [0]);
         if (leadOutbound.Any(p => p.Class == 0 && p.Opcode == 2181) || mateOutbound.Any(p => p.Class == 0 && p.Opcode == 2181))
-            throw new InvalidOperationException("Second member C72 exit after already-ended Meister P2 must NOT re-emit N2181(state=4)");
+            throw new InvalidOperationException("Second member C72 exit after already-ended Meister P2 must NOT re-emit N2181(state=5)");
 
         // 队员回到城镇发 C35：机械七战神 2 阶段通关奖励已统一移入官方 4 选 1 真实翻牌 (N35 + C71)，
         // 绝不再通过后台系统邮件重复发放，且 BuildAdvancedClearCardSpec 包含专属材料 + 保底 105 史诗。
@@ -1772,15 +1773,16 @@ public static partial class Client110AdvancedAndNoblesseTests
         if (!LocalDungeonCombatRules.Client110CoreBossCleared(gbPhase1Run, gbPhase1BossRoom))
             throw new InvalidOperationException("GaeBolg F4 Maze 0 killing Herz (109015883) must satisfy Client110CoreBossCleared");
 
-        // 贵族机要：暮色 (100003315) 通关后走 C42 退图 -> 必须下发 N2325(state=3)
+        // 贵族机要：暮色 (100003315) 通关后走 C42 退图 -> 必须下发 N2325(state=5, subState=1)
         await gbHarness.SendAsync(2083, []);
         await gbSession.SubmitAsync(new SeedStateCommand(semiQueenDead with { Owner = gbSession.Id, DungeonCleared = true }));
         gbOutbound.Clear();
         await gbHarness.SendAsync(42, []);
         var n2325Cleared = gbOutbound.LastOrDefault(p => p.Class == 0 && p.Opcode == 2325)
             ?? throw new InvalidOperationException("Noblesse Twilight cleared C42 exit must emit N2325");
-        if (BinaryPrimitives.ReadInt32LittleEndian(n2325Cleared.Body.AsSpan(0, 4)) != 3)
-            throw new InvalidOperationException("Noblesse Twilight cleared C42 exit must set N2325 state=3");
+        if (BinaryPrimitives.ReadInt32LittleEndian(n2325Cleared.Body.AsSpan(0, 4)) != 5
+            || BinaryPrimitives.ReadUInt32LittleEndian(n2325Cleared.Body.AsSpan(4, 4)) != 1u)
+            throw new InvalidOperationException("Noblesse Twilight cleared C42 exit must set N2325 state=5, subState=1");
 
         // 6. 原版贵族机要 (ch80) 最终 Boss 400001978 通关后走 C42 退图 -> 必须同样触发胜利结算 N2189(1) 早于 N2185(state=2)
         var hNb = await CreateHarnessAsync(channelId: 80, townId: 141, area: 1, mountM1: false, mountM2: true);
@@ -3145,7 +3147,7 @@ public static partial class Client110AdvancedAndNoblesseTests
             || !dMateOut.Any(p => p.Class == 0 && p.Opcode == 2325))
             throw new InvalidOperationException("Clearing VoltMX3 room in 2P Twilight must broadcast live N2325 update to all party members");
 
-        // 3c. 击破最终 Boss 破坏之王后 -> 全队实时收到 N2325(state=3)
+        // 3c. 击破最终 Boss 破坏之王后 -> 全队实时收到 N2325(state=5, subState=1) 解锁 UI 0xa0 F12 返回城镇
         var queenClearedRun = voltClearedRun with
         {
             Room = queenRoom,
@@ -3158,21 +3160,27 @@ public static partial class Client110AdvancedAndNoblesseTests
         dMateOut.Clear();
         await dLead.SendAsync(39, new byte[12]);
         var leadFinal = dLeadOut.LastOrDefault(p => p.Class == 0 && p.Opcode == 2325)
-            ?? throw new InvalidOperationException("2P Twilight boss clear must emit N2325(3) to leader");
+            ?? throw new InvalidOperationException("2P Twilight boss clear must emit N2325(5,1) to leader");
         var mateFinal = dMateOut.LastOrDefault(p => p.Class == 0 && p.Opcode == 2325)
-            ?? throw new InvalidOperationException("2P Twilight boss clear must emit N2325(3) to teammate");
-        if (BinaryPrimitives.ReadInt32LittleEndian(leadFinal.Body.AsSpan(0, 4)) != 3
-            || BinaryPrimitives.ReadInt32LittleEndian(mateFinal.Body.AsSpan(0, 4)) != 3)
-            throw new InvalidOperationException("2P Twilight boss clear N2325 state must be 3 for both members");
+            ?? throw new InvalidOperationException("2P Twilight boss clear must emit N2325(5,1) to teammate");
+        if (BinaryPrimitives.ReadInt32LittleEndian(leadFinal.Body.AsSpan(0, 4)) != 5
+            || BinaryPrimitives.ReadUInt32LittleEndian(leadFinal.Body.AsSpan(4, 4)) != 1u
+            || BinaryPrimitives.ReadInt32LittleEndian(mateFinal.Body.AsSpan(0, 4)) != 5
+            || BinaryPrimitives.ReadUInt32LittleEndian(mateFinal.Body.AsSpan(4, 4)) != 1u)
+            throw new InvalidOperationException("2P Twilight boss clear N2325 must be (state=5, subState=1) for both members");
 
-        // 3d. C1735 放弃在 2P 组队下广播全队 N2325(state=4)
+        // 3d. C1735 放弃在 2P 组队下广播全队 N2325(state=5, subState=2)
         await dLead.SendAsync(2083, []);
         dLeadOut.Clear();
         dMateOut.Clear();
         await dLead.SendAsync(1735, []);
-        if (BinaryPrimitives.ReadInt32LittleEndian(dLeadOut.Single(p => p.Class == 0 && p.Opcode == 2325).Body.AsSpan(0, 4)) != 4
-            || BinaryPrimitives.ReadInt32LittleEndian(dMateOut.Single(p => p.Class == 0 && p.Opcode == 2325).Body.AsSpan(0, 4)) != 4)
-            throw new InvalidOperationException("2P Twilight C1735 abort must broadcast N2325(4) to ALL party members");
+        var leadAbort2325 = dLeadOut.Single(p => p.Class == 0 && p.Opcode == 2325);
+        var mateAbort2325 = dMateOut.Single(p => p.Class == 0 && p.Opcode == 2325);
+        if (BinaryPrimitives.ReadInt32LittleEndian(leadAbort2325.Body.AsSpan(0, 4)) != 5
+            || BinaryPrimitives.ReadUInt32LittleEndian(leadAbort2325.Body.AsSpan(4, 4)) != 2u
+            || BinaryPrimitives.ReadInt32LittleEndian(mateAbort2325.Body.AsSpan(0, 4)) != 5
+            || BinaryPrimitives.ReadUInt32LittleEndian(mateAbort2325.Body.AsSpan(4, 4)) != 2u)
+            throw new InvalidOperationException("2P Twilight C1735 abort must broadcast N2325(5,2) to ALL party members");
 
         // 3e. 暮色 PVF 奖励对齐校验（三难度黑暗之眼储能器 ×10 / 金绿柱石 / 风暴逆鳞券 / 强化券附加高词条 105 史诗 / gid=27）
         foreach (int diff in new[] { 0, 1, 2 })
@@ -3297,7 +3305,7 @@ public static partial class Client110AdvancedAndNoblesseTests
                 || !mateOut.Any(p => p.Class == 0 && p.Opcode == infoNotice))
                 throw new InvalidOperationException($"2P {dungeonId} event C{eventOp} must broadcast N{infoNotice} to ALL members");
 
-            // 未通关中途退图 (C42) -> 双方均收到 state=4 复位通知
+            // 未通关中途退图 (C42) -> 双方均收到 state=5, subState=2 复位通知
             var dummyRoom = new LocalDungeonRoom(0, 0, 1u, [], Gates: 0);
             var dummyDef = new LocalDungeonDefinition(dungeonId, 1, 0, 0, 0, dummyRoom) { Rooms = [dummyRoom] };
             await leadSession.SubmitAsync(new SeedStateCommand(
@@ -3307,12 +3315,14 @@ public static partial class Client110AdvancedAndNoblesseTests
             mateOut.Clear();
             await leadHarness.SendAsync(42, []);
             var leadAbort = leadOut.LastOrDefault(p => p.Class == 0 && p.Opcode == infoNotice)
-                ?? throw new InvalidOperationException($"2P {dungeonId} mid-run exit must send N{infoNotice}(4) to leader");
+                ?? throw new InvalidOperationException($"2P {dungeonId} mid-run exit must send N{infoNotice}(5,2) to leader");
             var mateAbort = mateOut.LastOrDefault(p => p.Class == 0 && p.Opcode == infoNotice)
-                ?? throw new InvalidOperationException($"2P {dungeonId} mid-run exit must send N{infoNotice}(4) to teammate");
-            if (BinaryPrimitives.ReadInt32LittleEndian(leadAbort.Body.AsSpan(stateOffset, 4)) != 4
-                || BinaryPrimitives.ReadInt32LittleEndian(mateAbort.Body.AsSpan(stateOffset, 4)) != 4)
-                throw new InvalidOperationException($"2P {dungeonId} mid-run exit state must be 4 for both members");
+                ?? throw new InvalidOperationException($"2P {dungeonId} mid-run exit must send N{infoNotice}(5,2) to teammate");
+            if (BinaryPrimitives.ReadInt32LittleEndian(leadAbort.Body.AsSpan(stateOffset, 4)) != 5
+                || BinaryPrimitives.ReadUInt32LittleEndian(leadAbort.Body.AsSpan(stateOffset + 4, 4)) != 2u
+                || BinaryPrimitives.ReadInt32LittleEndian(mateAbort.Body.AsSpan(stateOffset, 4)) != 5
+                || BinaryPrimitives.ReadUInt32LittleEndian(mateAbort.Body.AsSpan(stateOffset + 4, 4)) != 2u)
+                throw new InvalidOperationException($"2P {dungeonId} mid-run exit must be (state=5, subState=2) for both members");
         }
 
         // 1b. 验证 机械七战神 (C1986->N2181 +0x14) 与 贵族机要：暮色 (C2083->N2325 +0x10) 开局 recoveryDeadlineTs 严格为 0

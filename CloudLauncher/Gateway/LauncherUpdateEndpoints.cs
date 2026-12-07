@@ -22,13 +22,16 @@ internal static class LauncherUpdateEndpoints
             catch(Exception error) when(error is ArgumentException or NotSupportedException or IOException)
             {invalidRoot=true;}
         }
-        var store=new LauncherStore(root,configured,invalidRoot);
+        string expectedProfile=string.Equals(Environment.GetEnvironmentVariable("HF100_GATEWAY_CLIENT110"),"true",StringComparison.OrdinalIgnoreCase)
+            ?UpdateRules.Profile110
+            :LauncherUpdateRules.Profile;
+        var store=new LauncherStore(root,configured,invalidRoot,expectedProfile);
         app.MapGet("/api/v1/launcher/manifest.json",(Delegate)store.ManifestAsync);
         app.MapGet("/api/v1/launcher/files/{hash}",store.FileAsync);
         app.Lifetime.ApplicationStopped.Register(store.Dispose);
     }
 
-    private sealed class LauncherStore(string root,bool configured,bool invalidRoot):IDisposable
+    private sealed class LauncherStore(string root,bool configured,bool invalidRoot,string expectedProfile):IDisposable
     {
         private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web)
         {
@@ -101,7 +104,7 @@ internal static class LauncherUpdateEndpoints
                     if(!names.Add(property.Name))throw new InvalidDataException("Duplicate launcher manifest field.");
                 var manifest=JsonSerializer.Deserialize<LauncherUpdateManifest>(bytes,Json)
                     ??throw new InvalidDataException("Launcher manifest is absent.");
-                LauncherUpdateRules.Validate(manifest);snapshot=new(identity,manifest);
+                LauncherUpdateRules.Validate(manifest,expectedProfile);snapshot=new(identity,manifest);
                 return(bytes,manifest);
             }
             finally{gate.Release();}

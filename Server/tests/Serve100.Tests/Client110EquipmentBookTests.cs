@@ -26,6 +26,8 @@ public static class Client110EquipmentBookTests
             FusionExchange1561Routing);
         yield return ("110CN C1738/C1739 fusion & separation (Group 6 cross-texture, Group 7 Bakal 3-option roundtrip, Group 19 MistGear, 4B failure ACK)",
             FusionAndSeparation1738_1739Flow);
+        yield return ("110CN MistGear anti-dupe: Group 19 transfer clears source IsMistGear, blocks C1561/fused disassembly & yields exactly 1x 10344903 for pure MistGear",
+            MistGearDisassemblyAndTransferAntiDupeGuards);
         yield return ("110CN Bakal fusion weapon full suite: C2074 craft, C2075 option change, C2091/C2092 flame roll/apply & C1903 auto-roll (7B/9B)",
             BakalWeaponFullSuiteFlow);
         yield return ("110CN real Script.pvf end-to-end verification for Equipment Book catalogs & texture substitutions",
@@ -546,6 +548,168 @@ public static class Client110EquipmentBookTests
         Check.True(LocalItemRules.All(mistSep.Assets).Single(r => r.Location == 3 && r.Slot == 14).Attributes.Amalgamation is null);
         Check.Equal(10344903u, mistSep.Result.ReturnItemId);
         return Task.CompletedTask;
+    }
+
+    // ======================== Case 5b: 百变装备防 1 变 2 刷部件与分解统一校验 ========================
+
+    private static async Task MistGearDisassemblyAndTransferAntiDupeGuards()
+    {
+        var coatA = MakeEquip(100051204u, 0, 9, LocalItemKind.Equipment, 14, 105,
+            epic110: new LocalEpic110OptionState(OptionExp: 500_000, Option0: 101, Option1: 102, Option2: 103, Option3: 104));
+        var coatB = MakeEquip(100051205u, 0, 10, LocalItemKind.Equipment, 14, 105,
+            epic110: new LocalEpic110OptionState(OptionExp: 100_000, Option0: 101, Option1: 102, Option2: 103, Option3: 104));
+        var pureMistC = MakeEquip(100051206u, 0, 11, LocalItemKind.Equipment, 14, 105,
+            epic110: new LocalEpic110OptionState(OptionExp: 500_000, Option0: 101, Option1: 102, Option2: 103, Option3: 104, IsMistGear: true, ExtraFlags: 1));
+        var mistPart = MakeStack(LocalMistGearRules.MistGearPartTemplateId, 121, 2);
+
+        var account = ReadyAccount();
+        var assets = MakeAssets(account, 2_000_000, coatA, coatB, pureMistC, mistPart);
+
+        var catalog = new FakeGrowthCatalog();
+        catalog.Templates[100051204u] = EquipTemplate(100051204u, LocalItemKind.Equipment, 14, 105);
+        catalog.Templates[100051205u] = EquipTemplate(100051205u, LocalItemKind.Equipment, 14, 105);
+        catalog.Templates[100051206u] = EquipTemplate(100051206u, LocalItemKind.Equipment, 14, 105);
+        catalog.Templates[LocalMistGearRules.MistGearPartTemplateId] = StackTemplate(LocalMistGearRules.MistGearPartTemplateId);
+        catalog.Templates[3037u] = StackTemplate(3037u);
+        catalog.FusionRecipes[LocalMistGearRules.MistGearPartTemplateId] = new Client110FusionRecipe(
+            19, LocalMistGearRules.MistGearPartTemplateId, 105, 110, [4, 6], false, false, true,
+            250_000, [], 250_000, [], SeparateReturnItemId: LocalMistGearRules.MistGearPartTemplateId);
+
+        // 1) 纯净百变 C 禁止再次赋予 Group 19 星辰部件
+        Check.Throws<InvalidDataException>(() => LocalClient110GrowthRules.Plan(
+            account, assets,
+            new LocalClient110FusionCommand(1, 11, 100051206u, 0, 121, LocalMistGearRules.MistGearPartTemplateId, 0, -1, 1),
+            catalog, 1_700_000_000, 1));
+
+        // 2) 普通史诗 A 赋予 1 个 10344903 -> 成为 Group 19 朦胧百变（非纯净百变）
+        var fusePlan = LocalClient110GrowthRules.Plan(
+            account, assets,
+            new LocalClient110FusionCommand(2, 9, 100051204u, 0, 121, LocalMistGearRules.MistGearPartTemplateId, 0, -1, 1),
+            catalog, 1_700_000_000, 1);
+        var hazyA = LocalItemRules.All(fusePlan.Assets).Single(r => r.Location == 0 && r.Slot == 9);
+        Check.True(LocalMistGearRules.IsHazyMistGearFusion(hazyA));
+        Check.False(LocalMistGearRules.IsPureMistGear(hazyA));
+
+        // 3) Group 19 朦胧百变 A 禁止冒充纯净百变走 C1561 变换
+        Check.Throws<InvalidDataException>(() => LocalClient110GrowthRules.Plan(
+            account, fusePlan.Assets,
+            new LocalClient110MistGearExchangeCommand(3, 9, 100051204u, 0, 100051205u, 10, 101, 102, 103, 104, 0),
+            catalog, 1_700_000_000, 1));
+
+        // 4) Group 19 朦胧百变 A 禁止与纯净百变 C 通过属性等级转移互换（防止把 Group 19 挂到纯净百变上）
+        Check.Throws<InvalidDataException>(() => LocalClient110GrowthRules.Plan(
+            account, fusePlan.Assets,
+            new LocalClient110OptionGrowthCommand(4, 0, 11, 100051206u, 9, 100051204u, GrowType: 2, TicketSlot: 0, IsPerfectOrTransfer: 1),
+            catalog, 1_700_000_000, 1));
+
+        // 5) 关键防刷漏洞校验：朦胧百变 A -> 普通史诗 B 做属性等级转移 (GrowType=2)
+        //    B 获得 Group 19 融合态与 IsMistGear=true，原装备 A 的 Amalgamation 与 IsMistGear 必须同步清零！
+        var transferPlan = LocalClient110GrowthRules.Plan(
+            account, fusePlan.Assets,
+            new LocalClient110OptionGrowthCommand(5, 0, 10, 100051205u, 9, 100051204u, GrowType: 2, TicketSlot: 0, IsPerfectOrTransfer: 1),
+            catalog, 1_700_000_000, 1);
+        var afterA = LocalItemRules.All(transferPlan.Assets).Single(r => r.Location == 0 && r.Slot == 9);
+        var afterB = LocalItemRules.All(transferPlan.Assets).Single(r => r.Location == 0 && r.Slot == 10);
+        Check.True(afterA.Attributes.Amalgamation is null);
+        Check.False(afterA.Attributes.Epic110Options?.IsMistGear == true);
+        Check.False(LocalMistGearRules.IsPureMistGear(afterA));
+        Check.True(LocalMistGearRules.IsHazyMistGearFusion(afterB));
+        Check.True(afterB.Attributes.Epic110Options?.IsMistGear == true);
+        Check.False(LocalMistGearRules.IsPureMistGear(afterB));
+
+        // 6) 副职业分解机校验：拒绝带融合态的 B，放行无融合的 A 与纯净百变 C
+        Check.Throws<InvalidDataException>(() => LocalExpertJobDisassemblyOperations.RequireSource(afterB, 1_700_000_000));
+        LocalExpertJobDisassemblyOperations.RequireSource(afterA, 1_700_000_000);
+        LocalExpertJobDisassemblyOperations.RequireSource(pureMistC, 1_700_000_000);
+
+        // 7) NPC 分解校验：拒绝直接分解带融合态的 B；分解转移后的原装备 A 不给 10344903；分解纯净百变 C 严格给 1 个 10344903
+        var commerceStore = new InMemoryCommerceStore();
+        var commerceExec = new LocalCommerceExecutor(
+            commerceStore,
+            new MinimalMistCommerceCatalog(),
+            new MapTemplates(catalog.Templates),
+            new SeedOnlyExecutor(),
+            growth110: catalog);
+        await using var session = new GameSession(8, commerceExec);
+        var sessionAccount = account with { OwnerGuid = session.Id };
+        var sessionAssets = transferPlan.Assets with { Owner = session.Id };
+        commerceStore.Seed(session.Id, sessionAssets);
+        await session.SubmitAsync(new MistSeedCommand([sessionAccount, sessionAssets]));
+
+        // 7a) 直接分解朦胧百变 B 必须拒绝
+        var disB = (LocalCommerceOutcome)(await session.SubmitAsync(new LocalDisassembleCommand(6, 0, ushort.MaxValue, 1, [10]))).Outcome!;
+        Check.Equal(LocalCommerceStatus.Rejected, disB.Result);
+
+        // 7b) 分解已转出 Group 19 的普通装备 A：不得再给 10344903
+        var disA = (LocalCommerceOutcome)(await session.SubmitAsync(new LocalDisassembleCommand(7, 0, ushort.MaxValue, 1, [9]))).Outcome!;
+        Check.Equal(LocalCommerceStatus.Disassembled, disA.Result);
+        Check.False(disA.Grants.Any(g => g.TemplateId == LocalMistGearRules.MistGearPartTemplateId));
+
+        // 7c) 分解纯净星辰百变 C：严格给 1 个 10344903
+        var disC = (LocalCommerceOutcome)(await session.SubmitAsync(new LocalDisassembleCommand(8, 0, ushort.MaxValue, 1, [11]))).Outcome!;
+        Check.Equal(LocalCommerceStatus.Disassembled, disC.Result);
+        Check.Equal(1u, disC.Grants.Single(g => g.TemplateId == LocalMistGearRules.MistGearPartTemplateId).Granted);
+    }
+
+    private sealed record MistSeedCommand(ImmutableArray<IModuleState> States) : SessionCommand;
+
+    private sealed record MistSeedOutcome(ImmutableArray<IModuleState> StateChanges) : IModuleOutcome
+    {
+        public string Status => "Seeded";
+    }
+
+    private sealed class SeedOnlyExecutor : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+            => command is MistSeedCommand seed
+                ? ValueTask.FromResult(new CommandEffect("Seed", new MistSeedOutcome(seed.States)))
+                : ValueTask.FromResult(new CommandEffect("Ignored"));
+    }
+
+    private sealed class MinimalMistCommerceCatalog : ILocalCommerceCatalog
+    {
+        public LocalNpcOffer ResolveNpc(LocalCharacter character, uint npc, uint shop, uint template) => throw new NotImplementedException();
+        public LocalCashOffer ResolveCash(LocalCharacter character, uint commodity) => throw new NotImplementedException();
+        public uint SalePrice(uint template) => 1000;
+        public void RequireNpc(LocalCharacter character, uint npc) { }
+        public IReadOnlyDictionary<uint, uint> DisassemblyRewards(uint template, Random? random = null)
+            => new Dictionary<uint, uint> { [3037u] = 10u };
+    }
+
+    private sealed class InMemoryCommerceStore : ILocalAssetsStore
+    {
+        private readonly Dictionary<Guid, LocalAssetsSnapshot> _saved = [];
+
+        public void Seed(Guid owner, LocalAssetsSnapshot initial) => _saved[owner] = initial;
+
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, CancellationToken token)
+            => Task.FromResult(_saved[expected.OwnerGuid]);
+
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalAssetsSnapshot next, CancellationToken token)
+            => PrepareCore(expected, before, expected.Selected!, next);
+
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareGameplayChangeAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalCharacter nextCharacter, LocalAssetsSnapshot next, CancellationToken token)
+            => PrepareCore(expected, before, nextCharacter, next);
+
+        private ValueTask<IPreparedLocalAssetsWrite> PrepareCore(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalCharacter nextCharacter, LocalAssetsSnapshot next)
+        {
+            var materializedRows = LocalItemRules.All(next)
+                .Select(r => r.InstanceId == Guid.Empty ? r with { InstanceId = Guid.NewGuid() } : r)
+                .ToArray();
+            var withIds = LocalItemRules.WithItems(next, materializedRows);
+            bool shared = !LocalItemRules.SameSharedAssets(before, next);
+            var committed = withIds with { Revision = before.Revision + 1, AccountRevision = before.AccountRevision + (shared ? 1 : 0) };
+            var nextAccount = LocalAssetsRules.ProposedGameplayAccount(expected, before, nextCharacter, committed);
+            return ValueTask.FromResult<IPreparedLocalAssetsWrite>(new Prepared(nextAccount, committed, () => _saved[expected.OwnerGuid] = committed));
+        }
+
+        private sealed class Prepared(LocalAccountSnapshot acc, LocalAssetsSnapshot assets, Action onCommit) : IPreparedLocalAssetsWrite
+        {
+            public LocalAccountSnapshot ProposedAccount => acc;
+            public LocalAssetsSnapshot ProposedAssets => assets;
+            public void Commit() => onCommit();
+            public void Dispose() { }
+        }
     }
 
     // ======================== Case 6: 巴卡尔融合武器全套系统 ========================

@@ -219,7 +219,12 @@ public static class Client110PacketCodec
             Client110PreferencePackets.UdpCharacteristicOpcode => Client110PreferencePackets.UdpCharacteristicBytes,
             217 => 3,
             224 => TryDynamicStringLength(decryptedBody, 0, 20),
+            235 when decryptedBody.Length >= 4 && decryptedBody[3] is >= 1 and <= 56 => 4 + 2 * decryptedBody[3],
+            236 when decryptedBody.AsSpan().IndexOfAnyExcept((byte)0) < 0 => 0,
             237 => TryTeleportLength(decryptedBody),
+            238 => 8,
+            239 when decryptedBody.AsSpan().IndexOfAnyExcept((byte)0) < 0 => 0,
+            240 when decryptedBody.AsSpan().IndexOfAnyExcept((byte)0) < 0 => 0,
             247 => 13,
             248 => 11,
             249 => 12,
@@ -253,6 +258,7 @@ public static class Client110PacketCodec
             400 => 2,
             Client110PreferencePackets.TitleBookPutOpcode => Client110PreferencePackets.TitleBookPutBytes,
             Client110TitleBookPackets.GetOpcode => Client110TitleBookPackets.GetRequestBytes,
+            408 => 6,
             410 => 3,
             Client110TitleBookPackets.OtherUserListOpcode => Client110TitleBookPackets.OtherUserListRequestBytes,
             416 => Client110SocialPackets.TryLinkedChatLength(decryptedBody),
@@ -282,7 +288,12 @@ public static class Client110PacketCodec
             527 => 2,
             Client110CargoTransportPackets.Opcode => Client110CargoTransportPackets.RequestBytes,
             585 => TrySecurityReportLength(decryptedBody),
+            590 => TryDynamicStringLength(decryptedBody, 1, 1) is int s590 ? s590 + 10 : null,
+            591 => 2,
+            592 => 1,
+            593 => 13,
             595 when decryptedBody.Length >= 4 && decryptedBody[3] is >= 1 and <= 32 => 4 + 3 * decryptedBody[3],
+            603 when decryptedBody.AsSpan().IndexOfAnyExcept((byte)0) < 0 => 0,
             623 => 13,
             650 => 1,
             651 => 1,
@@ -464,6 +475,7 @@ public static class Client110PacketCodec
             1927 or 1952 => 17,
             1934 or 1935 => 21,
             1978 => 36,
+            Client110MainMissionPackets.Command => Client110MainMissionPackets.RequestBytes,
             1987 or 1988 or 1989 or 1990 or 1991 or 2008 or 2009 or 2036 or 2098 or 2099 or 2127 or 2130 or 2132
                 => Client110AdvancedDungeonPackets.TryKnownC2SLength(opcode, decryptedBody),
             1992 or 1993 or 1994 or 1995 or 1998 or 1999 or 2000 or 2001 or 2004 or 2005
@@ -498,6 +510,7 @@ public static class Client110PacketCodec
             Client110AdventureCollectionPackets.RequestOpcode => Client110AdventureCollectionPackets.RequestLogicalBytes,
             Client110GrowthPackets.EquipmentSpecificitySaveOpcode => Client110GrowthPackets.EquipmentSpecificitySaveRequestBytes,
             Client110PreferencePackets.SynopsisReadOpcode => Client110PreferencePackets.SynopsisReadBytes,
+            Client110PreferencePackets.GrowthGuideUiInfoCommandOpcode => Client110PreferencePackets.GrowthGuideUiInfoBytes,
             Client110GrowthPackets.BakalWeaponEffectOpcode => Client110GrowthPackets.BakalWeaponEffectRequestBytes,
             Client110AttendanceEventPackets.EventCenterCommandOpcode => Client110AttendanceEventPackets.EventCenterRequestBytes,
             2154 => 33,
@@ -900,12 +913,12 @@ public static class Client110PacketCodec
     private static int? TryCreateCharacterLength(ReadOnlySpan<byte> body, int blockSize)
     {
         if (TryDynamicStringLength(body, 1, 30) is not int afterName) return null;
-        // Native 110CN C5 sends 12-byte options (0x6f0b90) or 9-byte variant (0x420660).
+        // Native 110CN C5 sends 12-byte options (0x6f0b90 ordinary / 0x2eaeeb0 event create) or 9-byte variant (0x420660).
         foreach (int optLen in new[] { 12, 9 })
         {
             int candidate = afterName + optLen;
             int pad = body.Length - candidate;
-            if (pad > 0 && pad < blockSize)
+            if (pad >= 0 && pad < blockSize)
             {
                 bool allZero = true;
                 for (int i = candidate; i < body.Length; i++)

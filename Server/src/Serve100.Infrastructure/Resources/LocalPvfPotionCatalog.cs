@@ -62,6 +62,16 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
         if(!LocalItemRules.ValidTemplate(template)||template.Kind!=LocalItemKind.Stackable||template.FirstBagSlot!=65)
             throw new InvalidDataException("Potion requires a valid ordinary consumable template");
         var script=new GiftResourceScript(definition);
+        if(isClient110&&script.Section("action type").Trim()=="`[outrage of storm add reward count]`"
+            &&script.Section("stackable type").Trim() is ("`[waste]` 0" or "`[etc]` 0"))
+        {
+            string normalized=LocalPvfItemTemplates.NormalizeGmFields(definition);
+            var acquired=LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(template.TemplateId,false,normalized,template.ResourceHash,null,isClient110:true);
+            if(!LocalItemRules.ValidTemplate(template)||!LocalItemRules.SameBoxSourceTemplate(template,acquired))
+                throw new InvalidDataException("Storm's Wrath extra entry ticket differs from its PVF acquisition template");
+            return new(template.TemplateId,template.ResourceHash,acquired.MinimumLevel,255,acquired.UsableJobs,null,null,0,null)
+                {AcquisitionTemplate=acquired,StormWrathWeeklyReset=true,Client110TownOnly=true};
+        }
         if(TryParseOwlPotion(template,definition,script,isClient110) is {} owl)return owl;
         if(isClient110&&Regex.IsMatch(script.Section("stackable type").Trim(),@"^`\[expert town potion\]`\s+0$"))
         {

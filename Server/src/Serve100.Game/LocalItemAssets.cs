@@ -257,9 +257,16 @@ public static class LocalItemRules
         // Legacy parsing mapped resource weekday0 to Thursday. Only compare a
         // normalized copy of the same resource; the saved core/deadline stays intact.
         if(SameAcquisitionWeekday(saved,prepared))saved=saved with {WeeklyDeletionDay=prepared.WeeklyDeletionDay};
-        if(LocalWeaponQualification.Unknown.Equals(saved.WeaponQualification)
+        if((LocalWeaponQualification.Unknown.Equals(saved.WeaponQualification)
             && LocalWeaponQualification.None.Equals(prepared.WeaponQualification))
+            || (LocalWeaponQualification.None.Equals(saved.WeaponQualification)
+            && LocalWeaponQualification.Unknown.Equals(prepared.WeaponQualification)))
             saved=saved with {WeaponQualification=prepared.WeaponQualification};
+        // 兼容旧版 110CN 点券大礼包 fallback 将缺省 stack limit 写成 1000 而 GM/标准解析为 uint.MaxValue 的同源模板。
+        if(saved.CashPackage&&prepared.CashPackage&&saved.ResourceHash==prepared.ResourceHash
+            &&((saved.StackLimit==1000u&&prepared.StackLimit==uint.MaxValue)
+                ||(saved.StackLimit==uint.MaxValue&&prepared.StackLimit==1000u)))
+            saved=saved with {StackLimit=prepared.StackLimit};
         // 兼容去固定期限后（运行期开关或离线 PVF 补丁）打开旧存档中曾带有固定日期/月删期限的源物品。
         if((saved.ResourceExpiration is not null||saved.FatigueTimeMonthlyDeletion)
             &&prepared.ResourceExpiration is null&&!prepared.FatigueTimeMonthlyDeletion
@@ -294,6 +301,17 @@ public static class LocalItemRules
         && (LocalSharedMaterialRules.TrySlot(a.Template.TemplateId,out _)?LocalSharedMaterialRules.Stack(a,b)
             :a.Template==b.Template && a.Raw119.Length==119 && b.Raw119.Length==119
                 && a.Raw119.AsSpan()[10..].SequenceEqual(b.Raw119.AsSpan()[10..]) && Bytes(a.Detail,b.Detail));
+    // Acquisition/mail stacking may merge an unlocked incoming stack into an
+    // existing stack that carries an item security lock or bag sort lock,
+    // preserving the target slot's existing lock state.
+    public static bool CanReceiveStack(LocalItemAsset existing,LocalItemAsset incoming)
+    {
+        if(existing.Template.Kind!=LocalItemKind.Stackable||incoming.Template.Kind!=LocalItemKind.Stackable)return false;
+        if(Stack(existing,incoming))return true;
+        if(incoming.Attributes.Locked||incoming.Attributes.UnlockAt is not null)return false;
+        if(incoming.Raw119.Length==119&&incoming.Raw119[LocalInventorySortRules.Client110BagSortLockOffset]!=0)return false;
+        return Stack(LocalInventorySortRules.WithoutBagSortLock(LocalItemLockRules.WithoutItemLock(existing)),incoming);
+    }
     public static bool Bytes(ImmutableArray<byte> a,ImmutableArray<byte> b)=>(a.IsDefault?[]:a).AsSpan().SequenceEqual((b.IsDefault?[]:b).AsSpan());
     public static void Validate(LocalItemAsset item,LocalAssetsSnapshot assets,bool pending=false)
     {
@@ -536,7 +554,7 @@ public static class LocalAssetMutations
         if(shared&&!LocalSharedMaterialRules.Plain(source))throw new InvalidDataException("Shared mail material requires a plain frozen instance");
         var targets=ImmutableArray.CreateBuilder<LocalMailTransferTarget>();uint left=source.Count;
         if(source.Template.Kind==LocalItemKind.Stackable)
-            foreach(var row in rows.Where(a=>a.Location==destination && (shared?LocalSharedMaterialRules.IsShared(a):a.Slot<=lastSlot) && LocalItemRules.Stack(a,source) && a.Count<capacity).OrderBy(a=>a.Slot).ToArray())
+            foreach(var row in rows.Where(a=>a.Location==destination && (shared?LocalSharedMaterialRules.IsShared(a):a.Slot<=lastSlot) && LocalItemRules.CanReceiveStack(a,source) && a.Count<capacity).OrderBy(a=>a.Slot).ToArray())
             {
                 uint take=Math.Min(left,capacity-row.Count);
                 rows[rows.IndexOf(row)]=row with {Count=checked(row.Count+take)};
@@ -609,6 +627,7 @@ public static class LocalAssetMutations
                 // relocate that committed stack before applying the pickup so
                 // the durable row and the native pickup packets agree.
                 var quick=items.Where(x=>x.Location==destination&&LocalItemQuickSlots.Slot(x.Slot)
+                    &&!x.Attributes.Locked&&(x.Raw119.Length!=119||x.Raw119[LocalInventorySortRules.Client110BagSortLockOffset]==0)
                     &&LocalItemRules.Stack(x,sample)).OrderBy(x=>x.Slot).FirstOrDefault();
                 if(quick is not null)
                 {
@@ -625,7 +644,7 @@ public static class LocalAssetMutations
                 foreach(var row in items.Where(x=>x.Location==destination
                     && (grant.Template.AccountCommonInventory ? x.Slot<LocalItemRules.CommonInventorySlotCount
                         : shared ? LocalSharedMaterialRules.IsShared(x) : x.Slot<=LocalItemRules.BagLastSlot(x,before))
-                    && LocalItemRules.Stack(x,sample) && x.Count<capacity).OrderBy(x=>x.Slot).ToArray())
+                    && LocalItemRules.CanReceiveStack(x,sample) && x.Count<capacity).OrderBy(x=>x.Slot).ToArray())
                 {uint take=Math.Min(left,capacity-row.Count);items[items.IndexOf(row)]=row with {Count=checked(row.Count+take)};left-=take;if(left==0)break;}
             while(left>0)
             {

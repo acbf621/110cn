@@ -28,8 +28,12 @@ public static class Client110MainMissionResources
         });
         // Eligibility for a generic clear is separate from the frozen mission
         // and reward data, so correcting it preserves active daily/weekly rows.
+        var expandedProper = proper.Concat(LocalDungeonCatalog.Client110MainMissionProperExtras
+                .Where(id => index.Entries.ContainsKey(id)))
+            .Distinct().Order().ToImmutableArray();
         return catalog with
         {
+            ProperDungeons = expandedProper,
             HigherDungeons = LocalDungeonCatalog.Client110MainMissionAdvancedCompletions
                 .ToArray().Where(id => index.Entries.ContainsKey(id)).ToImmutableArray()
         };

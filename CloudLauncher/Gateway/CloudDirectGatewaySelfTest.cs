@@ -1,10 +1,15 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Serve100.Host;
 
 namespace HF100.CloudGateway;
 
@@ -69,6 +74,87 @@ internal static class CloudDirectGatewaySelfTest
             await deadline.CancelAsync();
             listener.Stop();
             try { await backend; } catch (OperationCanceledException) { } catch (SocketException) { } catch (AuthenticationException) { } catch (IOException) { }
+            CryptographicOperations.ZeroMemory(key);
+        }
+        await RunClient110Async();
+    }
+
+    private static async Task RunClient110Async()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var client110 = new Client110DirectGateway(key, "203.0.113.110", port);
+        try
+        {
+            Require(await client110.IsReadyAsync(deadline.Token), "110CN direct gateway must report ready when channel port is listening.");
+            await using var app = GatewayApplication.CreateSelfTestClient110(client110);
+            await app.StartAsync(deadline.Token);
+            try
+            {
+                string baseAddress = app.Services.GetRequiredService<IServer>()
+                    .Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+                using var http = new HttpClient { BaseAddress = new Uri(baseAddress), Timeout = TimeSpan.FromSeconds(10) };
+
+                using (var infoResp = await http.GetAsync("/api/v1/info", deadline.Token))
+                {
+                    Require(infoResp.StatusCode == HttpStatusCode.OK, "110CN /api/v1/info must return 200.");
+                    using var doc = JsonDocument.Parse(await infoResp.Content.ReadAsByteArrayAsync(deadline.Token));
+                    var root = doc.RootElement;
+                    Require(root.GetProperty("profile").GetString() == Client110DirectGateway.Profile, "110CN info profile mismatch.");
+                    Require(root.GetProperty("adapterReady").GetBoolean(), "110CN info adapterReady must be true.");
+                    Require(root.GetProperty("transport").GetString() == Client110DirectGateway.TransportName, "110CN info transport mismatch.");
+                    Require(root.GetProperty("channelHost").GetString() == "203.0.113.110", "110CN info channelHost mismatch.");
+                    Require(root.GetProperty("channelPort").GetInt32() == port, "110CN info channelPort mismatch.");
+                    Require(root.GetProperty("nativePartyNotices").GetBoolean(), "110CN info nativePartyNotices must be true.");
+                    Require(!root.GetProperty("nativeTownProfile140").GetBoolean(), "110CN info nativeTownProfile140 must be false.");
+                }
+
+                var sessions = app.Services.GetRequiredService<SessionStore>();
+                var login = sessions.Create("synthetic-110cn-account", "100042");
+                using (var launchResp = await http.PostAsJsonAsync("/api/v1/launch", new LaunchRequest(login.Token), deadline.Token))
+                {
+                    Require(launchResp.StatusCode == HttpStatusCode.OK, "110CN /api/v1/launch must return 200.");
+                    using var doc = JsonDocument.Parse(await launchResp.Content.ReadAsByteArrayAsync(deadline.Token));
+                    var root = doc.RootElement;
+                    Require(root.GetProperty("profile").GetString() == Client110DirectGateway.Profile, "110CN launch profile mismatch.");
+                    Require(root.GetProperty("accountMid").GetString() == "100042", "110CN launch accountMid mismatch.");
+                    Require(root.GetProperty("uin").GetUInt32() == 100042u, "110CN launch uin mismatch.");
+                    Require(root.GetProperty("transport").GetString() == Client110DirectGateway.TransportName, "110CN launch transport mismatch.");
+                    Require(root.GetProperty("channelHost").GetString() == "203.0.113.110", "110CN launch channelHost mismatch.");
+                    Require(root.GetProperty("channelPort").GetInt32() == port, "110CN launch channelPort mismatch.");
+                    string tokenHex = root.GetProperty("nativeTokenHex").GetString() ?? "";
+                    Require(tokenHex.Length == Client110NativeTicket.TokenLength * 2, "110CN native token must be 32 hex chars.");
+                    string verified = Client110NativeTicket.Verify(key, 100042u, Convert.FromHexString(tokenHex), DateTimeOffset.UtcNow);
+                    Require(verified == "cloud:100042", "110CN native ticket must verify to cloud:<uin>.");
+                }
+
+                using (var tunnelResp = await http.GetAsync("/api/v1/tunnel/7001", deadline.Token))
+                {
+                    Require(tunnelResp.StatusCode == HttpStatusCode.UpgradeRequired, "110CN direct mode must reject relay tunnel with 426.");
+                }
+
+                Require(sessions.TryGet(login.Token, out var session), "110CN session should exist before revoke.");
+                sessions.Revoke(login.Token);
+                bool revoked = false;
+                try { _ = client110.Issue(session); } catch (InvalidOperationException) { revoked = true; }
+                Require(revoked, "Revoked session must not issue 110CN launch admission.");
+            }
+            finally
+            {
+                await app.StopAsync(deadline.Token);
+            }
+
+            listener.Stop();
+            using var stopped = new Client110DirectGateway(key, "203.0.113.110", port);
+            Require(!await stopped.IsReadyAsync(deadline.Token), "Stopped 110CN channel listener must report not ready.");
+            Console.WriteLine("PASS 110CN direct gateway /api/v1/info, /api/v1/launch native ticket HMAC, /api/v1/tunnel 426 and stopped backend.");
+        }
+        finally
+        {
+            listener.Stop();
             CryptographicOperations.ZeroMemory(key);
         }
     }

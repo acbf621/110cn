@@ -35,6 +35,14 @@ public static partial class Client110AdvancedDungeonModule
     public const uint SolidarisDungeonId = 100003318u;
     public const uint ArbitratorDungeonId = 100003305u;
 
+    // DNF.exe 110CN 反汇编 + 实机内存快照(PID 26704) 铁证：
+    // 5 个普通频道高级地下城结算界面使用 UI 0xa0 (0xe021d0)，其 F10/F12 按钮及 ESC 菜单等 21 处均调用
+    // SemiRaidManager::0x18493d0() -> GetState(0x1842580)。只要 state ∈ {1,2,3,4,6} 就判定半团本仍活跃并将 F10/F12 全灰；
+    // 只有下发 state=5 (END/FINISH; subState=1 通关清理并解除 0x14B498C3E 退图锁, subState=2 放弃/失败) 才会原生亮起 F12 返回城镇。
+    private const int SemiRaidEndState = 5;
+    private const uint SemiRaidClearSubState = 1u;
+    private const uint SemiRaidAbortSubState = 2u;
+
     public static readonly uint[] GaeBolgStageDungeonIds = [100003322u, 100003323u, 100003324u, 100003325u];
     public const uint GaeBolgEnergyCoreItemId = 10341835u;      // 能量核心 (Shop 100000774 真实货币)
     public const uint GaeBolgSuperCoreBoxItemId = 10341839u;    // 超导能量核心礼盒 (Shop 100000774)
@@ -422,11 +430,11 @@ public static partial class Client110AdvancedDungeonModule
 
         private static bool MatchesDungeonStateLocked(CharacterState s, uint dungeonId) => dungeonId switch
         {
-            MeisterPhase2DungeonId => s.Active == ActiveKind.Meister || s.MeisterPhase == 1 || s.MeisterState is 2 or 4,
-            DcodDungeonId => s.Active == ActiveKind.Dcod || s.DcodState is 2 or 3,
-            NoblesseSemiDungeonId => s.Active == ActiveKind.NoblesseSemi || s.NoblesseSemiState is 2 or 3,
-            WhiteCloudValleyDungeonId => s.Active == ActiveKind.WhiteCloudValley || s.WcvState is 2 or 3,
-            SolidarisDungeonId => s.Active == ActiveKind.Solidaris || s.SolidarisState is 2 or 3,
+            MeisterPhase2DungeonId => s.Active == ActiveKind.Meister || s.MeisterPhase == 1 || s.MeisterState is 2 or 4 or SemiRaidEndState,
+            DcodDungeonId => s.Active == ActiveKind.Dcod || s.DcodState is 2 or 3 or SemiRaidEndState,
+            NoblesseSemiDungeonId => s.Active == ActiveKind.NoblesseSemi || s.NoblesseSemiState is 2 or 3 or SemiRaidEndState,
+            WhiteCloudValleyDungeonId => s.Active == ActiveKind.WhiteCloudValley || s.WcvState is 2 or 3 or SemiRaidEndState,
+            SolidarisDungeonId => s.Active == ActiveKind.Solidaris || s.SolidarisState is 2 or 3 or SemiRaidEndState,
             _ => false
         };
 
@@ -701,7 +709,7 @@ public static partial class Client110AdvancedDungeonModule
                     or Client110AdvancedDungeonPackets.DcodUseAttributeOpcode))
                 {
                     await SendReplyAsync(context, packet.Opcode, packet.Sequence,
-                        Client110LegionPreBakalPackets.WrapClass1AckFailure(4), token);
+                        BuildStartFailureAck(packet.Opcode, 4), token);
                 }
                 return new("Client110AdvancedDungeonRejected", "No selected character");
             }
@@ -1310,7 +1318,7 @@ public static partial class Client110AdvancedDungeonModule
                     if (FindGaeBolgFameFailure(scope) is { } failed)
                     {
                         await SendReplyAsync(context, packet.Opcode, packet.Sequence,
-                            Client110AdvancedDungeonPackets.AckSemiRaidStartFailure(4, failedSlots: [failed.PartySlot]), token);
+                            BuildStartFailureAck(packet.Opcode, 4, failed.PartySlot), token);
                         return await AnnounceGaeBolgFameFailureAsync(context, packet.Sequence, failed.PartySlot, token);
                     }
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
@@ -2013,9 +2021,9 @@ public static partial class Client110AdvancedDungeonModule
                             if (semiState.Active == ActiveKind.NoblesseSemi && semiState.NoblesseSemiEnteredDungeon && semiState.NoblesseSemiState == 2)
                             {
                                 semiState.Active = ActiveKind.None;
-                                semiState.NoblesseSemiState = 4;
+                                semiState.NoblesseSemiState = SemiRaidEndState;
                                 semiState.NoblesseSemiEnteredDungeon = false;
-                                retreatNotice = BuildNoblesseSemiInfo(semiState, stateOverride: 4, now);
+                                retreatNotice = BuildNoblesseSemiInfo(semiState, stateOverride: SemiRaidEndState, now, subStateOverride: SemiRaidAbortSubState);
                             }
                         }
                         if (retreatNotice is not null)
@@ -2038,31 +2046,36 @@ public static partial class Client110AdvancedDungeonModule
             if (packet.Opcode is 39 or 45 or 46 or 117)
             {
                 var afterRun = context.Session.Snapshot.Get<LocalDungeonState>();
-                if (packet.Opcode is 39 or 45 or 117 && afterRun?.Definition?.Id == MeisterPhase2DungeonId)
+                if (afterRun?.Definition?.Id == MeisterPhase2DungeonId)
                 {
                     var meisterScope = runtime.ResolveMeisterScope(context, charId);
                     var meisterState = meisterScope.State;
+                    var notices = new List<(ushort Opcode, byte[] Body)>(2);
+                    bool roomCleared = afterRun.Room is { } clearedRoom && IsRoomCleared(afterRun, clearedRoom);
 
-                    if (afterRun.Room is { } room && IsRoomCleared(afterRun, room))
+                    if (roomCleared || afterRun.DungeonCleared)
                     {
-                        bool isBossOrNamedRoom = afterRun.Definition is { } def
-                            && room.X == def.BossX && room.Y == def.BossY;
+                        bool isBossOrNamedRoom = false;
                         var matchedBossIndices = new List<int>(4);
-                        for (int i = 0; i < room.Monsters.Length; i++)
+                        if (roomCleared && afterRun.Room is { } room)
                         {
-                            var monster = room.Monsters[i];
-                            if (monster.Type == 3)
-                                isBossOrNamedRoom = true;
-                            int bossIdx = Array.IndexOf(MeisterBossMonsterCodes, monster.Code);
-                            if (bossIdx >= 0)
+                            isBossOrNamedRoom = afterRun.Definition is { } def
+                                && room.X == def.BossX && room.Y == def.BossY;
+                            for (int i = 0; i < room.Monsters.Length; i++)
                             {
-                                isBossOrNamedRoom = true;
-                                if (!matchedBossIndices.Contains(bossIdx))
-                                    matchedBossIndices.Add(bossIdx);
+                                var monster = room.Monsters[i];
+                                if (monster.Type == 3)
+                                    isBossOrNamedRoom = true;
+                                int bossIdx = Array.IndexOf(MeisterBossMonsterCodes, monster.Code);
+                                if (bossIdx >= 0)
+                                {
+                                    isBossOrNamedRoom = true;
+                                    if (!matchedBossIndices.Contains(bossIdx))
+                                        matchedBossIndices.Add(bossIdx);
+                                }
                             }
                         }
 
-                        var notices = new List<(ushort Opcode, byte[] Body)>(2);
                         lock (meisterState.SyncRoot)
                         {
                             bool partProgressChanged = false;
@@ -2078,40 +2091,43 @@ public static partial class Client110AdvancedDungeonModule
                                 }
                             }
 
-                            var coord = new Client110GridCoord(room.X, room.Y);
                             bool gridsChanged = false;
-                            if (!meisterState.MeisterClearedGrids.Contains(coord))
+                            if (roomCleared && afterRun.Room is { } r)
                             {
-                                if (meisterState.MeisterClearedGrids.Count < 16)
+                                var coord = new Client110GridCoord(r.X, r.Y);
+                                if (!meisterState.MeisterClearedGrids.Contains(coord))
                                 {
-                                    meisterState.MeisterClearedGrids.Add(coord);
-                                    if (isBossOrNamedRoom)
-                                        meisterState.MeisterBossGrids.Add(coord);
-                                    gridsChanged = true;
+                                    if (meisterState.MeisterClearedGrids.Count < 16)
+                                    {
+                                        meisterState.MeisterClearedGrids.Add(coord);
+                                        if (isBossOrNamedRoom)
+                                            meisterState.MeisterBossGrids.Add(coord);
+                                        gridsChanged = true;
+                                    }
+                                    else if (isBossOrNamedRoom)
+                                    {
+                                        int replaceIdx = -1;
+                                        for (int i = 0; i < meisterState.MeisterClearedGrids.Count; i++)
+                                        {
+                                            if (!meisterState.MeisterBossGrids.Contains(meisterState.MeisterClearedGrids[i]))
+                                            {
+                                                replaceIdx = i;
+                                                break;
+                                            }
+                                        }
+                                        if (replaceIdx >= 0)
+                                        {
+                                            meisterState.MeisterClearedGrids.RemoveAt(replaceIdx);
+                                            meisterState.MeisterClearedGrids.Add(coord);
+                                            meisterState.MeisterBossGrids.Add(coord);
+                                            gridsChanged = true;
+                                        }
+                                    }
                                 }
                                 else if (isBossOrNamedRoom)
                                 {
-                                    int replaceIdx = -1;
-                                    for (int i = 0; i < meisterState.MeisterClearedGrids.Count; i++)
-                                    {
-                                        if (!meisterState.MeisterBossGrids.Contains(meisterState.MeisterClearedGrids[i]))
-                                        {
-                                            replaceIdx = i;
-                                            break;
-                                        }
-                                    }
-                                    if (replaceIdx >= 0)
-                                    {
-                                        meisterState.MeisterClearedGrids.RemoveAt(replaceIdx);
-                                        meisterState.MeisterClearedGrids.Add(coord);
-                                        meisterState.MeisterBossGrids.Add(coord);
-                                        gridsChanged = true;
-                                    }
+                                    meisterState.MeisterBossGrids.Add(coord);
                                 }
-                            }
-                            else if (isBossOrNamedRoom)
-                            {
-                                meisterState.MeisterBossGrids.Add(coord);
                             }
 
                             if (gridsChanged)
@@ -2119,7 +2135,23 @@ public static partial class Client110AdvancedDungeonModule
                                 notices.Add((Client110AdvancedDungeonPackets.MeisterClearedGridsNoticeOpcode,
                                     Client110AdvancedDungeonPackets.N2244MeisterClearedGrids(meisterState.MeisterClearedGrids.ToArray())));
                             }
-                            if (partProgressChanged)
+
+                            if (afterRun.DungeonCleared)
+                            {
+                                bool becameClearedEnd = meisterState.MeisterState != SemiRaidEndState
+                                    || meisterState.Active == ActiveKind.Meister
+                                    || partProgressChanged;
+                                meisterState.MeisterPhase = 1;
+                                meisterState.MeisterState = SemiRaidEndState;
+                                meisterState.Active = ActiveKind.None;
+                                meisterState.ResetMeisterVoteLocked();
+                                if (becameClearedEnd)
+                                {
+                                    notices.Add((Client110AdvancedDungeonPackets.MeisterInfoNoticeOpcode,
+                                        BuildMeisterInfo(meisterState, stateOverride: SemiRaidEndState, now, phaseOverride: 1, subStateOverride: SemiRaidClearSubState)));
+                                }
+                            }
+                            else if (partProgressChanged)
                             {
                                 notices.Add((Client110AdvancedDungeonPackets.MeisterInfoNoticeOpcode,
                                     BuildMeisterInfo(meisterState, null, now)));
@@ -2196,17 +2228,17 @@ public static partial class Client110AdvancedDungeonModule
 
                         if (afterRun.DungeonCleared)
                         {
-                            bool becameCleared = semiState.NoblesseSemiState != 3 || !semiState.NoblesseSemiRewardGranted;
+                            bool becameCleared = semiState.NoblesseSemiState != SemiRaidEndState || !semiState.NoblesseSemiRewardGranted;
                             for (int i = 0; i < semiState.NoblesseSemiNodes.Count; i++)
                             {
                                 if (semiState.NoblesseSemiNodes[i].X == 5 && semiState.NoblesseSemiNodes[i].Y == 1)
                                     semiState.NoblesseSemiNodes[i] = semiState.NoblesseSemiNodes[i] with { Cleared = 1 };
                             }
-                            semiState.NoblesseSemiState = 3;
+                            semiState.NoblesseSemiState = SemiRaidEndState;
                             semiState.Active = ActiveKind.None;
                             if (becameCleared)
                             {
-                                liveNotice = BuildNoblesseSemiInfo(semiState, stateOverride: 3, now);
+                                liveNotice = BuildNoblesseSemiInfo(semiState, stateOverride: SemiRaidEndState, now, subStateOverride: SemiRaidClearSubState);
                                 shouldEnqueueClearRewards = !semiState.NoblesseSemiRewardGranted;
                             }
                         }
@@ -3090,7 +3122,7 @@ public static partial class Client110AdvancedDungeonModule
                 {
                     alreadyEnded = meisterState.Active == ActiveKind.None
                         && meisterState.MeisterPhase == 1
-                        && meisterState.MeisterState == 4;
+                        && meisterState.MeisterState == SemiRaidEndState;
                 }
                 if (!alreadyEnded)
                     await CommitMeisterClearRewardsAsync(scope, context, sequence, runtime, now, token);
@@ -3099,15 +3131,15 @@ public static partial class Client110AdvancedDungeonModule
                 {
                     alreadyEnded = meisterState.Active == ActiveKind.None
                         && meisterState.MeisterPhase == 1
-                        && meisterState.MeisterState == 4;
+                        && meisterState.MeisterState == SemiRaidEndState;
                     meisterState.MeisterPhase = 1;
-                    meisterState.MeisterState = 4;
+                    meisterState.MeisterState = SemiRaidEndState;
                     meisterState.Active = ActiveKind.None;
                     // 注意：不可在此处重置 MeisterPhase2RewardGranted（由下次 C1986 / C2062 / 1->2 阶段切换负责复位），
                     // 避免多人依次发 C42/C72 退图时重复入队发放第二份通关奖励。
                     meisterState.ResetMeisterVoteLocked();
                     if (!alreadyEnded)
-                        info = BuildMeisterInfo(meisterState, stateOverride: 4, now);
+                        info = BuildMeisterInfo(meisterState, stateOverride: SemiRaidEndState, now, phaseOverride: 1, subStateOverride: SemiRaidClearSubState);
                 }
                 if (info is not null)
                 {
@@ -3126,9 +3158,9 @@ public static partial class Client110AdvancedDungeonModule
                     {
                         meisterState.Active = ActiveKind.None;
                         meisterState.MeisterPhase = -1;
-                        meisterState.MeisterState = 6;
+                        meisterState.MeisterState = SemiRaidEndState;
                         meisterState.ResetMeisterVoteLocked();
-                        info = BuildMeisterInfo(meisterState, stateOverride: 6, now);
+                        info = BuildMeisterInfo(meisterState, stateOverride: SemiRaidEndState, now, phaseOverride: -1, subStateOverride: SemiRaidAbortSubState);
                     }
                 }
                 if (info is not null)
@@ -3151,7 +3183,7 @@ public static partial class Client110AdvancedDungeonModule
         CancellationToken token)
     {
         var state = scope.State;
-        int endState = wasCleared ? 3 : 4;
+        uint endSubState = wasCleared ? SemiRaidClearSubState : SemiRaidAbortSubState;
         switch (exitedDungeonId)
         {
             case DcodDungeonId:
@@ -3159,13 +3191,13 @@ public static partial class Client110AdvancedDungeonModule
                 byte[]? info = null;
                 lock (state.SyncRoot)
                 {
-                    if (wasCleared && state.DcodState == 3 && state.Active == ActiveKind.None)
+                    if (wasCleared && state.DcodState == SemiRaidEndState && state.Active == ActiveKind.None)
                         break;
                     if (wasCleared || state.Active == ActiveKind.Dcod || state.DcodState == 2)
                     {
-                        state.DcodState = endState;
+                        state.DcodState = SemiRaidEndState;
                         state.Active = ActiveKind.None;
-                        info = Client110AdvancedDungeonPackets.N2192DcodInfo(endState, 0, 0, 0, 0, 0, state.DcodAttributes);
+                        info = Client110AdvancedDungeonPackets.N2192DcodInfo(SemiRaidEndState, endSubState, 0, 0, 0, 0, state.DcodAttributes);
                     }
                 }
                 if (info is not null)
@@ -3178,13 +3210,13 @@ public static partial class Client110AdvancedDungeonModule
                 byte[]? info = null;
                 lock (state.SyncRoot)
                 {
-                    if (wasCleared && state.WcvState == 3 && state.Active == ActiveKind.None)
+                    if (wasCleared && state.WcvState == SemiRaidEndState && state.Active == ActiveKind.None)
                         break;
                     if (wasCleared || state.Active == ActiveKind.WhiteCloudValley || state.WcvState == 2)
                     {
-                        state.WcvState = endState;
+                        state.WcvState = SemiRaidEndState;
                         state.Active = ActiveKind.None;
-                        info = Client110AdvancedDungeonPackets.N2422WhiteCloudValleyInfo(endState, 0, 0, 0, state.WcvProgressScore, 0, 0,
+                        info = Client110AdvancedDungeonPackets.N2422WhiteCloudValleyInfo(SemiRaidEndState, endSubState, 0, 0, state.WcvProgressScore, 0, 0,
                             progressGauge: state.WcvProgressScore, difficulty: state.WcvDifficulty);
                     }
                 }
@@ -3198,13 +3230,13 @@ public static partial class Client110AdvancedDungeonModule
                 byte[]? info = null;
                 lock (state.SyncRoot)
                 {
-                    if (wasCleared && state.SolidarisState == 3 && state.Active == ActiveKind.None)
+                    if (wasCleared && state.SolidarisState == SemiRaidEndState && state.Active == ActiveKind.None)
                         break;
                     if (wasCleared || state.Active == ActiveKind.Solidaris || state.SolidarisState == 2)
                     {
-                        state.SolidarisState = endState;
+                        state.SolidarisState = SemiRaidEndState;
                         state.Active = ActiveKind.None;
-                        info = BuildSolidarisInfoLocked(state, stateOverride: endState, now);
+                        info = BuildSolidarisInfoLocked(state, stateOverride: SemiRaidEndState, now, subStateOverride: endSubState);
                     }
                 }
                 if (info is not null)
@@ -3236,7 +3268,7 @@ public static partial class Client110AdvancedDungeonModule
             {
                 case ActiveKind.Meister:
                     state.MeisterPhase = -1;
-                    state.MeisterState = 6;
+                    state.MeisterState = SemiRaidEndState;
                     state.MeisterPhase1Completed = false;
                     state.MeisterPhase2RewardGranted = false;
                     state.MeisterStartedAtUnix = 0;
@@ -3244,29 +3276,29 @@ public static partial class Client110AdvancedDungeonModule
                     state.MeisterClearedGrids.Clear();
                     state.MeisterBossGrids.Clear();
                     noticeOpcode = Client110AdvancedDungeonPackets.MeisterInfoNoticeOpcode;
-                    resetNotice = BuildMeisterInfo(state, stateOverride: 6, now);
+                    resetNotice = BuildMeisterInfo(state, stateOverride: SemiRaidEndState, now, phaseOverride: -1, subStateOverride: SemiRaidAbortSubState);
                     break;
                 case ActiveKind.Dcod:
-                    state.DcodState = 4;
+                    state.DcodState = SemiRaidEndState;
                     noticeOpcode = Client110AdvancedDungeonPackets.DcodInfoNoticeOpcode;
-                    resetNotice = Client110AdvancedDungeonPackets.N2192DcodInfo(4, 0, 0, 0, 0, 0, state.DcodAttributes);
+                    resetNotice = Client110AdvancedDungeonPackets.N2192DcodInfo(SemiRaidEndState, SemiRaidAbortSubState, 0, 0, 0, 0, state.DcodAttributes);
                     break;
                 case ActiveKind.NoblesseSemi:
-                    state.NoblesseSemiState = 4;
+                    state.NoblesseSemiState = SemiRaidEndState;
                     state.NoblesseSemiEnteredDungeon = false;
                     noticeOpcode = Client110AdvancedDungeonPackets.NoblesseSemiInfoNoticeOpcode;
-                    resetNotice = BuildNoblesseSemiInfo(state, stateOverride: 4, now);
+                    resetNotice = BuildNoblesseSemiInfo(state, stateOverride: SemiRaidEndState, now, subStateOverride: SemiRaidAbortSubState);
                     break;
                 case ActiveKind.WhiteCloudValley:
-                    state.WcvState = 4;
+                    state.WcvState = SemiRaidEndState;
                     noticeOpcode = Client110AdvancedDungeonPackets.WhiteCloudValleyInfoNoticeOpcode;
-                    resetNotice = Client110AdvancedDungeonPackets.N2422WhiteCloudValleyInfo(4, 0, 0, 0, state.WcvProgressScore, 0, 0,
+                    resetNotice = Client110AdvancedDungeonPackets.N2422WhiteCloudValleyInfo(SemiRaidEndState, SemiRaidAbortSubState, 0, 0, state.WcvProgressScore, 0, 0,
                         progressGauge: state.WcvProgressScore, difficulty: state.WcvDifficulty);
                     break;
                 case ActiveKind.Solidaris:
-                    state.SolidarisState = 4;
+                    state.SolidarisState = SemiRaidEndState;
                     noticeOpcode = Client110AdvancedDungeonPackets.SolidarisInfoNoticeOpcode;
-                    resetNotice = BuildSolidarisInfoLocked(state, stateOverride: 4, now);
+                    resetNotice = BuildSolidarisInfoLocked(state, stateOverride: SemiRaidEndState, now, subStateOverride: SemiRaidAbortSubState);
                     break;
                 case ActiveKind.GaeBolg:
                     state.ResetGaeBolgLocked();
@@ -3294,7 +3326,7 @@ public static partial class Client110AdvancedDungeonModule
         }
     }
 
-    private static byte[] BuildMeisterInfo(CharacterState state, int? stateOverride, uint now, int? phaseOverride = null, uint? remainTimeOverride = null)
+    private static byte[] BuildMeisterInfo(CharacterState state, int? stateOverride, uint now, int? phaseOverride = null, uint? remainTimeOverride = null, uint subStateOverride = 0u)
     {
         int effectiveState = stateOverride ?? state.MeisterState;
         int effectivePhase = phaseOverride ?? state.MeisterPhase;
@@ -3309,7 +3341,7 @@ public static partial class Client110AdvancedDungeonModule
             remain = overrideRemain;
             elapsed = 0u;
         }
-        else if (effectiveState is not (4 or 6))
+        else if (effectiveState is not (4 or SemiRaidEndState or 6))
         {
             if (state.MeisterStartedAtUnix > 0 && effectiveState == 2)
             {
@@ -3326,7 +3358,7 @@ public static partial class Client110AdvancedDungeonModule
         return Client110AdvancedDungeonPackets.N2181MeisterInfo(
             phase: effectivePhase,
             state: effectiveState,
-            subState: 0,
+            subState: subStateOverride,
             remainTimeSec: remain,
             elapsedTimeSec: elapsed,
             enterDeadlineTs: deadline,
@@ -3948,7 +3980,7 @@ public static partial class Client110AdvancedDungeonModule
         return items.ToImmutable();
     }
 
-    private static byte[] BuildNoblesseSemiInfo(CharacterState state, int? stateOverride, uint now, uint? remainTimeOverride = null)
+    private static byte[] BuildNoblesseSemiInfo(CharacterState state, int? stateOverride, uint now, uint? remainTimeOverride = null, uint subStateOverride = 0u)
     {
         int effectiveState = stateOverride ?? state.NoblesseSemiState;
         uint elapsed = 0u;
@@ -3977,7 +4009,7 @@ public static partial class Client110AdvancedDungeonModule
 
         return Client110AdvancedDungeonPackets.N2325NoblesseSemiInfo(
             state: effectiveState,
-            subState: 0,
+            subState: subStateOverride,
             elapsedOrRemainSec: remain,
             extraParam: elapsed,
             enterDeadlineTs: deadline,
@@ -4017,27 +4049,34 @@ public static partial class Client110AdvancedDungeonModule
         if (wasCleared)
             await CommitNoblesseSemiClearRewardsAsync(scope, context, sequence, runtime, now, token);
 
-        byte[] info;
+        byte[]? info = null;
         lock (semiState.SyncRoot)
         {
+            bool alreadyClearedEnded = wasCleared
+                && semiState.NoblesseSemiState == SemiRaidEndState
+                && semiState.Active == ActiveKind.None;
             semiState.NoblesseSemiEnteredDungeon = false;
             semiState.Active = ActiveKind.None;
             if (wasCleared)
             {
-                semiState.NoblesseSemiState = 3;
+                semiState.NoblesseSemiState = SemiRaidEndState;
                 for (int i = 0; i < semiState.NoblesseSemiNodes.Count; i++)
                     semiState.NoblesseSemiNodes[i] = semiState.NoblesseSemiNodes[i] with { Cleared = 1 };
-                info = BuildNoblesseSemiInfo(semiState, stateOverride: 3, now);
+                if (!alreadyClearedEnded)
+                    info = BuildNoblesseSemiInfo(semiState, stateOverride: SemiRaidEndState, now, subStateOverride: SemiRaidClearSubState);
             }
             else
             {
-                semiState.NoblesseSemiState = 4;
-                info = BuildNoblesseSemiInfo(semiState, stateOverride: 4, now);
+                semiState.NoblesseSemiState = SemiRaidEndState;
+                info = BuildNoblesseSemiInfo(semiState, stateOverride: SemiRaidEndState, now, subStateOverride: SemiRaidAbortSubState);
             }
         }
 
-        await BroadcastNoticesAsync(scope, context, sequence,
-            [(Client110AdvancedDungeonPackets.NoblesseSemiInfoNoticeOpcode, info)], token);
+        if (info is not null)
+        {
+            await BroadcastNoticesAsync(scope, context, sequence,
+                [(Client110AdvancedDungeonPackets.NoblesseSemiInfoNoticeOpcode, info)], token);
+        }
     }
 
     private static async ValueTask FlushPendingNoblesseSemiRewardsAsync(
@@ -4198,13 +4237,10 @@ public static partial class Client110AdvancedDungeonModule
 
         if (!charge.Success)
         {
-            // DNF.exe 实证：C2083 (0xe563e0) 与 C2097 失败分支均期望 23B AckSemiRaidStartFailure，绝不可发 3B 通用错包！
-            byte[] failure = packet.Opcode is Client110AdvancedDungeonPackets.GaeBolgStartOpcode
-                or Client110AdvancedDungeonPackets.NoblesseSemiStartOpcode
-                ? Client110AdvancedDungeonPackets.AckSemiRaidStartFailure(4)
-                : Client110LegionPreBakalPackets.WrapClass1AckFailure(4);
+            // DNF.exe 实证：全部 6 个半团本 Start(1986/2007/2083/2095/2129/2131) 失败分支均期望 23B AckSemiRaidStartFailure，
+            // 未知之森期望 39B AckUnknownForestStartFailure，绝不可发 3B 通用错包。
             await SendReplyAsync(context, packet.Opcode, packet.Sequence,
-                failure, token);
+                BuildStartFailureAck(packet.Opcode, 4, failedPartySlot: 0), token);
             if (!string.IsNullOrWhiteSpace(charge.FailureAnnouncement))
             {
                 await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,

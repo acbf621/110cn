@@ -9,9 +9,11 @@ internal static class LocalPvfCashPackageTemplates
     // Native resource dates are local time; this matched Chinese client uses UTC+08.
     public static LocalItemTemplate Parse(uint id,string definition,string hash)
     {
+        string usableJob=CommerceResourceTexts.Section(definition,"usable job").Trim();
+        bool archerOnly=usableJob.Equals("`[archer]`",StringComparison.OrdinalIgnoreCase);
         if(CommerceResourceTexts.Section(definition,"stackable type").Trim()!="`[usable cera package]` 0"
             || CommerceResourceTexts.Section(definition,"attach type").Trim()!="`[account]`"
-            || CommerceResourceTexts.Section(definition,"usable job").Trim()!="`[all]`")
+            || (usableJob!="`[all]`" && !archerOnly))
             throw new InvalidDataException("Cash package requires its intact account-bound resource type");
         string raw=CommerceResourceTexts.Section(definition,"expiration date").Trim().Trim('`');
         long? deadline=null;
@@ -36,7 +38,7 @@ internal static class LocalPvfCashPackageTemplates
         if(minimum is <1 or >255 || limit is <1 or >uint.MaxValue || limit!=Math.Truncate(limit))
             throw new InvalidDataException("Cash package level or stack limit is invalid");
         var result=new LocalItemTemplate(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,(uint)limit,0,(byte)minimum,ushort.MaxValue,hash)
-            {CashPackage=true,ResourceExpiration=deadline};
+            {CashPackage=true,ResourceExpiration=deadline,ArcherPermitted=archerOnly};
         if(!LocalItemRules.ValidTemplate(result))throw new InvalidDataException("Cash package template is invalid");
         return result;
     }

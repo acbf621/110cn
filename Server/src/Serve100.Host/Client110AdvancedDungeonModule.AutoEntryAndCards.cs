@@ -339,14 +339,15 @@ public static partial class Client110AdvancedDungeonModule
                             entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 3, entry.Sequence, LocalDungeonPackets.State(memberChar.Id)));
                     }
                 }
-                byte? entrySlot = scope.Roster?.Members
-                    .FirstOrDefault(member => member.Identity.Session.Id == entry.Context.Session.Id)?.Slot;
                 if (scope.Roster is not null)
                     entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 26, entry.Sequence, LocalPartyP2pPackets.Host(scope.LeaderSlot)));
 
                 entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 27, entry.Sequence, Client110DungeonPackets.EmptyN27()));
+                // 首房 N29 尾字节固定 0xFF（null），与 LocalPartyDungeonHost 首房进图、军团本托管进图一致
+                // （DNF.exe 0x3fc0459 读尾字节后经 0x4a59260 取槽位角色并与 0x4a3fc70 比对；首房写物理槽位会走异房分支）。
+                // 运行态切房（C45）仍由 LocalPartyDungeonHost 按物理槽位下发。
                 await Client110DungeonModule.SendEntryCoreAsync(
-                    entry.Entered!, capture, entry.Sequence, acknowledgeEntry: false, token, recipientSlot: entrySlot);
+                    entry.Entered!, capture, entry.Sequence, acknowledgeEntry: false, token, recipientSlot: null);
                 if (scope.IsMultiMemberParty)
                 {
                     foreach (var member in scope.OnlineMembers)

@@ -482,13 +482,14 @@
       "expects_ack": 1,
       "client_rvas": [
         "0x6f0b90",
+        "0x2eaeeb0",
         "0x420660"
       ],
       "server_status": "implemented",
-      "server_handler": "LocalEntryModule.Handler.HandleAsync(op=5) + Client110EntryPackets.ReadCreateRequest",
-      "wire_layout": "Slot 5(Skipjack, bs=8B): U8(job<=16 含110CN弓箭手) + DSTR(name, 2..30B GB18030) + Options(12B标准含+8 growType 或 9B变体)",
-      "notes": "支持 job=0..16（16 为 110CN 弓箭手）；TryCreateCharacterLength 依序校验 12B/9B 选项并裁剪全零尾。",
-      "verified_source": "Client110EntryPackets.cs:19,710-760; Client110PacketCodec.cs:123,809-827"
+      "server_handler": "Client110GrowthSupportModule.RosterSyncHandler -> LocalEntryModule.Handler.HandleAsync(op=5) + Client110EntryPackets.ReadCreateRequest",
+      "wire_layout": "Slot 5(Skipjack, bs=8B): U8(job<=16 含110CN弓箭手) + DSTR(name, 2..30B GB18030) + Options(12B标准: [0..5]=0, [6]=0xFF, [7]=0, [8]=growType 0..5, [9]=eventCreateMode 0普通/1升级支援368/2利刃出鞘851+368, [10..11]=0; 或 9B变体)",
+      "notes": "支持 job=0..16（16 为 110CN 弓箭手）及 12B 活动建角模式 options[9]=0/1/2（0x1406f0901..0x1406f0a88 经确认弹窗 0x142eaeeb0 发送）；TryCreateCharacterLength 依序校验 12B/9B 选项并裁剪 Skipjack 8B 全零尾。DNF.exe 0x1421c7740 实证：Event 368 与 851 同时开启时，客户端收到 ACK5 后不再补发 C681(368,1,charId,0)，需由 RosterSyncHandler 在建角成功后按 options[9] 自动绑定 368/851 并在 N2 之前下发 N1588+N2100(3)。",
+      "verified_source": "DNF.exe 0x1406f0901..0x1406f0a88, 0x142eaeeb0, 0x1421c7740; Client110EntryPackets.cs:868-895; Client110PacketCodec.cs:900-918; Client110GrowthSupportModule.cs:830-951"
     },
     {
       "transport": "game",
@@ -499,12 +500,14 @@
       "domain": "entry_assets",
       "logical_len": "成功 7+nameLen B / 失败 3B",
       "expects_ack": 0,
-      "client_rvas": [],
+      "client_rvas": [
+        "0x3f58f40"
+      ],
       "server_status": "implemented",
       "server_handler": "LocalEntryModule.Handler.HandleAsync(op=5) + Client110EntryPackets.CreateAccepted",
-      "wire_layout": "成功: U8(1) + U16(charId) + DSTR(name); 失败: U8(0) + U16(err=4满槽/18无效/2持久化)",
-      "notes": "建角成功后随即推送最新 N2 Mode 2 角色列表。",
-      "verified_source": "Client110EntryPackets.cs:694-700; LocalEntryModule.cs:535-538,566-569"
+      "wire_layout": "成功: U8(1) + U16(charId) + DSTR(name); 失败: U8(0) + U16(err=4满槽/18无效或重名或未确认选项->0x2ab弹窗“含有屏蔽字或已存在的角色名”/2持久化)",
+      "notes": "建角成功后随即推送最新 N2 Mode 2 角色列表（110CN 由 RosterSyncHandler 在 ACK5 与 N2 之间插入 N108+N1588+N2100(3)）。",
+      "verified_source": "DNF.exe 0x143f58f40/0x143f594cf; Client110EntryPackets.cs:822-828; LocalEntryModule.cs:357-372,589-597"
     },
     {
       "transport": "game",

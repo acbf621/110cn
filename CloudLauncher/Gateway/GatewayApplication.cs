@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -88,8 +89,12 @@ internal static class GatewayApplication
         IReadOnlyDictionary<int,int> backendPorts,X509Certificate2 certificate) =>
         Build([],database,["https://127.0.0.1:0"],certificate,selfTest:true,tunnelKey,backendPorts);
 
+    internal static WebApplication CreateSelfTestClient110(Client110DirectGateway client110) =>
+        Build([], "", ["http://127.0.0.1:0"], null, selfTest: true, testClient110: client110);
+
     private static WebApplication Build(string[] args, string database, string[] addresses, X509Certificate2? certificate, bool selfTest,
-        string? testTunnelKey=null,IReadOnlyDictionary<int,int>? testBackendPorts=null,string? expectedServerUuid=null,Guid? expectedDatabaseId=null)
+        string? testTunnelKey=null,IReadOnlyDictionary<int,int>? testBackendPorts=null,string? expectedServerUuid=null,Guid? expectedDatabaseId=null,
+        Client110DirectGateway? testClient110=null)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args });
         int updateHttpPort = selfTest ? 0 : ClientUpdateEndpoints.ReadHttpPort();
@@ -125,12 +130,24 @@ internal static class GatewayApplication
         builder.Logging.AddSimpleConsole();
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Logging.AddFilter(typeof(GameTunnel).FullName,LogLevel.Information);
-        builder.Services.AddSingleton(new AccountStore(database,expectedServerUuid,expectedDatabaseId));
+        if (!selfTest || !string.IsNullOrEmpty(database))
+            builder.Services.AddSingleton(new AccountStore(database,expectedServerUuid,expectedDatabaseId));
         builder.Services.AddSingleton<SessionStore>();
         builder.Services.AddSingleton(services=>new GameTunnel(selfTest?testTunnelKey:Environment.GetEnvironmentVariable("S9A1_CLOUD_TUNNEL_KEY"),
             selfTest?testBackendPorts:null,services.GetRequiredService<ILogger<GameTunnel>>()));
+        Client110DirectGateway? client110 = testClient110;
         CloudDirectGateway? direct = null;
-        if (!selfTest && string.Equals(Environment.GetEnvironmentVariable("S9A1_CLOUD_DIRECT_ENABLED"), "true", StringComparison.OrdinalIgnoreCase))
+        if (!selfTest && string.Equals(Environment.GetEnvironmentVariable("HF100_GATEWAY_CLIENT110"), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            string rawPort = Environment.GetEnvironmentVariable("HF100_GATEWAY_CHANNEL_PORT") ?? "28001";
+            if (!int.TryParse(rawPort, NumberStyles.None, CultureInfo.InvariantCulture, out int channelPort) || channelPort is < 1 or > 65535)
+                throw new InvalidOperationException("HF100_GATEWAY_CHANNEL_PORT must be a port from 1 to 65535.");
+            client110 = new Client110DirectGateway(
+                Serve100.Host.CloudTunnelTicket.ReadKey(Environment.GetEnvironmentVariable("S9A1_CLOUD_TUNNEL_KEY")),
+                Environment.GetEnvironmentVariable("S9A1_CLOUD_DIRECT_ADDRESS") ?? "",
+                channelPort);
+        }
+        else if (!selfTest && string.Equals(Environment.GetEnvironmentVariable("S9A1_CLOUD_DIRECT_ENABLED"), "true", StringComparison.OrdinalIgnoreCase))
         {
             if (certificate is null) throw new InvalidOperationException("Direct game TLS requires the account gateway certificate.");
             direct = new CloudDirectGateway(Serve100.Host.CloudTunnelTicket.ReadKey(Environment.GetEnvironmentVariable("S9A1_CLOUD_TUNNEL_KEY")),
@@ -205,17 +222,36 @@ internal static class GatewayApplication
         app.UseRateLimiter();
         app.MapGet("/health", () => Results.Ok(new { service = Service, status = "ok" }));
         ClientUpdateEndpoints.Map(app);
-        app.MapGet("/api/v1/info", async (GameTunnel tunnel, HttpContext context) => Results.Ok(new
+        app.MapGet("/api/v1/info", async (GameTunnel tunnel, HttpContext context) =>
         {
-            service = Service, version = Version, profile = GameTunnel.Profile,
-            adapterReady = direct is null ? await tunnel.IsReadyAsync(context.RequestAborted) : await direct.IsReadyAsync(context.RequestAborted), notice = Notice,
-            nativePartyNotices = true, nativeTownProfile140 = direct?.NativeTownProfile140 ?? tunnel.NativeTownProfile140,
-            transport = direct is null ? "wss-relay-v1" : "tls-direct-v1"
-        })).RequireRateLimiting("info");
+            if (client110 is not null)
+            {
+                return Results.Ok(new
+                {
+                    service = Service,
+                    version = Version,
+                    profile = Client110DirectGateway.Profile,
+                    adapterReady = await client110.IsReadyAsync(context.RequestAborted),
+                    notice = Notice,
+                    nativePartyNotices = true,
+                    nativeTownProfile140 = false,
+                    transport = Client110DirectGateway.TransportName,
+                    channelHost = client110.GameAddress,
+                    channelPort = client110.ChannelPort
+                });
+            }
+            return Results.Ok(new
+            {
+                service = Service, version = Version, profile = GameTunnel.Profile,
+                adapterReady = direct is null ? await tunnel.IsReadyAsync(context.RequestAborted) : await direct.IsReadyAsync(context.RequestAborted), notice = Notice,
+                nativePartyNotices = true, nativeTownProfile140 = direct?.NativeTownProfile140 ?? tunnel.NativeTownProfile140,
+                transport = direct is null ? "wss-relay-v1" : "tls-direct-v1"
+            });
+        }).RequireRateLimiting("info");
         app.MapPost("/api/v1/register", RegisterAsync).RequireRateLimiting("register");
         app.MapPost("/api/v1/login", LoginAsync).RequireRateLimiting("login");
         app.MapPost("/api/v1/launch", (HttpContext context, SessionStore sessions, GameTunnel tunnel) =>
-            LaunchAsync(context, sessions, tunnel, direct));
+            LaunchAsync(context, sessions, tunnel, direct, client110));
         app.MapDelete("/api/v1/session", (HttpContext context, SessionStore sessions) =>
         {
             string? header = context.Request.Headers.Authorization.FirstOrDefault();
@@ -225,7 +261,7 @@ internal static class GatewayApplication
         });
         app.Map("/api/v1/tunnel/{port:int}", async (HttpContext context, GameTunnel tunnel, SessionStore sessions, int port) =>
         {
-            if (direct is null) await tunnel.HandleAsync(context, port, sessions);
+            if (direct is null && client110 is null) await tunnel.HandleAsync(context, port, sessions);
             else
             {
                 context.Response.StatusCode = StatusCodes.Status426UpgradeRequired;
@@ -234,6 +270,7 @@ internal static class GatewayApplication
         });
         app.Lifetime.ApplicationStopping.Register(app.Services.GetRequiredService<SessionStore>().Dispose);
         if (direct is not null) app.Lifetime.ApplicationStopped.Register(direct.Dispose);
+        if (client110 is not null && testClient110 is null) app.Lifetime.ApplicationStopped.Register(client110.Dispose);
         return app;
     }
 
@@ -272,13 +309,20 @@ internal static class GatewayApplication
             : Results.Ok(sessions.Create(account, mid));
     }
 
-    private static async Task<IResult> LaunchAsync(HttpContext context, SessionStore sessions, GameTunnel tunnel, CloudDirectGateway? direct)
+    private static async Task<IResult> LaunchAsync(HttpContext context, SessionStore sessions, GameTunnel tunnel,
+        CloudDirectGateway? direct, Client110DirectGateway? client110)
     {
         LaunchRequest? request = await ReadAsync<LaunchRequest>(context);
         if (!sessions.TryGet(request?.Token, out SessionStore.Session session))
             return Results.Json(new ApiError("InvalidSession", "登录已失效，请重新登录。"), statusCode: StatusCodes.Status401Unauthorized);
-        if(!(direct is null ? await tunnel.IsReadyAsync(context.RequestAborted) : await direct.IsReadyAsync(context.RequestAborted)))
+        bool ready = client110 is not null
+            ? await client110.IsReadyAsync(context.RequestAborted)
+            : direct is not null
+                ? await direct.IsReadyAsync(context.RequestAborted)
+                : await tunnel.IsReadyAsync(context.RequestAborted);
+        if (!ready)
             return Results.Json(new ApiError("GameAdapterUnavailable", Notice), statusCode: StatusCodes.Status503ServiceUnavailable);
+        if (client110 is not null) return Results.Ok(client110.Issue(session));
         if (direct is not null) return Results.Ok(direct.Issue(session, request!.SirocoGuideChannel, request.OzmaGuideChannel));
         return Results.Ok(new
         {

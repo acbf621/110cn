@@ -132,7 +132,7 @@ public static class LocalCustomOptionCollectionRules
         if (ResolveOptions(item, catalog) is not { } opt)
             return false;
         if (catalog is { HasCollectionCatalog: true })
-            return catalog.IsCustomEpic(item.Template.TemplateId) || opt.IsMistGear;
+            return catalog.IsCustomEpic(item.Template.TemplateId) || LocalMistGearRules.IsPureMistGear(item);
 
         // 离线/无 PVF 目录兜底：要求至少 1 条词条存在且所有非零词条均为定制词条（过滤固定史诗的低位固定词条）
         var validPool = catalog is not null

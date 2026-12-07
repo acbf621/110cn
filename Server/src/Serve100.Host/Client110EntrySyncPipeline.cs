@@ -50,7 +50,8 @@ internal static class Client110EntrySyncPipeline
         Client110FestivalCatalog? festivalCatalog = null,
         Func<LocalBattlePassDefinition?>? battlePass = null,
         Func<DateTimeOffset>? clock = null,
-        Client110GrowthSupportCatalogData? growthSupportCatalog = null)
+        Client110GrowthSupportCatalogData? growthSupportCatalog = null,
+        ILocalExpertJobCatalog? expertJobs = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(mallGiftProjector);
@@ -73,7 +74,7 @@ internal static class Client110EntrySyncPipeline
                         enableAuctionState,
                         returnCatalog, achievementEnabled, stormCastleAdventureFame, adventureCollectionEnabled,
                         dungeonAndLifeStore, monsterCollectionCatalog, itemDictionaryBookmarkEnabled, skinStorageEnabled,
-                        attendanceCatalog, festivalCatalog, battlePass, clock, growthSupportCatalog));
+                        attendanceCatalog, festivalCatalog, battlePass, clock, growthSupportCatalog, expertJobs));
                 IFrameHandler guildWrapped = guildLifecycle is null && guildExtStore is null
                     ? gatedCore
                     : new GuildRestoreHandler(guildLifecycle, guildExtStore, guildStore, gatedCore);
@@ -131,7 +132,8 @@ internal static class Client110EntrySyncPipeline
         Client110FestivalCatalog? festivalCatalog,
         Func<LocalBattlePassDefinition?>? battlePass,
         Func<DateTimeOffset>? clock,
-        Client110GrowthSupportCatalogData? growthSupportCatalog) : IFrameHandler
+        Client110GrowthSupportCatalogData? growthSupportCatalog,
+        ILocalExpertJobCatalog? expertJobs) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -266,6 +268,8 @@ internal static class Client110EntrySyncPipeline
                     Client110GrowthPackets.EquipmentSpecificityNoticeOpcode, packet.Sequence,
                     Client110GrowthPackets.EquipmentSpecificityNotice(
                         LocalActorProjection.ResolveClient110EquipmentSpecificity(selected, assets))), token);
+                if (account.Phase == LocalEntryPhase.TownReady)
+                    await LocalExpertJobModule.ProjectAsync(effectiveContext, packet.Sequence, selected, token, expertJobs);
             }
 
             if (quests is not null && result.Outcome is "LocalEntryTownEntered" or "LocalEntryTownReady" or "LocalEntryAlreadyTownReady")

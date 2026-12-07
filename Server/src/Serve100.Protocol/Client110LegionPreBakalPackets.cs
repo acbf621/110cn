@@ -479,8 +479,15 @@ public static class Client110LegionPreBakalPackets
     // -------------------------------------------------------------------------
 
     /// <summary>
+    /// DNF.exe 0x1411c2be2 (位掩码 0x443) 实证的 N2260 4 个独立展示槽位索引。
+    /// 其余槽位 {2,3,4,5,7,8,9} 会被客户端合并为同一材料加成槽（覆写 itemId 并累加数量），严禁写入不同道具。
+    /// </summary>
+    public static readonly int[] BasicIndependentSlotIndices = [0, 1, 6, 10];
+
+    /// <summary>
     /// N2260 (0x8d4) ENUM_NOTIPACKET_LEGION_BASIC_CLEAR_REWARD (精确 1772B / 0x6ec)。
     /// Layout: ST_LEGION_REWARD_ITEM[4][11] (1760B) + u64 clear_time_ms (8B) + u8[4] no_reward_flag (4B)。
+    /// 注意：仅槽位 {0,1,6,10} 独立显示；槽位 {2,3,4,5,7,8,9} 会被客户端合并累加。
     /// </summary>
     public static byte[] Notice2260(
         IReadOnlyList<IReadOnlyList<Client110LegionRewardItem>?>? memberBasicRewards,

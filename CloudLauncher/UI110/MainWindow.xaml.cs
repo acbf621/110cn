@@ -32,7 +32,7 @@ public partial class MainWindow : Window
         RefreshServerDisplay();
         RefreshClientStatus();
 
-        Loaded += async (_, _) => await ProbeServerSilentlyAsync();
+        Loaded += async (_, _) => await InitializeOnStartupAsync();
         Closing += (_, _) =>
         {
             SaveUiSettings();
@@ -201,20 +201,70 @@ public partial class MainWindow : Window
         StatusText.Foreground = (Brush)FindResource(brushKey);
     }
 
-    private async Task ProbeServerSilentlyAsync()
+    private async Task<bool> ProbeServerSilentlyAsync()
     {
         if (string.IsNullOrWhiteSpace(settings.ServerUrl))
-            return;
+            return false;
         try
         {
             using var client = new Cloud110Client(settings.ServerUrl, settings.CertificateSha256);
             var info = await client.GetInfoAsync();
             UpdateServerDot(info);
+            return true;
         }
         catch
         {
             ServerDot.Fill = (Brush)FindResource("DangerBrush");
+            return false;
         }
+    }
+
+    private async Task InitializeOnStartupAsync()
+    {
+        bool reachable = await ProbeServerSilentlyAsync();
+        if (!reachable || AutoUpdateCheck.IsChecked != true)
+            return;
+        if (string.IsNullOrWhiteSpace(settings.ClientDirectory) || !Directory.Exists(settings.ClientDirectory))
+            return;
+        if (TclsSharedMemoryLauncher.IsClientRunning(settings.ClientDirectory))
+        {
+            SetStatus("检测到 DNF.exe 正在运行，已跳过启动自动更新；关闭游戏后可点击“检查更新”。", "WarnBrush");
+            return;
+        }
+        await RunClientUpdateAsync();
+    }
+
+    private Progress<UpdateProgress> CreateUpdateProgress() => new(p =>
+    {
+        StatusText.Text = p.Message;
+        StatusText.Foreground = (Brush)FindResource("TextBrush");
+        if (p.Percent is double pct)
+        {
+            ProgressBar.IsIndeterminate = false;
+            ProgressBar.Value = Math.Clamp(pct, 0, 100);
+        }
+        else
+        {
+            ProgressBar.IsIndeterminate = true;
+        }
+        CancelButton.Visibility = p.CanCancel ? Visibility.Visible : Visibility.Collapsed;
+    });
+
+    private async Task RunClientUpdateAsync()
+    {
+        if (string.IsNullOrWhiteSpace(settings.ClientDirectory) || !Directory.Exists(settings.ClientDirectory))
+        {
+            SetStatus("请先选择 110CN 客户端目录再检查更新", "WarnBrush");
+            return;
+        }
+
+        await RunAsync(async ct =>
+        {
+            var progress = CreateUpdateProgress();
+            SetStatus("正在检查客户端与 PVF 更新…", "MutedBrush");
+            using var client = new Cloud110Client(settings.ServerUrl, settings.CertificateSha256);
+            return await client.CheckAndApplyUpdatesAsync(settings.ClientDirectory, progress, ct);
+        }, allowCancel: true);
     }
 
     private void UpdateServerDot(Server110Info info)
@@ -343,33 +393,7 @@ public partial class MainWindow : Window
 
     private async void UpdateButton_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(settings.ClientDirectory) || !Directory.Exists(settings.ClientDirectory))
-        {
-            SetStatus("请先选择 110CN 客户端目录再检查更新", "WarnBrush");
-            return;
-        }
-
-        await RunAsync(async ct =>
-        {
-            var progress = new Progress<UpdateProgress>(p =>
-            {
-                StatusText.Text = p.Message;
-                StatusText.Foreground = (Brush)FindResource("TextBrush");
-                if (p.Percent is double pct)
-                {
-                    ProgressBar.IsIndeterminate = false;
-                    ProgressBar.Value = Math.Clamp(pct, 0, 100);
-                }
-                else
-                {
-                    ProgressBar.IsIndeterminate = true;
-                }
-                CancelButton.Visibility = p.CanCancel ? Visibility.Visible : Visibility.Collapsed;
-            });
-
-            using var client = new Cloud110Client(settings.ServerUrl, settings.CertificateSha256);
-            return await client.CheckAndApplyUpdatesAsync(settings.ClientDirectory, progress, ct);
-        }, allowCancel: true);
+        await RunClientUpdateAsync();
     }
 
     private async void RegisterButton_Click(object sender, RoutedEventArgs e)
@@ -415,20 +439,7 @@ public partial class MainWindow : Window
 
             if (AutoUpdateCheck.IsChecked == true)
             {
-                var progress = new Progress<UpdateProgress>(p =>
-                {
-                    StatusText.Text = p.Message;
-                    if (p.Percent is double pct)
-                    {
-                        ProgressBar.IsIndeterminate = false;
-                        ProgressBar.Value = Math.Clamp(pct, 0, 100);
-                    }
-                    else
-                    {
-                        ProgressBar.IsIndeterminate = true;
-                    }
-                    CancelButton.Visibility = p.CanCancel ? Visibility.Visible : Visibility.Collapsed;
-                });
+                var progress = CreateUpdateProgress();
                 SetStatus("正在检查客户端资源更新…", "MutedBrush");
                 await client.CheckAndApplyUpdatesAsync(settings.ClientDirectory, progress, ct);
             }

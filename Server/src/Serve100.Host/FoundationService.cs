@@ -410,20 +410,21 @@ internal sealed class FoundationService(TcpServer server,IStateStore store,IReso
             uint[] summerRoots=[];
             uint[] guildRewardItems=[];
             LocalAdventureEconomyCatalog? adventureEconomy=null;
+            // 110CN 下 Midsummer2021 解析 2024 新春「测神界天气 赢晴空好礼」(eventpurchasepackage.evt)，必须开服前就绪。
+            TryRunLegacyCatalog(isClient110,log,"Midsummer2021",()=>
+            {
+                var summerCatalog=midsummer2021??throw new InvalidOperationException("Annual summer resources were not registered");
+                summerCatalog.Prepare(items);
+                var definition=summerCatalog.Get();
+                summerDefinition=definition;
+                summerRoots=definition.Rewards.Select(reward=>reward.Template.TemplateId)
+                    .Append(definition.Ticket.TemplateId)
+                    .Append(definition.CompleteReward.TemplateId)
+                    .Concat(definition.CompleteRewards.Select(r=>r.Template.TemplateId))
+                    .Distinct().ToArray();
+            });
             if(!isClient110)
             {
-                TryRunLegacyCatalog(isClient110,log,"Midsummer2021",()=>
-                {
-                    var summerCatalog=midsummer2021??throw new InvalidOperationException("Annual summer resources were not registered");
-                    summerCatalog.Prepare(items);
-                    var definition=summerCatalog.Get();
-                    summerDefinition=definition;
-                    summerRoots=definition.Rewards.Select(reward=>reward.Template.TemplateId)
-                        .Append(definition.Ticket.TemplateId)
-                        .Append(definition.CompleteReward.TemplateId)
-                        .Concat(definition.CompleteRewards.Select(r=>r.Template.TemplateId))
-                        .Distinct().ToArray();
-                });
                 if(evildomRewards is not null)
                     TryRunLegacyCatalog(isClient110,log,"EvildomWarRewards",()=>
                         log.LogInformation("LocalEvildomWarRewardsPrepared Modes={Modes} Policy={Policy} ClientUI=NOT_OBSERVED",
@@ -449,9 +450,10 @@ internal sealed class FoundationService(TcpServer server,IStateStore store,IReso
             int giftBoxes;
             if(isClient110)
             {
-                // 110CN 下开服前只登记契约全表(1ms 命中缓存)并预准备玩家已有道具；全量 5 万静态礼盒延后到开服后后台预热，
-                // 玩家开服瞬间打开任意未预热礼盒由 EnsureGiftBox 按需毫秒级解析。
+                // 110CN 下开服前只登记契约全表(1ms 命中缓存)、玩家已有道具及 2024 测神界天气奖池礼盒（固定静态根集防缓存穿透）；
+                // 全量 5 万静态礼盒延后到开服后后台预热，玩家开服瞬间打开任意未预热礼盒由 EnsureGiftBox 按需毫秒级解析。
                 giftBoxes=commerce.PrepareGiftBoxes(existingIds,items);
+                if(summerRoots.Length>0)giftBoxes=commerce.PrepareGiftBoxes(summerRoots,items);
             }
             else
             {
@@ -642,10 +644,17 @@ internal sealed class FoundationService(TcpServer server,IStateStore store,IReso
                                 _=commerce.PrepareGiftBoxes(staticGiftRoots,items);
                                 var fullDyeRoots=(cashAvatars?.TemplateIds??[]).Concat(commerce.GiftTemplateIds).Concat(commerce.TemplateIds).ToArray();
                                 PrepareExtendedGiftDependencies();
-                                // 静态礼盒展开后补刷一次基于最新 GiftTemplateIds 的染色/改属性/袖珍罐。
+                                // 静态礼盒展开后补刷一次基于最新 GiftTemplateIds 的染色/改属性/袖珍罐，
+                                // 并在其后串行扫描战令经验药/积分券/背景券，消除并行竞态导致礼盒内道具漏扫。
                                 commerce.PrepareDyes(fullDyeRoots,items);
                                 commerce.PrepareAvatarAbilityChanges(fullDyeRoots,items);
                                 _=commerce.PrepareLottery(commerce.TemplateIds.Concat(commerce.GiftTemplateIds),items);
+                                if(TryRunLegacyCatalog(true,log,"BattlePassExperience",()=>_=commerce.BattlePassExperience.Prepare(new uint[]{490709596}.Concat(commerce.GiftTemplateIds).Concat(existingIds))))
+                                    items!.RegisterGiftTemplates(commerce.BattlePassExperience.SourceTemplates);
+                                if(mileageResources is not null&&TryRunLegacyCatalog(true,log,"MileageResources",()=>_=mileageResources.Prepare(new uint[]{490707939,490709750}.Concat(commerce.GiftTemplateIds))))
+                                    items!.RegisterGiftTemplates(mileageResources.SourceTemplates);
+                                if(backgroundResources is not null&&TryRunLegacyCatalog(true,log,"BackgroundResources",()=>_=backgroundResources.Prepare(new uint[]{490708649}.Concat(commerce.GiftTemplateIds))))
+                                    items!.RegisterGiftTemplates(backgroundResources.SourceTemplates);
                             },
                             ()=>
                             {
@@ -660,15 +669,6 @@ internal sealed class FoundationService(TcpServer server,IStateStore store,IReso
                                         expertJobs.PrepareDisassembly(staticCraftRoots);
                                         if(existingIds.Length>0)expertJobs.PrepareDisassembly(existingIds);
                                     });
-                            },
-                            ()=>
-                            {
-                                if(TryRunLegacyCatalog(true,log,"BattlePassExperience",()=>_=commerce.BattlePassExperience.Prepare(new uint[]{490709596}.Concat(commerce.GiftTemplateIds).Concat(existingIds))))
-                                    items!.RegisterGiftTemplates(commerce.BattlePassExperience.SourceTemplates);
-                                if(mileageResources is not null&&TryRunLegacyCatalog(true,log,"MileageResources",()=>_=mileageResources.Prepare(new uint[]{490707939,490709750}.Concat(commerce.GiftTemplateIds))))
-                                    items!.RegisterGiftTemplates(mileageResources.SourceTemplates);
-                                if(backgroundResources is not null&&TryRunLegacyCatalog(true,log,"BackgroundResources",()=>_=backgroundResources.Prepare(new uint[]{490708649}.Concat(commerce.GiftTemplateIds))))
-                                    items!.RegisterGiftTemplates(backgroundResources.SourceTemplates);
                             },
                             ()=>
                             {

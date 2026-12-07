@@ -83,3 +83,16 @@ public static class LocalEpic110OptionRules
             throw new InvalidDataException("110CN transferred option mask exceeds 6 option slots");
     }
 }
+
+public static class LocalMistGearRules
+{
+    public const uint MistGearPartTemplateId = 10344903u;
+
+    /// <summary>是否为 Group 19 朦胧星辰百变融合态（以 10344903 赋予在普通装备上，分离/提炼退 1 个 10344903）。</summary>
+    public static bool IsHazyMistGearFusion(LocalItemAsset item)
+        => item.Attributes.Amalgamation is { Group: 19 } or { SourceTemplateId: MistGearPartTemplateId };
+
+    /// <summary>是否为纯净的星辰百变装备（非 Group 19 融合态；允许 C1561 变换，分解按 etc/disjoint.etc [pure mist gear result] 返 1 个 10344903）。</summary>
+    public static bool IsPureMistGear(LocalItemAsset item)
+        => item.Attributes.Epic110Options is { IsMistGear: true } && !IsHazyMistGearFusion(item);
+}

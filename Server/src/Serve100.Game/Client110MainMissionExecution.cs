@@ -23,7 +23,10 @@ public sealed record Client110MainMissionCommand(ushort Sequence, Client110MainM
 
 public sealed record Client110MainMissionPlan(Client110MainMissionState? Previous,
     Client110MainMissionState Next, LocalAssetsSnapshot Assets, Client110MainMissionCommand Request,
-    long At, uint Seed, uint Fame, uint AccountFame);
+    long At, uint Seed, uint Fame, uint AccountFame)
+{
+    public LocalChannelState? Channel { get; init; }
+}
 
 public interface IClient110MainMissionStore
 {
@@ -63,16 +66,19 @@ public static class Client110MainMissionPlans
 {
     public static Client110MainMissionPlan Create(LocalAccountSnapshot account, LocalAssetsSnapshot before,
         Client110MainMissionState? previous, Client110MainMissionCommand command, Client110MainMissionCatalog catalog,
-        long now, uint seed, uint accountFame = 0)
+        long now, uint seed, uint accountFame = 0, LocalChannelState? channel = null)
     {
         LocalAssetsRules.Validate(before, account);
         var character = account.Selected ?? throw new InvalidDataException("No selected Main Mission character");
-        if (account.Phase != LocalEntryPhase.TownReady || character.Level < 100)
+        if (!Client110MainMissionRules.CanOperate(account, channel))
             throw new InvalidDataException("Main Mission requires a ready character of level 100");
         if (seed is 0 or >= 999_999_999) throw new InvalidDataException("Invalid Main Mission quality seed");
-        uint fame = catalog.Fame(account, before, previous?.Day != Client110MainMissionRules.DayAt(now));
+        int day = Client110MainMissionRules.DayAt(now);
+        bool allowFameUpgrade = command.Operation == Client110MainMissionOperation.Project;
+        bool firstDailySelection = previous?.Day != day || (allowFameUpgrade && Client110MainMissionRules.CanUpgradeDaily(previous));
+        uint fame = catalog.Fame(account, before, firstDailySelection);
         bool guildMember = character.Gameplay.Guild is not null;
-        var next = Client110MainMissionRules.Refresh(previous, catalog, character.Level, fame, now, seed, accountFame, guildMember);
+        var next = Client110MainMissionRules.Refresh(previous, catalog, character.Level, fame, now, seed, accountFame, guildMember, allowFameUpgrade);
         ImmutableArray<LocalAssetGrant> rewards = [];
         int cost = 0;
         bool weekly = command.Operation is Client110MainMissionOperation.WeeklyClaim or Client110MainMissionOperation.WeeklyPoints;
@@ -126,7 +132,7 @@ public static class Client110MainMissionPlans
         var after = rewards.IsEmpty && cost == 0 ? before : LocalAssetMutations.PlanChange(account, before, [],
             rewards.Select(reward => LocalGiftBoxRules.Grant(reward.Template, reward.Count,
                 DateTimeOffset.FromUnixTimeSeconds(now), seed)).ToImmutableArray(), new(Gold: -cost));
-        return new(previous, next, after, command, now, seed, fame, accountFame);
+        return new(previous, next, after, command, now, seed, fame, accountFame) { Channel = channel };
     }
 
     public static bool Same(Client110MainMissionState? a, Client110MainMissionState? b)
@@ -147,14 +153,14 @@ public sealed class Client110MainMissionExecutor(ILocalAssetsStore assets, IClie
         if (command is not Client110MainMissionCommand request)
             return await inner.ExecuteAsync(command, context, token);
         var account = context.Snapshot.Get<LocalAccountSnapshot>() ?? LocalAccountSnapshot.Empty(context.SessionId);
+        var channel = context.Snapshot.Get<LocalChannelState>();
         CommandEffect Result(bool accepted, Client110MainMissionState? state, string? reason = null)
             => new("Client110MainMission", new Client110MainMissionOutcome(accepted, state, account, Reason: reason));
-        if (!LocalEntryRules.Owns(account, context.SessionId) || account.Phase != LocalEntryPhase.TownReady ||
-            account.Selected is not { Level: >= 100 })
+        if (!LocalEntryRules.Owns(account, context.SessionId) || !Client110MainMissionRules.CanOperate(account, channel))
             return Result(request.Operation == Client110MainMissionOperation.Project, null, "Main Mission character is unavailable");
         if (request.Operation is Client110MainMissionOperation.AcceptedNormalChat or Client110MainMissionOperation.AcceptedGuildChat
             && (request.ChatActor is not { } actor ||
-                !actor.Matches(account, context.Snapshot.Get<LocalChannelState>()?.SelectionGeneration ?? 0)))
+                !actor.Matches(account, channel?.SelectionGeneration ?? 0)))
             return Result(false, null, "Main Mission chat sender selection changed");
         Client110MainMissionState? previous = null;
         try
@@ -171,16 +177,20 @@ public sealed class Client110MainMissionExecutor(ILocalAssetsStore assets, IClie
             if (before?.Current(account) != true)
                 before = await assets.ReadAssetsAsync(account, token);
             token.ThrowIfCancellationRequested();
-            uint accountFame = previous?.Week == Client110MainMissionRules.WeekAt(now) ? previous.AccountFame
-                : await store.ReadClient110MainMissionFameAsync(account, token);
+            int week = Client110MainMissionRules.WeekAt(now);
+            bool needLiveAccountFame = previous?.Week != week
+                || (request.Operation == Client110MainMissionOperation.Project && Client110MainMissionRules.CanUpgradeWeekly(previous));
+            uint accountFame = needLiveAccountFame
+                ? await store.ReadClient110MainMissionFameAsync(account, token)
+                : previous!.AccountFame;
             var plan = Client110MainMissionPlans.Create(account, before, previous, request, catalog, now,
-                checked((uint)System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, 999_999_999)), accountFame);
+                checked((uint)System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, 999_999_999)), accountFame, channel);
             if (Client110MainMissionPlans.Same(previous, plan.Next) && plan.Assets == before)
                 return new("Client110MainMission", new Client110MainMissionOutcome(true, previous, account) { Replay = replay });
             var write = await store.PrepareClient110MainMissionAsync(account, before, plan, token);
             try
             {
-                LocalPreparedGameplayProof.Validate(write, account, before, account.Selected, plan.Assets);
+                LocalPreparedGameplayProof.Validate(write, account, before, account.Selected!, plan.Assets);
                 var accepted = new CommandEffect("Client110MainMission", new Client110MainMissionOutcome(true, plan.Next,
                     write.ProposedAccount, before, write.ProposedAssets) { Replay = replay });
                 return new("Client110MainMission", Prepared: new LocalDungeonPreparedEffect(write, accepted,

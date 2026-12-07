@@ -75,6 +75,8 @@ public sealed record LocalPotionDefinition(uint TemplateId,string ResourceHash,b
     public int WatcherGaugeAward {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public int ArbitratorGaugeAward {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool StormWrathWeeklyReset {get;init;}
     public byte PrionEntries {get;init;}
     public byte WisdomEntries {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
@@ -245,6 +247,7 @@ public static class LocalPotionRules
     public const uint WatcherGaugeBox=490022949;
     public const uint ArbitratorGaugePotion=490714019;
     public const uint ArbitratorGaugeAction=359;
+    public const uint StormWrathWeeklyResetAction=LocalStormWrathWeeklyRules.ExtraEntryTicketAction507;
     public static LocalPotionNativeSelfStats? OculusStats(uint id)=>id switch
     {
         10313330 or 490015881=>new(20,0,0,30000),
@@ -284,6 +287,7 @@ public static class LocalPotionRules
         }
         bool watcher=definition.TemplateId==WatcherGaugeBox||definition.WatcherGaugeAward!=0;
         bool arbitrator=definition.TemplateId==ArbitratorGaugePotion||definition.ArbitratorGaugeAward!=0;
+        bool stormWrathReset=definition.StormWrathWeeklyReset;
         bool prion=LocalPrionPotionRules.IsItem(definition.TemplateId)||definition.PrionEntries!=0;
         bool wisdom=LocalWisdomBuffPotionRules.IsItem(definition.TemplateId)||definition.WisdomEntries!=0;
         if(prion&&(!LocalPrionPotionRules.IsItem(definition.TemplateId)||definition.PrionEntries!=LocalPrionPotionRules.Entries
@@ -306,7 +310,7 @@ public static class LocalPotionRules
                 LocalWisdomBuffPotionRules.RequireTrackingPlace(account,towns,townScene);
         }
         bool action507=use.Action507 is not null;
-        if(action507&&!arbitrator&&(use.Action507 is not {Action:294,Argument0:0,Argument1:0}||use.NativeReference!=0||!watcher
+        if(action507&&!arbitrator&&!stormWrathReset&&(use.Action507 is not {Action:294,Argument0:0,Argument1:0}||use.NativeReference!=0||!watcher
             ||character.Gameplay.Quests.Cleared.GetValueOrDefault(LocalWatcherRules.Quest)==0))
             throw new InvalidDataException("Native Watcher gauge use requires its exact action and completed prerequisite");
         if(watcher&&(definition.TemplateId!=WatcherGaugeBox||definition.WatcherGaugeAward!=30000
@@ -336,6 +340,20 @@ public static class LocalPotionRules
             if(LocalArbitratorGaugeRules.IsFull(character.Gameplay))
                 throw new InvalidDataException("Arbitrator gauge is already at or above 100%");
         }
+        if(stormWrathReset)
+        {
+            if(use.Action507 is not {Action:StormWrathWeeklyResetAction,Argument0:0,Argument1:0}||use.NativeReference!=0
+                ||definition.CooldownMilliseconds!=0||definition.CooldownGroup is not null||definition.AcquisitionTemplate is null
+                ||definition.PreserveStack||definition.Hp is not null||definition.Mp is not null||definition.WatcherGaugeAward!=0
+                ||definition.ArbitratorGaugeAward!=0||definition.PrionEntries!=0||definition.WisdomEntries!=0
+                ||definition.AlchemistEffect is not null||definition.NativeSelfStats is not null||definition.NativeSelfStatChanges is not null
+                ||definition.NativeAnyStatusRecoveryLevel is not null||definition.NativeSelfStatusRecovery is not null
+                ||definition.NativeApcSummon is not null||definition.NativeDelilahSummon||definition.NativeOwlSummon
+                ||!LocalChannelTownScene.ReadyTownOrClient110Lobby(account,townScene)||run is {Phase:not LocalDungeonPhase.Idle})
+                throw new InvalidDataException("Storm's Wrath extra entry ticket requires its native action in a ready town");
+            if(!LocalStormWrathWeeklyRules.CanResetWeeklyReward(account,DateTimeOffset.FromUnixTimeMilliseconds(now)))
+                throw new InvalidDataException("仅限本周已获得风暴逆鳞 (每周) 奖励的角色使用。");
+        }
         var expectedStats=OculusStats(definition.TemplateId);
         if((expectedStats is not null||definition.NativeSelfStats is not null)&&(definition.NativeSelfStats is not {} stats||stats!=expectedStats
             ||definition.Hp is not null||definition.Mp is not null||definition.WeeklyDeletionDay!=4
@@ -358,7 +376,7 @@ public static class LocalPotionRules
             throw new InvalidDataException("Weiyang UsableStackable affix disables consumables in this dungeon");
         if(now<=0||use.List!=0||use.Reserved!=0||!action507&&use.NativeReference==0||use.TemplateId!=definition.TemplateId
             ||definition.Hp is null&&definition.Mp is null&&definition.NativeSelfStats is null&&definition.NativeAnyStatusRecoveryLevel is null
-                &&definition.NativeSelfStatusRecovery is null&&definition.NativeSelfStatChanges is null&&definition.NativeApcSummon is null&&!definition.NativeDelilahSummon&&!definition.NativeOwlSummon&&definition.AlchemistEffect is null&&!watcher&&!arbitrator&&!prion&&!wisdom&&!definition.Client110ClientEffect
+                &&definition.NativeSelfStatusRecovery is null&&definition.NativeSelfStatChanges is null&&definition.NativeApcSummon is null&&!definition.NativeDelilahSummon&&!definition.NativeOwlSummon&&definition.AlchemistEffect is null&&!watcher&&!arbitrator&&!stormWrathReset&&!prion&&!wisdom&&!definition.Client110ClientEffect
             ||definition.NativeApcSummon is {} summon&&(!summon.SupportsItem(definition.TemplateId)
                 ||definition.CooldownGroup!=LocalPotionNativeApcSummon.SharedCooldownGroup
                 ||definition.CooldownMilliseconds!=summon.DurationMilliseconds||definition.Hp is not null||definition.Mp is not null
@@ -401,7 +419,8 @@ public static class LocalPotionRules
             ||source.Attributes.ExpiresAt is not null))
             throw new InvalidDataException("Watcher gauge box source differs from its complete acquisition resource");
         if(definition.AcquisitionTemplate is {} acquired
-            &&(source.Template.ResourceExpiration!=acquired.ResourceExpiration||source.Template.RelativeLifetimeSeconds!=acquired.RelativeLifetimeSeconds
+            &&(LocalFixedExpirationPolicy.EffectiveResourceExpiration(source.Template)!=LocalFixedExpirationPolicy.EffectiveResourceExpiration(acquired)
+                ||source.Template.RelativeLifetimeSeconds!=acquired.RelativeLifetimeSeconds
                 ||source.Template.DailyDeletion!=acquired.DailyDeletion||!LocalItemRules.SameAcquisitionWeekday(source.Template,acquired)
                 ||(LocalFixedExpirationPolicy.EffectiveResourceExpiration(acquired) is not null||acquired.RelativeLifetimeSeconds!=0||acquired.DailyDeletion||acquired.WeeklyDeletionDay is not null)
                     &&source.Attributes.ExpiresAt is null))
@@ -410,6 +429,18 @@ public static class LocalPotionRules
             throw new InvalidDataException("Prion potion source differs from its complete acquisition resource");
         if(wisdom&&!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.AcquisitionTemplate!))
             throw new InvalidDataException("Wisdom buff source differs from its complete acquisition resource");
+        if(stormWrathReset)
+        {
+            var acquiredTicket=definition.AcquisitionTemplate!;
+            if(!LocalItemRules.SameBoxSourceTemplate(source.Template,acquiredTicket))
+                throw new InvalidDataException("Storm's Wrath extra entry ticket differs from its frozen acquisition resource");
+            var nowOffset=DateTimeOffset.FromUnixTimeMilliseconds(now);
+            long week=LocalOculusEntryRules.Periods(nowOffset).Week;
+            var inventory=LocalAssetMutations.PlanChange(account,before,[new(source.InstanceId,1,source)],[],new(),
+                nextCharacter:character,debitTime:nowOffset);
+            inventory=LocalStormWrathWeeklyRules.AttachReset(inventory,week,source.Template.TemplateId,source.InstanceId);
+            return new(character,inventory);
+        }
         if(arbitrator)
         {
             var acquiredGaugePotion=definition.AcquisitionTemplate!;

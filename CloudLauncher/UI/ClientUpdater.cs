@@ -101,6 +101,7 @@ internal sealed class ClientUpdater(HttpClient http, string clientDirectory, Act
         try
         {
             long downloaded = 0;
+            int deltaApplied = 0;
             for (int i = 0; i < changes.Count; i++)
             {
                 var file = changes[i].File;
@@ -119,6 +120,7 @@ internal sealed class ClientUpdater(HttpClient http, string clientDirectory, Act
                         progress?.Report(new("正在重建并校验 " + file.Path + "…"));
                         await DeltaPatch.ApplyAsync(UpdateRules.ResolvePath(root, file.Path), patchPath, path, file, delta, token).ConfigureAwait(false);
                         reconstructed = true;
+                        deltaApplied++;
                     }
                     catch (Exception error) when (error is IOException or HttpRequestException or InvalidDataException or OperationCanceledException)
                     {
@@ -142,7 +144,9 @@ internal sealed class ClientUpdater(HttpClient http, string clientDirectory, Act
             applying = true;
             transaction.Apply(new(1, id, false, manifest, changes.ToArray()), ensureIdle, progress);
             progress?.Report(new("客户端更新完成：" + manifest.Version, 100, false));
-            return $"客户端更新完成：{manifest.Version}（{changes.Count} 个文件）";
+            return deltaApplied > 0
+                ? $"客户端更新完成：{manifest.Version}（{changes.Count} 个文件，其中 {deltaApplied} 项差分更新）"
+                : $"客户端更新完成：{manifest.Version}（{changes.Count} 个文件）";
         }
         finally
         {

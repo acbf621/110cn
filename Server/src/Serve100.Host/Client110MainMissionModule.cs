@@ -51,16 +51,16 @@ internal static class Client110MainMissionModule
         {
             var snapshot = context.Session.Snapshot;
             var before = snapshot.Get<LocalAccountSnapshot>();
+            var beforeChannel = snapshot.Get<LocalChannelState>();
             var result = await inner.HandleAsync(packet, context, token);
-            var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
-            if (packet.Opcode == LocalChatPackets.Opcode && before?.Selected is { } sender &&
-                account is not null && before.OwnerGuid == account.OwnerGuid && before.Epoch == account.Epoch && sender.Id == account.Selected?.Id &&
-                (result.Outcome == "LocalGuildChatForwarded" || result.Outcome == "LocalChatForwarded" && packet.Body[0] == 3))
+            var afterSnapshot = context.Session.Snapshot;
+            var account = afterSnapshot.Get<LocalAccountSnapshot>();
+            var channel = afterSnapshot.Get<LocalChannelState>();
+            if (TryResolveChatOperation(packet, result) is { } operation && before?.Selected is { } sender &&
+                account is not null && before.OwnerGuid == account.OwnerGuid && before.Epoch == account.Epoch && sender.Id == account.Selected?.Id)
             {
-                var operation = result.Outcome == "LocalGuildChatForwarded" ? Client110MainMissionOperation.AcceptedGuildChat
-                    : Client110MainMissionOperation.AcceptedNormalChat;
                 var actor = new Client110MainMissionActor(before.OwnerGuid, before.Epoch, sender.Id,
-                    snapshot.Get<LocalChannelState>()?.SelectionGeneration ?? 0);
+                    beforeChannel?.SelectionGeneration ?? 0);
                 return await LocalSessionProjectionGate.RunAsync(context, token, async () =>
                 {
                     var effect = await context.Session.SubmitAsync(new Client110MainMissionCommand(packet.Sequence, operation, 0)
@@ -74,9 +74,12 @@ internal static class Client110MainMissionModule
                     return result;
                 });
             }
-            if (account is { Phase: LocalEntryPhase.TownReady, Selected: { Level: >= 100 } current } &&
-                (before?.Phase != LocalEntryPhase.TownReady || before.Selected?.Revision != current.Revision
+            bool wasReady = Client110MainMissionRules.CanOperate(before, beforeChannel);
+            bool isReady = Client110MainMissionRules.CanOperate(account, channel);
+            if (isReady && account is { Selected: { } current } &&
+                (!wasReady || before?.Selected?.Revision != current.Revision
                     || before.Selected?.Id != current.Id || LocalEntryModule.IsInitialTownProjection(result)
+                    || packet.Opcode is 42 or 72
                     || packet.Opcode == 4 && NeedsDayUpdate(context.Session, account)))
                 await LocalSessionProjectionGate.RunAsync(context, token, async () =>
                 {
@@ -84,6 +87,20 @@ internal static class Client110MainMissionModule
                     return result;
                 });
             return result;
+        }
+
+        private static Client110MainMissionOperation? TryResolveChatOperation(WirePacket packet, RouteResult result)
+        {
+            if (packet.Opcode is not (LocalChatPackets.Opcode or LocalChatPackets.LinkedOpcode) || packet.Body.Length == 0)
+                return null;
+            return result.Outcome switch
+            {
+                "LocalGuildChatForwarded" or "Client110GuildChatDelivered" => Client110MainMissionOperation.AcceptedGuildChat,
+                "LocalChatForwarded" or "Client110ChatDelivered" when packet.Body[0] == 3 => Client110MainMissionOperation.AcceptedNormalChat,
+                "Client110LinkedChatDelivered" when packet.Body[0] == 6 => Client110MainMissionOperation.AcceptedGuildChat,
+                "Client110LinkedChatDelivered" when packet.Body[0] == 3 => Client110MainMissionOperation.AcceptedNormalChat,
+                _ => null
+            };
         }
     }
 
@@ -130,10 +147,8 @@ internal static class Client110MainMissionModule
             }
             if (outcome.Assets is { } assets && outcome.Before is { } before && !LocalItemRules.SameAssets(before, assets))
             {
-                var rows = Client110AssetsSkillsModule.BuildBagViews(assets, 0);
-                await Client110FestivalItemsModule.SendNoticeAsync(context, 13, packet.Sequence,
-                    Client110AssetsPackets.OrdinaryBag(Client110FestivalItemsModule.ClampGoldU32(assets.Gold),
-                        checked((uint)assets.Coin), rows, assets.BagExpansion), token);
+                await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(context, packet.Sequence, before, assets, token);
+                await Client110AssetsSkillsModule.ProjectCommonInventoryChange110Async(context, packet.Sequence, before, assets, token);
                 if (Client110AssetsSkillsModule.BuildAccountCargoChangePacket110(before, assets) is { } cargo)
                     await Client110FestivalItemsModule.SendNoticeAsync(context, Client110EntryPackets.CargoNoticeOpcode,
                         packet.Sequence, cargo, token);
@@ -174,7 +189,7 @@ internal static class Client110MainMissionModule
         previous.Day = state.Day;
 
         static Client110MainMissionView[] View(IEnumerable<Client110MainMissionRow> rows)
-            => rows.Select(row => new Client110MainMissionView(row.Slot, row.Id, row.Progress, row.Claimed)).ToArray();
+            => rows.Select(row => new Client110MainMissionView(row.Slot, row.Id, row.Progress, row.Claimed, row.RestBonus)).ToArray();
 
         ValueTask Notice(ushort opcode, byte[] body)
             => Client110FestivalItemsModule.SendNoticeAsync(context, opcode, packet.Sequence, body, token);
