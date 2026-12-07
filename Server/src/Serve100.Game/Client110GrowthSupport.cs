@@ -198,7 +198,8 @@ public sealed record Client110GrowthSupportCommand(
     uint CurrentFame = 0,
     Client110GrowthProgressKind ProgressKind = Client110GrowthProgressKind.None,
     uint ProgressTargetId = 0,
-    int ProgressDelta = 0) : SessionCommand;
+    int ProgressDelta = 0,
+    bool AutoClaimFirstLogin368 = false) : SessionCommand;
 
 public sealed record Client110GrowthSupportPlan(
     Client110GrowthSupportCommand Request,
@@ -503,7 +504,28 @@ public static class Client110GrowthSupportRules
         switch (request.Operation)
         {
             case Client110GrowthSupportOperation.Sync:
+            {
+                // DNF.exe 0x1421c5392..0x1421c53b2 & 0x142b2e4f0 实证：
+                // UI 0x978（升级支援首登奖励提示框）为纯客户端通知弹窗，点击“确定”不发任何 C680/C681 包；
+                // 只要 N1589 下发 Enabled=1 && FirstLoginClaimed=0 就会反复弹窗。
+                // 因此在已指定 368 角色首次进城同步（AutoClaimFirstLogin368=true）时由服务端自动发放首登礼盒 490033767
+                // 并立即落库 FirstLoginClaimed=true，通过 AckValue0=1 通知调用方仅本次下发 FirstLoginClaimed=false 提示一次。
+                if (request.AutoClaimFirstLogin368
+                    && character is not null
+                    && catalog.Levelup368 is { FirstLoginReward: { } autoFirstReward }
+                    && current.Levelup368.DesignatedCharacterId == character.Id
+                    && !current.Levelup368.FirstLoginClaimed)
+                {
+                    rewards.Add((autoFirstReward, LevelupMailTitle, LevelupMailBody, $"growth368:first:{nextSeq}"));
+                    nextState = current with
+                    {
+                        Levelup368 = current.Levelup368 with { FirstLoginClaimed = true },
+                        OperationSequence = nextSeq
+                    };
+                    ackValue0 = 1;
+                }
                 break;
+            }
 
             case Client110GrowthSupportOperation.Levelup368Designate:
             {

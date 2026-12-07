@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -82,11 +83,26 @@ public static class Client110GrowthSupportModule
         Func<DateTimeOffset> clock,
         CancellationToken token)
     {
+        var frames = await BuildRosterFramesAsync(context, sequence, catalog, festival, battlePass, clock, token);
+        if (frames.Count > 0)
+            await Client110FestivalItemsModule.SendAllAsync(context, sequence, frames, token);
+    }
+
+    internal static async ValueTask<List<(byte Class, ushort Opcode, byte[] Body)>> BuildRosterFramesAsync(
+        RouteContext context,
+        ushort sequence,
+        Client110GrowthSupportCatalogData catalog,
+        Client110FestivalCatalog festival,
+        Func<LocalBattlePassDefinition?>? battlePass,
+        Func<DateTimeOffset> clock,
+        CancellationToken token)
+    {
+        var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(3);
         if (!context.Client110Bridge)
-            return;
+            return frames;
         var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
         if (account is null || account.Selected is not null || !LocalEntryRules.Owns(account, context.Session.Id))
-            return;
+            return frames;
 
         var now = clock();
         uint? battlePassEndsAt = Client110FestivalItemsModule.ResolveActiveBattlePassEndsAt(battlePass, now);
@@ -106,7 +122,6 @@ public static class Client110GrowthSupportModule
                 combinedEventIds.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId);
         }
 
-        var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(3);
         if (combinedEventIds.Count > 0)
         {
             frames.Add((0, Client110FestivalItemsPackets.EventVisibilityOpcode,
@@ -142,8 +157,7 @@ public static class Client110GrowthSupportModule
             }
         }
 
-        if (frames.Count > 0)
-            await Client110FestivalItemsModule.SendAllAsync(context, sequence, frames, token);
+        return frames;
     }
 
     internal static async ValueTask ProjectEntryAsync(
@@ -172,6 +186,7 @@ public static class Client110GrowthSupportModule
         uint fame = ResolveFame(context.Session, account, character);
 
         Client110GrowthSupportState state;
+        Client110GrowthSupportOutcome? syncOutcome = null;
         try
         {
             var effect = await context.Session.SubmitAsync(
@@ -179,27 +194,42 @@ public static class Client110GrowthSupportModule
                     sequence,
                     Client110GrowthSupportOperation.Sync,
                     AddOnlineSeconds: addSec,
-                    CurrentFame: fame),
+                    CurrentFame: fame,
+                    AutoClaimFirstLogin368: active368),
                 token);
-            state = effect.Outcome is Client110GrowthSupportOutcome outcome
-                ? outcome.State
-                : Client110GrowthSupportRules.NormalizeForCharacter(null, character, catalog, now, fame, addSec);
+            if (effect.Outcome is Client110GrowthSupportOutcome outcome)
+            {
+                syncOutcome = outcome;
+                state = outcome.State;
+            }
+            else
+            {
+                state = Client110GrowthSupportRules.NormalizeForCharacter(null, character, catalog, now, fame, addSec);
+            }
         }
         catch (NotSupportedException)
         {
             state = Client110GrowthSupportRules.NormalizeForCharacter(null, character, catalog, now, fame, addSec);
         }
 
-        var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(5);
+        bool justAutoClaimedFirstLogin = syncOutcome is { Accepted: true, AckValue0: 1 };
+        var latestAcc = syncOutcome?.Account ?? context.Session.Snapshot.Get<LocalAccountSnapshot>() ?? account;
+        var latestChar = latestAcc.Selected ?? character;
+
+        var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(8);
+        if (syncOutcome is { Accepted: true, AssetsChanged: true, Before: { } before, Assets: { } assets })
+            AddInventoryDeltas(frames, before, assets);
         if (active368)
-            AddLevelup368Notices(frames, state, catalog.Levelup368, account, character);
+            AddLevelup368Notices(frames, state, catalog.Levelup368, latestAcc, latestChar, showFirstLoginPopupOnce: justAutoClaimedFirstLogin);
         if (active851)
-            AddSongOfBlade851Notices(frames, state, catalog.SongOfBlade851, account, character);
+            AddSongOfBlade851Notices(frames, state, catalog.SongOfBlade851, latestAcc, latestChar);
         if (active619)
             AddRoadmap619Notice(frames, state);
 
         if (frames.Count > 0)
             await Client110FestivalItemsModule.SendAllAsync(context, sequence, frames, token);
+        if (syncOutcome is { Accepted: true, MailDelivered: true })
+            await TrySendMailAlarmAsync(context, sequence, token);
     }
 
     internal static bool IsGrowthSupportEventId(int eventId)
@@ -600,7 +630,8 @@ public static class Client110GrowthSupportModule
         Client110GrowthSupportState state,
         Client110Levelup368Config? config,
         LocalAccountSnapshot? account,
-        LocalCharacter? character)
+        LocalCharacter? character,
+        bool showFirstLoginPopupOnce = false)
     {
         frames.Add((0, Client110GrowthSupportPackets.LevelupCharacterNoticeOpcode,
             Client110GrowthSupportPackets.LevelupCharacterNotice1588(
@@ -609,7 +640,7 @@ public static class Client110GrowthSupportModule
         {
             frames.Add((0, Client110GrowthSupportPackets.LevelupInfoNoticeOpcode,
                 Client110GrowthSupportPackets.LevelupInfoNotice1589(
-                    ToLevelupInfo1589(state, config, character))));
+                    ToLevelupInfo1589(state, config, character, showFirstLoginPopupOnce))));
         }
     }
 
@@ -657,7 +688,8 @@ public static class Client110GrowthSupportModule
     public static Client110LevelupInfo1589Notice ToLevelupInfo1589(
         Client110GrowthSupportState state,
         Client110Levelup368Config? config,
-        LocalCharacter? character)
+        LocalCharacter? character,
+        bool showFirstLoginPopupOnce = false)
     {
         var lv = state.Levelup368.Normalize();
         if (config is null || character is null || lv.DesignatedCharacterId != character.Id)
@@ -673,11 +705,14 @@ public static class Client110GrowthSupportModule
                 Claimed: lv.ClaimedLevels.Contains(t.RequiredLevel));
         }
 
+        // DNF.exe 0x1421c5399 实证：Enabled=1 且 FirstLoginClaimed=0 时客户端每次收到 N1589 均强制 OpenUI(0x978)。
+        // 仅在首次自动发放首登礼盒当次传 false 提醒一次，其余时间按已持久化状态（或无首登礼盒配置时直接 true）下发。
+        bool effectiveFirstLoginClaimed = !showFirstLoginPopupOnce && (lv.FirstLoginClaimed || config.FirstLoginReward is null);
         return new(
             Enabled: true,
             CurrentLevel: (short)Math.Clamp((int)character.Level, 1, short.MaxValue),
             Tiers: rows,
-            FirstLoginClaimed: lv.FirstLoginClaimed,
+            FirstLoginClaimed: effectiveFirstLoginClaimed,
             SpecValue: 0,
             TailFlag: false);
     }
@@ -774,11 +809,61 @@ public static class Client110GrowthSupportModule
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
-            var result = await inner.HandleAsync(packet, context, token);
-            if (context.Client110Bridge
-                && result.Outcome is "LocalEntryList" or "LocalEntryCreated" or "LocalEntryDeleted" or "LocalEntryReturned")
+            if (!context.Client110Bridge)
+                return await inner.HandleAsync(packet, context, token);
+
+            // DNF.exe 0x1414977fa..0x14149783c 实证：客户端收到 N2(角色列表) 切入选角界面瞬间会立刻检查
+            // N2100(subType=3) 的已指定角色数 (< MaxCharacters=2 则强制 OpenUI(0x517))。
+            // 先捕获 inner 响应帧，在 N2(Class=0, Opcode=2) 之前插入 N108 + N1588 + N2100(3)，消除选角弹窗竞态。
+            var buffered = new List<byte[]>(4);
+            var capturingContext = context with
             {
-                await ProjectRosterAsync(context, packet.Sequence, catalog, festival, battlePass, clock, token);
+                SendAsync = (frame, _) =>
+                {
+                    buffered.Add(frame);
+                    return ValueTask.CompletedTask;
+                },
+                SendCompletedAsync = null,
+                TrySendBatch = null
+            };
+
+            var result = await inner.HandleAsync(packet, capturingContext, token);
+            List<(byte Class, ushort Opcode, byte[] Body)>? growthFrames = null;
+            if (result.Outcome is "LocalEntryList" or "LocalEntryCreated" or "LocalEntryDeleted" or "LocalEntryReturned")
+            {
+                growthFrames = await BuildRosterFramesAsync(context, packet.Sequence, catalog, festival, battlePass, clock, token);
+            }
+
+            int rosterNoticeIndex = -1;
+            if (growthFrames is { Count: > 0 })
+            {
+                for (int i = 0; i < buffered.Count; i++)
+                {
+                    var raw = buffered[i];
+                    if (raw.Length >= 13
+                        && raw[0] == 0
+                        && BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(1, 2)) == 2)
+                    {
+                        rosterNoticeIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            if (rosterNoticeIndex >= 0)
+            {
+                for (int i = 0; i < rosterNoticeIndex; i++)
+                    await context.SendAsync(buffered[i], token);
+                await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, growthFrames!, token);
+                for (int i = rosterNoticeIndex; i < buffered.Count; i++)
+                    await context.SendAsync(buffered[i], token);
+            }
+            else
+            {
+                for (int i = 0; i < buffered.Count; i++)
+                    await context.SendAsync(buffered[i], token);
+                if (growthFrames is { Count: > 0 })
+                    await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, growthFrames, token);
             }
             return result;
         }

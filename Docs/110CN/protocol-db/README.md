@@ -1,13 +1,13 @@
 # 110CN 协议与函数知识库 (`dnf110_knowledge.db`)
 
-> 生成时间：`2026-12-06T19:59:29Z` | 构建耗时：`1.66s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
+> 生成时间：`2026-12-07T01:07:21Z` | 构建耗时：`4.8s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
 
 ## 1. 数据总览
 
 | 维度 | 数量 | 说明 |
 | :--- | ---: | :--- |
 | **协议总记录 (`packets`)** | **4187** | C2S: 1320 / ACK: 1156 / NOTI: 1711 |
-| **客户端函数 (`functions`)** | **692** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
+| **客户端函数 (`functions`)** | **694** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
 | **关键流程/避坑 (`flows`)** | **134** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
 | **DNF.exe 二进制直扫** | C2S 1297 / ACK 1147 / NOTI 1708 | 附官方枚举名表 CMD 2163 + NOTI 2475 |
 | **C2S 服务端对接状态** | implemented 404 / silent 24 / missing 892 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |

@@ -20,6 +20,8 @@ internal static class Client110GrowthSupportTests
         yield return ("110CN GrowthSupport 851 max-2 chars, DPS/Buffer dual rewards, fame/dungeon/trigger progress and daily/weekly reset", SongOfBlade851DualTrackAndProgress);
         yield return ("110CN GrowthSupport 851 character-list designate by DisplayIndex, N2100(3) ServerGroup=1/DisplayIndex and 368 auto-link", CharacterListDesignateByDisplayIndexAndN2100WireMapping);
         yield return ("110CN GrowthSupport 518 roadmap prerequisites, 490033894 coin debit, purchase limits and buffer double reward", Roadmap619PrereqAndCoinExchange);
+        yield return ("110CN GrowthSupport 368 town entry auto-claims first-login box once and suppresses repeat UI 0x978", ProjectEntry368AutoClaimFirstLoginAndSuppressRepeatPopup);
+        yield return ("110CN GrowthSupport RosterSyncHandler emits N108/N1588/N2100(3) before N2 character list", RosterSyncFramesPrecedingCharacterListN2);
         yield return ("110CN GrowthSupport real Script.pvf (368/851/518) and festival_catalog_110.json (2660/10011/131/368/851/518) probe", RealPvfAndFestivalCatalogProbe);
     }
 
@@ -391,6 +393,246 @@ internal static class Client110GrowthSupportTests
             catalog, templates, now));
 
         return Task.CompletedTask;
+    }
+
+    private static async Task ProjectEntry368AutoClaimFirstLoginAndSuppressRepeatPopup()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 10, 0, 0, TimeSpan.FromHours(8));
+        var (baseAccount, baseAssets, templates) = BuildSampleActor(level: 50, job: 0, growType: 1);
+        var catalog = BuildSampleCatalog();
+        var festival = LoadTestFestivalCatalog();
+
+        var growthStore = new InMemoryClient110GrowthSupportStore();
+        var executor = new TestGrowthSupportSessionExecutor(growthStore, catalog, templates, () => now);
+        await using var session = new GameSession(16, executor);
+
+        long epoch = Math.Max(1L, baseAccount.Epoch);
+        var readyChar = baseAccount.Selected! with
+        {
+            Gameplay = baseAccount.Selected.Gameplay with { Initialized = true }
+        };
+        var ownedAccount = baseAccount with
+        {
+            OwnerGuid = session.Id,
+            Epoch = epoch,
+            Phase = LocalEntryPhase.TownReady,
+            Characters = [readyChar],
+            Selected = readyChar
+        };
+        var ownedAssets = baseAssets with
+        {
+            Owner = session.Id,
+            Epoch = epoch,
+            CharacterId = readyChar.Id,
+            Revision = readyChar.Revision
+        };
+        await session.SubmitAsync(new SeedSnapshotCommand(ownedAccount, ownedAssets), default);
+
+        // 先指定 368 活动角色（此时尚未领取首登礼盒 490033767）
+        var designateEffect = await session.SubmitAsync(
+            new Client110GrowthSupportCommand(1, Client110GrowthSupportOperation.Levelup368Designate, Arg0: (int)readyChar.Id),
+            default);
+        var designateOutcome = (Client110GrowthSupportOutcome)designateEffect.Outcome!;
+        Check.True(designateOutcome.Accepted, "368 designate must succeed");
+        Check.True(!designateOutcome.State.Levelup368.FirstLoginClaimed, "FirstLoginClaimed must stay false before first town entry");
+
+        // 第 1 次进城：服务端自动发放 490033767 到背包并置 FirstLoginClaimed=true；当次 N1589 传 0 触发一次性 UI 0x978
+        var firstFrames = new List<WirePacket>();
+        var ctx1 = new RouteContext(
+            session,
+            (raw, _) => { firstFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+        await Client110GrowthSupportModule.ProjectEntryAsync(ctx1, 10, catalog, festival, () => now, default);
+
+        var persistedAfterFirst = await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default);
+        Check.True(persistedAfterFirst?.Levelup368.FirstLoginClaimed == true, "First town entry must persist FirstLoginClaimed=true");
+        var assetsAfterFirst = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+        Check.Equal(1u, assetsAfterFirst.Items.Single(i => i.Template.TemplateId == 490033767u).Count);
+        Check.True(firstFrames.Any(f => f.Class == 0 && f.Opcode is 14 or 15), "First town entry must push inventory delta for auto-claimed 490033767");
+
+        var firstN1589 = firstFrames.Single(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupInfoNoticeOpcode);
+        Check.Equal((byte)0, ReadN1589FirstLoginClaimed(firstN1589.Body));
+
+        // 第 2 次进城（模拟切频道 / 重选角色进城）：不再重复发奖，且 N1589 的 FirstLoginClaimed=1 彻底不再弹 UI 0x978
+        var secondFrames = new List<WirePacket>();
+        var ctx2 = new RouteContext(
+            session,
+            (raw, _) => { secondFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+        await Client110GrowthSupportModule.ProjectEntryAsync(ctx2, 11, catalog, festival, () => now.AddSeconds(5), default);
+
+        var assetsAfterSecond = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+        Check.Equal(1u, assetsAfterSecond.Items.Single(i => i.Template.TemplateId == 490033767u).Count);
+        Check.True(!secondFrames.Any(f => f.Class == 0 && f.Opcode is 14 or 15), "Second town entry must not re-grant 490033767");
+
+        var secondN1589 = secondFrames.Single(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupInfoNoticeOpcode);
+        Check.Equal((byte)1, ReadN1589FirstLoginClaimed(secondN1589.Body));
+    }
+
+    private static async Task RosterSyncFramesPrecedingCharacterListN2()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 10, 0, 0, TimeSpan.FromHours(8));
+        var (baseAccount, baseAssets, templates) = BuildSampleActor(level: 110, job: 0, growType: 1);
+        var catalog = BuildSampleCatalog();
+        var festival = LoadTestFestivalCatalog();
+
+        var growthStore = new InMemoryClient110GrowthSupportStore();
+        var executor = new TestGrowthSupportSessionExecutor(growthStore, catalog, templates, () => now);
+        await using var session = new GameSession(16, executor);
+
+        long epoch = Math.Max(1L, baseAccount.Epoch);
+        var ch1 = baseAccount.Selected! with { Id = 101, Name = "HeroA" };
+        var ch2 = baseAccount.Selected! with { Id = 102, Name = "HeroB", Job = 13 };
+        var rosterAccount = baseAccount with
+        {
+            OwnerGuid = session.Id,
+            Epoch = epoch,
+            Phase = LocalEntryPhase.CharacterList,
+            Characters = [ch1, ch2],
+            Selected = null
+        };
+        await session.SubmitAsync(new SeedSnapshotCommand(rosterAccount, baseAssets), default);
+
+        // 预先将 2 名角色都指定为 851 活动角色（选满 2 名额）
+        var d1 = (Client110GrowthSupportOutcome)(await session.SubmitAsync(
+            new Client110GrowthSupportCommand(1, Client110GrowthSupportOperation.SongOfBlade851Designate, Arg0: 0), default)).Outcome!;
+        var d2 = (Client110GrowthSupportOutcome)(await session.SubmitAsync(
+            new Client110GrowthSupportCommand(2, Client110GrowthSupportOperation.SongOfBlade851Designate, Arg0: 1), default)).Outcome!;
+        Check.True(d1.Accepted && d2.Accepted);
+        Check.Equal(2, d2.State.SongOfBlade851.Characters.Length);
+
+        // 场景 A：模拟 C8 返回角色选择（inner 发出 N2 角色列表 + N200 冒险团名）
+        var c8Inner = new DelegateFrameHandler(async (pkt, ctx, ct) =>
+        {
+            await ctx.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, pkt.Sequence, [0, 0, 0, 0]), ct);
+            await ctx.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 200, pkt.Sequence, [1, 2, 3, 4]), ct);
+            return new RouteResult("LocalEntryReturned", "Returned");
+        });
+        var c8Wrapped = Client110GrowthSupportModule.WrapRosterSync(c8Inner, catalog, festival, null, () => now);
+        var c8Frames = new List<WirePacket>();
+        var c8Ctx = new RouteContext(
+            session,
+            (raw, _) => { c8Frames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+        var c8Pkt = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 8, 20, []), TransportKind.Game, PacketDirection.ClientToServer);
+        await c8Wrapped.HandleAsync(c8Pkt, c8Ctx, default);
+
+        int idxN108 = c8Frames.FindIndex(f => f.Class == 0 && f.Opcode == Client110FestivalItemsPackets.EventVisibilityOpcode);
+        int idxN1588 = c8Frames.FindIndex(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupCharacterNoticeOpcode);
+        int idxN2100 = c8Frames.FindIndex(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.SongOfBladeInfoNoticeOpcode);
+        int idxN2 = c8Frames.FindIndex(f => f.Class == 0 && f.Opcode == 2);
+        int idxN200 = c8Frames.FindIndex(f => f.Class == 0 && f.Opcode == 200);
+        Check.True(idxN108 >= 0 && idxN1588 >= 0 && idxN2100 >= 0 && idxN2 >= 0 && idxN200 >= 0, "All C8 roster frames must be emitted");
+        Check.True(idxN108 < idxN2 && idxN1588 < idxN2 && idxN2100 < idxN2, "N108/N1588/N2100(3) must all precede N2 character list");
+        Check.True(idxN2 < idxN200, "Trailing N200 must stay after N2");
+        Check.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(c8Frames[idxN2100].Body.AsSpan(0, 4)));
+        Check.Equal((byte)2, c8Frames[idxN2100].Body[4]);
+
+        // 场景 B：模拟 C5 建角返回（inner 发出 ACK5 + N2），ACK5 必须保持最前，N108/N1588/N2100(3) 插在 ACK5 与 N2 之间
+        var c5Inner = new DelegateFrameHandler(async (pkt, ctx, ct) =>
+        {
+            await ctx.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, 5, pkt.Sequence, [0, 0, 0, 0]), ct);
+            await ctx.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, pkt.Sequence, [0, 0, 0, 0]), ct);
+            return new RouteResult("LocalEntryCreated", "Created");
+        });
+        var c5Wrapped = Client110GrowthSupportModule.WrapRosterSync(c5Inner, catalog, festival, null, () => now);
+        var c5Frames = new List<WirePacket>();
+        var c5Ctx = new RouteContext(
+            session,
+            (raw, _) => { c5Frames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+        var c5Pkt = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 5, 21, []), TransportKind.Game, PacketDirection.ClientToServer);
+        await c5Wrapped.HandleAsync(c5Pkt, c5Ctx, default);
+
+        Check.Equal((byte)1, c5Frames[0].Class);
+        Check.Equal((ushort)5, c5Frames[0].Opcode);
+        int c5N2100 = c5Frames.FindIndex(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.SongOfBladeInfoNoticeOpcode);
+        int c5N2 = c5Frames.FindIndex(f => f.Class == 0 && f.Opcode == 2);
+        Check.True(c5N2100 > 0 && c5N2100 < c5N2, "C5 ACK5 must remain first and N2100(3) must precede N2");
+    }
+
+    private static byte ReadN1589FirstLoginClaimed(byte[] body)
+    {
+        Check.Equal((byte)1, body[0]);
+        byte tierCount = body[3];
+        int firstLoginOffset = 1 + 2 + 1 + tierCount * 5;
+        return body[firstLoginOffset];
+    }
+
+    private static Client110FestivalCatalog LoadTestFestivalCatalog()
+    {
+        string dataDir = Path.Combine(AppContext.BaseDirectory, "Data", "110CN");
+        if (!Directory.Exists(dataDir))
+            dataDir = @"E:\PC\DNF100\DNF100\CloudLauncher100\worktrees\bridge-110cn-20261123\Server\Data\110CN";
+        return Client110FestivalCatalog.LoadFromDirectory(dataDir);
+    }
+
+    private sealed record SeedSnapshotCommand(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) : SessionCommand;
+
+    private sealed record SeedSnapshotOutcome(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) : IModuleOutcome
+    {
+        public string Status => "Seeded";
+        public ImmutableArray<IModuleState> StateChanges => [Account, Assets];
+    }
+
+    private sealed class DelegateFrameHandler(
+        Func<WirePacket, RouteContext, CancellationToken, ValueTask<RouteResult>> handle) : IFrameHandler
+    {
+        public ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+            => handle(packet, context, token);
+    }
+
+    private sealed class TestGrowthSupportSessionExecutor(
+        InMemoryClient110GrowthSupportStore growthStore,
+        Client110GrowthSupportCatalogData catalog,
+        ILocalItemTemplates templates,
+        Func<DateTimeOffset> clock) : ICommandExecutor
+    {
+        public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+        {
+            if (command is SeedSnapshotCommand seed)
+                return new CommandEffect("Seed", new SeedSnapshotOutcome(seed.Account, seed.Assets));
+
+            if (command is not Client110GrowthSupportCommand req)
+                throw new NotSupportedException($"Unsupported test command {command.GetType().Name}");
+
+            var account = context.Snapshot.Get<LocalAccountSnapshot>()!;
+            var before = account.Selected is not null ? context.Snapshot.Get<LocalAssetsSnapshot>() : null;
+            var currentState = await growthStore.ReadClient110GrowthSupportAsync(account, token);
+            var plan = Client110GrowthSupportRules.Plan(account, before, currentState, req, catalog, templates, clock());
+
+            if (Client110GrowthSupportRules.SameState(plan.Previous, plan.Next) && !plan.AssetsChanged && !plan.MailDelivered)
+            {
+                return new CommandEffect("Client110GrowthSupport",
+                    new Client110GrowthSupportOutcome(true, plan.Next, Account: account, Before: before, Assets: before, AckValue0: plan.AckValue0));
+            }
+
+            using var write = await growthStore.PrepareClient110GrowthSupportAsync(account, before, plan, token);
+            var materializedAssets = before is not null ? Materialize(write.ProposedAssets) : null;
+            write.Commit();
+            return new CommandEffect("Client110GrowthSupport",
+                new Client110GrowthSupportOutcome(
+                    true,
+                    plan.Next,
+                    Account: write.ProposedAccount,
+                    Before: before,
+                    Assets: materializedAssets,
+                    AssetsChanged: plan.AssetsChanged,
+                    MailDelivered: plan.MailDelivered,
+                    AckValue0: plan.AckValue0));
+        }
     }
 
     private static Task RealPvfAndFestivalCatalogProbe()
