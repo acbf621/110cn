@@ -22,6 +22,7 @@ internal static class Client110GrowthSupportTests
         yield return ("110CN GrowthSupport 518 roadmap prerequisites, 490033894 coin debit, purchase limits and buffer double reward", Roadmap619PrereqAndCoinExchange);
         yield return ("110CN GrowthSupport 368 town entry auto-claims first-login box once and suppresses repeat UI 0x978", ProjectEntry368AutoClaimFirstLoginAndSuppressRepeatPopup);
         yield return ("110CN GrowthSupport RosterSyncHandler emits N108/N1588/N2100(3) before N2 character list", RosterSyncFramesPrecedingCharacterListN2);
+        yield return ("110CN GrowthSupport Ispins/Cloister/PreBakal/BakalRaid full-clear matching and half-clear guard", LegionPreBakalAndBakalRaidFullClearMatching);
         yield return ("110CN GrowthSupport real Script.pvf (368/851/518) and festival_catalog_110.json (2660/10011/131/368/851/518) probe", RealPvfAndFestivalCatalogProbe);
     }
 
@@ -225,11 +226,11 @@ internal static class Client110GrowthSupportTests
             catalog, templates, now);
         Check.True(claimBuf.Assets!.Items.Any(i => i.Template.TemplateId == 490033852u));
 
-        // 4. 副本通关 + 魔法书融合触发 + 在线时长推进
+        // 4. 副本通关（伊斯大陆全通 100003223）+ 魔法书融合触发 + 在线时长推进
         var dung = Client110GrowthSupportRules.Plan(
             accDps, assetsDps, claimBuf.Next,
             new Client110GrowthSupportCommand(6, Client110GrowthSupportOperation.SongOfBlade851GameplayProgress,
-                AddOnlineSeconds: 1800, CurrentFame: 35000, ProgressKind: Client110GrowthProgressKind.DungeonClear, ProgressTargetId: 100003140u, ProgressDelta: 1),
+                AddOnlineSeconds: 1800, CurrentFame: 35000, ProgressKind: Client110GrowthProgressKind.DungeonClear, ProgressTargetId: 100003223u, ProgressDelta: 1),
             catalog, templates, now);
         var pAfterDung = dung.Next.SongOfBlade851.GetProgress(101);
         Check.Equal(1, pAfterDung.GetProgress(1));     // clear ispins
@@ -561,6 +562,115 @@ internal static class Client110GrowthSupportTests
         int c5N2100 = c5Frames.FindIndex(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.SongOfBladeInfoNoticeOpcode);
         int c5N2 = c5Frames.FindIndex(f => f.Class == 0 && f.Opcode == 2);
         Check.True(c5N2100 > 0 && c5N2100 < c5N2, "C5 ACK5 must remain first and N2100(3) must precede N2");
+    }
+
+    private static async Task LegionPreBakalAndBakalRaidFullClearMatching()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 10, 0, 0, TimeSpan.FromHours(8));
+        var (baseAccount, baseAssets, templates) = BuildSampleActor(level: 110, job: 0, growType: 1);
+        var festival = LoadTestFestivalCatalog();
+        var baseCatalog = BuildSampleCatalog();
+        var richSong851 = baseCatalog.SongOfBlade851! with
+        {
+            Missions =
+            [
+                new(3, 2, "clear ispins", [], 1, new(CoinId, 50), new(CoinId, 50), "通关伊斯大陆"),
+                new(5, 2, "clear bakal", [], 1, new(CoinId, 50), new(CoinId, 50), "通关开战或巴卡尔"),
+                new(10, 2, "clear dimension cloister", [], 1, new(CoinId, 50), new(CoinId, 50), "通关次元回廊"),
+                new(12, 2, "dungeon clear", [100003305], 1, new(CoinId, 50), new(CoinId, 50), "通关均衡仲裁者"),
+                new(13, 2, "clear raid", [8], 1, new(CoinId, 50), new(CoinId, 50), "通关巴卡尔攻坚战"),
+                new(17, 4, "clear proper dungeon", [], 4, new(CoinId, 10), new(CoinId, 10), "通关推荐地下城")
+            ]
+        };
+        var catalog = baseCatalog with { SongOfBlade851 = richSong851 };
+
+        var growthStore = new InMemoryClient110GrowthSupportStore();
+        var executor = new TestGrowthSupportSessionExecutor(growthStore, catalog, templates, () => now);
+        await using var session = new GameSession(32, executor);
+
+        long epoch = Math.Max(1L, baseAccount.Epoch);
+        var readyChar = baseAccount.Selected! with
+        {
+            Gameplay = baseAccount.Selected.Gameplay with { Initialized = true }
+        };
+        var ownedAccount = baseAccount with
+        {
+            OwnerGuid = session.Id,
+            Epoch = epoch,
+            Phase = LocalEntryPhase.TownReady,
+            Characters = [readyChar],
+            Selected = readyChar
+        };
+        var ownedAssets = baseAssets with
+        {
+            Owner = session.Id,
+            Epoch = epoch,
+            CharacterId = readyChar.Id,
+            Revision = readyChar.Revision
+        };
+        await session.SubmitAsync(new SeedSnapshotCommand(ownedAccount, ownedAssets), default);
+        var des = (Client110GrowthSupportOutcome)(await session.SubmitAsync(
+            new Client110GrowthSupportCommand(1, Client110GrowthSupportOperation.SongOfBlade851Designate, Arg0: (int)readyChar.Id), default)).Outcome!;
+        Check.True(des.Accepted);
+
+        var sentFrames = new List<WirePacket>();
+        var ctx = new RouteContext(
+            session,
+            (raw, _) => { sentFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+
+        // 1. 半途击杀单龙/单Boss/巴卡尔守门将均不触发全通任务，也不误算推荐地下城
+        foreach (uint midId in new[] { 100002985u, 100003180u, 100003150u, 100003154u })
+        {
+            await Client110GrowthSupportModule.RecordDungeonClearAsync(
+                ctx, 10, midId, catalog, festival, () => now, includeProperMonsterKills: false, default);
+        }
+        var midState = (await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default))!.SongOfBlade851.GetProgress(readyChar.Id);
+        Check.Equal(0, midState.GetProgress(3));
+        Check.Equal(0, midState.GetProgress(5));
+        Check.Equal(0, midState.GetProgress(10));
+        Check.Equal(0, midState.GetProgress(13));
+        Check.Equal(0, midState.GetProgress(17));
+
+        // 2. 伊斯大陆 4 龙全通 (100003223) + 次元回廊 3 Boss 全通 (100003213)
+        sentFrames.Clear();
+        await Client110GrowthSupportModule.RecordDungeonClearAsync(
+            ctx, 11, 100003223u, catalog, festival, () => now, includeProperMonsterKills: false, default);
+        await Client110GrowthSupportModule.RecordDungeonClearAsync(
+            ctx, 12, 100003213u, catalog, festival, () => now, includeProperMonsterKills: false, default);
+        var legionState = (await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default))!.SongOfBlade851.GetProgress(readyChar.Id);
+        Check.Equal(1, legionState.GetProgress(3));
+        Check.Equal(1, legionState.GetProgress(10));
+        Check.Equal(0, legionState.GetProgress(5));
+        Check.Equal(0, legionState.GetProgress(13));
+        Check.Equal(0, legionState.GetProgress(17));
+        Check.True(sentFrames.Count >= 2 && sentFrames.All(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.SongOfBladeInfoNoticeOpcode),
+            "Legion full clear must immediately push N2100(0) progress update");
+
+        // 3. 机械崛起：开战全通 (100003219) -> 仅点亮 idx=5 (clear bakal)，不点亮 idx=13 (clear raid [8])
+        await Client110GrowthSupportModule.RecordDungeonClearAsync(
+            ctx, 13, 100003219u, catalog, festival, () => now, includeProperMonsterKills: false, default);
+        var preBakalState = (await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default))!.SongOfBlade851.GetProgress(readyChar.Id);
+        Check.Equal(1, preBakalState.GetProgress(5));
+        Check.Equal(0, preBakalState.GetProgress(13));
+
+        // 4. 巴卡尔攻坚战全团通关 (100003165) -> 点亮 idx=13 (clear raid [8])
+        await Client110GrowthSupportModule.RecordDungeonClearAsync(
+            ctx, 14, 100003165u, catalog, festival, () => now, includeProperMonsterKills: false, default);
+        var raidState = (await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default))!.SongOfBlade851.GetProgress(readyChar.Id);
+        Check.Equal(1, raidState.GetProgress(5));
+        Check.Equal(1, raidState.GetProgress(13));
+        Check.Equal(0, raidState.GetProgress(17));
+
+        // 5. 常规推荐本均衡仲裁者 (100003305) -> 点亮 idx=12 且推进 idx=17 (clear proper dungeon)
+        await Client110GrowthSupportModule.RecordDungeonClearAsync(
+            ctx, 15, 100003305u, catalog, festival, () => now, includeProperMonsterKills: true, default);
+        var normalState = (await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default))!.SongOfBlade851.GetProgress(readyChar.Id);
+        Check.Equal(1, normalState.GetProgress(12));
+        Check.Equal(1, normalState.GetProgress(17));
     }
 
     private static byte ReadN1589FirstLoginClaimed(byte[] body)

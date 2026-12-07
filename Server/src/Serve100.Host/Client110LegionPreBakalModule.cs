@@ -139,7 +139,8 @@ public static class Client110LegionPreBakalModule
         IReadOnlyList<ushort>? extraOpenEventIds = null,
         LocalPartyWorld? parties = null,
         int preBakalStartCountdownMs = 0,
-        Func<LocalBattlePassDefinition?>? battlePass = null)
+        Func<LocalBattlePassDefinition?>? battlePass = null,
+        Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? onContentCleared = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(catalog);
@@ -154,7 +155,8 @@ public static class Client110LegionPreBakalModule
             MergeOpenEventIds(extraOpenEventIds),
             parties,
             Math.Max(0, preBakalStartCountdownMs),
-            battlePass);
+            battlePass,
+            onContentCleared);
 
         return BuildRoutes(inner, runtime);
     }
@@ -248,7 +250,8 @@ public static class Client110LegionPreBakalModule
         ImmutableArray<ushort> openEventIds,
         LocalPartyWorld? parties,
         int preBakalStartCountdownMs = 0,
-        Func<LocalBattlePassDefinition?>? battlePass = null)
+        Func<LocalBattlePassDefinition?>? battlePass = null,
+        Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? onContentCleared = null)
     {
         public Client110LegionBakalCatalog Catalog { get; } = catalog;
         public bool StrictGates { get; } = strictGates;
@@ -260,6 +263,7 @@ public static class Client110LegionPreBakalModule
         public LocalPartyWorld? Parties { get; } = parties;
         public int PreBakalStartCountdownMs { get; } = preBakalStartCountdownMs;
         public Func<LocalBattlePassDefinition?>? BattlePass { get; } = battlePass;
+        public Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? OnContentCleared { get; } = onContentCleared;
         public object PrepareLock { get; } = new();
 
         private readonly ConcurrentDictionary<CharacterKey, CharacterContentState> _states = new();
@@ -5907,6 +5911,8 @@ public static class Client110LegionPreBakalModule
                     (Client110LegionPreBakalPackets.LegionAdditionalClearRewardNoticeOpcode, n2261)
                 ], token);
                 await BroadcastLegionPanelsAsync(scope, context, sequence, runtime.Catalog.Ispins.ChannelType, runtime, token);
+                if (allFourCleared)
+                    await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.Ispins.RewardDungeonId, token);
                 await context.RecordResultAsync("Client110IspinsCleared", $"dungeon={dungeonId}; phase={clearedPhase}; allCleared={allFourCleared}; members={scope.OnlineMembers.Count}");
                 return;
             }
@@ -6077,6 +6083,8 @@ public static class Client110LegionPreBakalModule
                     (Client110LegionPreBakalPackets.DimensionCloisterOperationRewardNoticeOpcode, n2324)
                 ], token);
                 await BroadcastLegionPanelsAsync(scope, context, sequence, runtime.Catalog.DimensionCloister.ChannelType, runtime, token);
+                if (allThreeCleared)
+                    await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.DimensionCloister.RewardDungeonId, token);
                 await context.RecordResultAsync("Client110CloisterCleared", $"dungeon={dungeonId}; phase={clearedPhase}; tier={tier.Code}; members={scope.OnlineMembers.Count}");
                 return;
             }
@@ -6365,7 +6373,37 @@ public static class Client110LegionPreBakalModule
                 }
 
                 await BroadcastPreBakalPanelsAsync(scope, context, sequence, runtime, token, includeCounts: true, clearRewardN2292: n2292);
+                await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.PreBakal.DungeonId, token);
                 await context.RecordResultAsync("Client110PreBakalCleared", $"clearSec={clearSec}; rewarded={grantClearReward}; members={scope.OnlineMembers.Count}");
+            }
+        }
+
+        private async ValueTask NotifyContentClearedToPartyAsync(
+            LegionPartyScope scope,
+            ushort sequence,
+            uint clearedDungeonId,
+            CancellationToken token)
+        {
+            var callback = runtime.OnContentCleared;
+            if (callback is null || clearedDungeonId == 0u)
+                return;
+
+            foreach (var member in scope.OnlineMembers)
+            {
+                if (!member.Context.Session.Snapshot.Active)
+                    continue;
+                try
+                {
+                    await callback(member.Context, sequence, clearedDungeonId, token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // 单成员活动进度同步失败绝不能阻断军团/开战主结算流程
+                }
             }
         }
 

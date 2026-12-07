@@ -896,6 +896,66 @@ public static class Client110GrowthSupportModule
         }
     }
 
+    internal static async ValueTask RecordDungeonClearAsync(
+        RouteContext context,
+        ushort sequence,
+        uint dungeonId,
+        Client110GrowthSupportCatalogData catalog,
+        Client110FestivalCatalog festival,
+        Func<DateTimeOffset> clock,
+        bool includeProperMonsterKills,
+        CancellationToken token)
+    {
+        if (!context.Client110Bridge || catalog.SongOfBlade851 is null || dungeonId == 0u)
+            return;
+        if (!festival.GetActiveEventIds().Contains(Client110GrowthSupportPackets.SongOfBladeEventId))
+            return;
+        if (context.Session.Snapshot.Get<LocalAccountSnapshot>() is not { Selected: { } ch } account)
+            return;
+
+        var now = clock();
+        int addSec = ConsumeOnlineSeconds(context.Session, account, ch, now);
+        uint fame = ResolveFame(context.Session, account, ch);
+        try
+        {
+            var finalEffect = await context.Session.SubmitAsync(
+                new Client110GrowthSupportCommand(
+                    sequence,
+                    Client110GrowthSupportOperation.SongOfBlade851GameplayProgress,
+                    AddOnlineSeconds: addSec,
+                    CurrentFame: fame,
+                    ProgressKind: Client110GrowthProgressKind.DungeonClear,
+                    ProgressTargetId: dungeonId,
+                    ProgressDelta: 1),
+                token);
+
+            if (includeProperMonsterKills)
+            {
+                finalEffect = await context.Session.SubmitAsync(
+                    new Client110GrowthSupportCommand(
+                        sequence,
+                        Client110GrowthSupportOperation.SongOfBlade851GameplayProgress,
+                        CurrentFame: fame,
+                        ProgressKind: Client110GrowthProgressKind.MonsterKill,
+                        ProgressTargetId: dungeonId,
+                        ProgressDelta: 15),
+                    token);
+            }
+
+            if (finalEffect.Outcome is Client110GrowthSupportOutcome { Accepted: true } outcome
+                && outcome.State.SongOfBlade851.FindCharacter(ch.Id) is not null)
+            {
+                await Client110FestivalItemsModule.SendNoticeAsync(
+                    context,
+                    Client110GrowthSupportPackets.SongOfBladeInfoNoticeOpcode,
+                    sequence,
+                    ToSongOfBladeProgressNotice2100(outcome.State, catalog.SongOfBlade851, ch),
+                    token);
+            }
+        }
+        catch (NotSupportedException) { }
+    }
+
     private sealed class DungeonClearProgressHandler(
         IFrameHandler inner,
         Client110GrowthSupportCatalogData catalog,
@@ -910,49 +970,12 @@ public static class Client110GrowthSupportModule
                 return result;
 
             var run = context.Session.Snapshot.Get<LocalDungeonState>();
-            if (!wasCleared && run?.DungeonCleared == true
-                && festival.GetActiveEventIds().Contains(Client110GrowthSupportPackets.SongOfBladeEventId)
-                && context.Session.Snapshot.Get<LocalAccountSnapshot>() is { Selected: { } ch } account)
+            uint dungeonId = run?.Definition?.Id ?? 0u;
+            if (!wasCleared && run?.DungeonCleared == true && dungeonId != 0u
+                && !Client110GrowthSupportRules.LegionAndRaidManagedDungeonIds.Contains(dungeonId))
             {
-                var now = clock();
-                int addSec = ConsumeOnlineSeconds(context.Session, account, ch, now);
-                uint fame = ResolveFame(context.Session, account, ch);
-                uint dungeonId = run.Definition?.Id ?? 0u;
-                try
-                {
-                    await context.Session.SubmitAsync(
-                        new Client110GrowthSupportCommand(
-                            packet.Sequence,
-                            Client110GrowthSupportOperation.SongOfBlade851GameplayProgress,
-                            AddOnlineSeconds: addSec,
-                            CurrentFame: fame,
-                            ProgressKind: Client110GrowthProgressKind.DungeonClear,
-                            ProgressTargetId: dungeonId,
-                            ProgressDelta: 1),
-                        token);
-
-                    var killEffect = await context.Session.SubmitAsync(
-                        new Client110GrowthSupportCommand(
-                            packet.Sequence,
-                            Client110GrowthSupportOperation.SongOfBlade851GameplayProgress,
-                            CurrentFame: fame,
-                            ProgressKind: Client110GrowthProgressKind.MonsterKill,
-                            ProgressTargetId: dungeonId,
-                            ProgressDelta: 15),
-                        token);
-
-                    if (killEffect.Outcome is Client110GrowthSupportOutcome { Accepted: true } outcome
-                        && outcome.State.SongOfBlade851.FindCharacter(ch.Id) is not null)
-                    {
-                        await Client110FestivalItemsModule.SendNoticeAsync(
-                            context,
-                            Client110GrowthSupportPackets.SongOfBladeInfoNoticeOpcode,
-                            packet.Sequence,
-                            ToSongOfBladeProgressNotice2100(outcome.State, catalog.SongOfBlade851, ch),
-                            token);
-                    }
-                }
-                catch (NotSupportedException) { }
+                await RecordDungeonClearAsync(
+                    context, packet.Sequence, dungeonId, catalog, festival, clock, includeProperMonsterKills: true, token);
             }
             return result;
         }

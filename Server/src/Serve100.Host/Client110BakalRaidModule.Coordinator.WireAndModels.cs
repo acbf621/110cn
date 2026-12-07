@@ -1828,6 +1828,7 @@ public static partial class Client110BakalRaidModule
             public uint DurationSeconds { get; private set; } = 3600;
             public byte BakalHpUnlockGrade { get; set; } = 3;
             public byte BakalPhase { get; set; }
+            public bool GrowthSupportClearNotified { get; set; }
             public uint LastActiveBuffId { get; set; } = Client110BakalRaidPackets.BuffIdNone;
             public uint LastActiveBuffPartyIndex { get; set; } = 1;
             public uint NextVoteId { get; set; }

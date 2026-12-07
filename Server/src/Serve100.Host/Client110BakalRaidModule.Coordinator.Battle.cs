@@ -4927,6 +4927,7 @@ public static partial class Client110BakalRaidModule
         {
             if (raidJustCleared)
             {
+                await NotifyRaidClearedMembersAsync(context, sequence, clearedWireRaidId, memberSessions, token);
                 if (_options.EventDrivenEndingEnabled)
                 {
                     await PublishEndingPresentationAsync(clearedWireRaidId, context, sequence);
@@ -6002,6 +6003,7 @@ public static partial class Client110BakalRaidModule
 
             if (raidClearedByLastBlow)
             {
+                await NotifyRaidClearedMembersAsync(context, sequence, clearedWireRaidId, memberSessions, token);
                 if (_options.EventDrivenEndingEnabled)
                 {
                     await PublishEndingPresentationAsync(clearedWireRaidId, context, sequence);

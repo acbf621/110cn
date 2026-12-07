@@ -16,6 +16,51 @@ public static partial class Client110BakalRaidModule
         private static readonly TimeSpan EndingCampReadyGrace = TimeSpan.FromSeconds(10);
         private static readonly TimeSpan LastStrikeBannerLead = TimeSpan.FromMilliseconds(2300);
 
+        /// <summary>巴卡尔攻坚战全团通关时对每名在线成员触发的回调（用于成长支援 851 等全团通关任务结算）。</summary>
+        internal Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? OnRaidClearedMember { get; set; }
+
+        private async ValueTask NotifyRaidClearedMembersAsync(
+            RouteContext reference,
+            ushort sequence,
+            uint wireRaidId,
+            IReadOnlyList<Guid>? memberSessionsOverride,
+            CancellationToken token)
+        {
+            var callback = OnRaidClearedMember;
+            if (callback is null || wireRaidId == 0u)
+                return;
+
+            List<Guid> sessions;
+            lock (_gate)
+            {
+                if (!_raidsByWireId.TryGetValue(wireRaidId, out var raid) || raid.GrowthSupportClearNotified)
+                    return;
+                raid.GrowthSupportClearNotified = true;
+                sessions = memberSessionsOverride is { Count: > 0 }
+                    ? [.. memberSessionsOverride]
+                    : raid.Members.Select(m => m.SessionId).ToList();
+            }
+
+            foreach (Guid sid in sessions)
+            {
+                var peer = ResolveOnlineMemberContext(reference, sid);
+                if (peer is null || !peer.Session.Snapshot.Active)
+                    continue;
+                try
+                {
+                    await callback(peer, sequence, BakalFinalStrikeDungeonId, token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // 单成员活动进度同步失败绝不能影响巴卡尔团本主结算与发奖流程
+                }
+            }
+        }
+
         internal async ValueTask StartLastStrikeEndingAsync(RouteContext reference, uint wireRaidId, CancellationToken token)
         {
             lock (_gate)
@@ -46,6 +91,7 @@ public static partial class Client110BakalRaidModule
             }
             // Completing the raid cancels the preceding presentation timer's token.
             await RecordAuctionDiagnosticAsync(reference, "Client110BakalLastStrikeBannerDue", $"raid={wireRaidId}; readyDelayMs=21260");
+            await NotifyRaidClearedMembersAsync(reference, 0, wireRaidId, memberSessionsOverride: null, CancellationToken.None);
             await PublishEndingPresentationAsync(wireRaidId, reference, 0);
         }
 

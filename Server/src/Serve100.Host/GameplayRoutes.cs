@@ -395,6 +395,13 @@ public static class GameplayRoutes
 
         // 7. 110CN Legion & Pre-Bakal (81/83/84/91)
         var parties110 = services.GetService<LocalPartyWorld>();
+        Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? onGrowthContentCleared110 =
+            growthSupportCatalog110 is not null
+                ? (ctx, seq, dgnId, ct) => Client110GrowthSupportModule.RecordDungeonClearAsync(
+                    ctx, seq, dgnId, growthSupportCatalog110, festival110, clock110, includeProperMonsterKills: false, ct)
+                : null;
+        if (onGrowthContentCleared110 is not null)
+            bakalCoordinator110.OnRaidClearedMember = onGrowthContentCleared110;
         builder.ApplyAdapter(
             routes => Client110LegionPreBakalModule.Routes(
                 routes,
@@ -406,7 +413,8 @@ public static class GameplayRoutes
                 extraOpenEventIds: festival110?.GetActiveEventIds(),
                 parties: parties110,
                 preBakalStartCountdownMs: 6000,
-                battlePass: battlePass110),
+                battlePass: battlePass110,
+                onContentCleared: onGrowthContentCleared110),
             "Client110LegionPreBakal");
 
         // 8. Ruby Treasure, Weiyang, Oculus + 110CN M1 Advanced Dungeons (ch88) & M2 Noblesse Code (ch80)

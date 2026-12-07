@@ -295,17 +295,30 @@ public static class Client110GrowthSupportRules
     private const string RoadmapMailTitle = "利剑出鞘！成长路线图奖励";
     private const string RoadmapMailBody = "感谢在利剑出鞘！成长路线图兑换奖励，请查收。";
 
-    // 2024 神界副本 ID 集合（对应 april_specup.evt 任务判定）
-    private static readonly HashSet<uint> IspinsDungeonIds = [100003140u, 100003141u, 100003142u, 100003143u];
-    private static readonly HashSet<uint> DimensionCloisterDungeonIds = [100003234u, 100003235u, 100003236u, 100003237u, 100003238u];
-    private static readonly HashSet<uint> BakalOrWarDungeonIds =
+    // 110CN 权威副本 ID 集合（对齐 Client110LegionBakalCatalog 与 april_specup.evt 国服全通判定）：
+    // - 伊斯大陆(100003223) / 次元回廊(100003213)：仅在全通（4龙 / 3Boss全击杀）时由军团模块按 RewardDungeonId 触发；
+    // - 机械崛起：开战(100003219)：在三龙全灭通关时触发；
+    // - 巴卡尔攻坚战(100003149/100003165)：在全团通关时触发。
+    private static readonly HashSet<uint> IspinsDungeonIds = [100003223u];
+    private static readonly HashSet<uint> DimensionCloisterDungeonIds = [100003213u];
+    private static readonly HashSet<uint> BakalOrWarDungeonIds = [100003219u, 100003149u, 100003165u];
+    private static readonly HashSet<uint> BakalRaidOnlyDungeonIds = [100003149u, 100003165u];
+
+    /// <summary>
+    /// 军团单阶段/开战/巴卡尔全部托管子图：非普通推荐地下城，也不应由常规 C39/C45/C191 半途触发成长支援通关进度，
+    /// 必须由军团/开战/巴卡尔模块在真正全通时对全队/全团在线成员统一回调。
+    /// </summary>
+    public static readonly HashSet<uint> LegionAndRaidManagedDungeonIds =
     [
-        100003149u, 100003150u, 100003151u, 100003152u, 100003153u, 100003154u, 100003155u, 100003156u,
-        100003157u, 100003158u, 100003159u, 100003160u, 100003161u, 100003162u, 100003163u, 100003164u,
-        100003165u, 100003145u, 100003146u, 100003147u, 100003148u
-    ];
-    private static readonly HashSet<uint> BakalRaidOnlyDungeonIds =
-    [
+        // 失落之地：伊斯大陆（4龙 + 奖励图）
+        100002985u, 100002986u, 100002987u, 100002988u, 100003223u,
+        // 大魔法师的次元回廊（5 Boss + 奖励图）
+        100003180u, 100003185u, 100003190u, 100003195u, 100003200u, 100003213u,
+        // 幽暗岛（3 Boss + 奖励图）
+        100003431u, 100003432u, 100003433u, 100003434u,
+        // 机械崛起：开战
+        100003219u,
+        // 巴卡尔攻坚战全部 17 张子图
         100003149u, 100003150u, 100003151u, 100003152u, 100003153u, 100003154u, 100003155u, 100003156u,
         100003157u, 100003158u, 100003159u, 100003160u, 100003161u, 100003162u, 100003163u, 100003164u, 100003165u
     ];
@@ -1032,9 +1045,11 @@ public static class Client110GrowthSupportRules
                 || (m.MissionType.Equals("clear bakal", StringComparison.OrdinalIgnoreCase)
                     && BakalOrWarDungeonIds.Contains(targetId))
                 || (m.MissionType.Equals("clear raid", StringComparison.OrdinalIgnoreCase)
-                    && BakalRaidOnlyDungeonIds.Contains(targetId))
+                    && BakalRaidOnlyDungeonIds.Contains(targetId)
+                    && (m.RequireConditions.IsDefaultOrEmpty || m.RequireConditions.Contains(8)))
                 || (m.MissionType.Equals("clear proper dungeon", StringComparison.OrdinalIgnoreCase)
-                    && targetId > 0),
+                    && targetId > 0
+                    && !LegionAndRaidManagedDungeonIds.Contains(targetId)),
 
             Client110GrowthProgressKind.MonsterKill =>
                 m.MissionType.Equals("kill monster proper dungeon", StringComparison.OrdinalIgnoreCase),
