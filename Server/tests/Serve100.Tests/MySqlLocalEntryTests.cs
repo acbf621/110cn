@@ -14,6 +14,7 @@ internal static partial class MySqlLocalEntryTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("MySQL Archer format 13 upgrades the exact format 12 constraint and preserves characters", ArcherSchemaMigration);
         yield return ("MySQL pure motion avoids account writes and preserves rollback owner version and readback fences", PureMotion);
         yield return ("MySQL local entry preserves roster names, imported high water, location and owner fences", RosterAndOwner);
         yield return ("MySQL local entry rolls back ID and character if its receipt row cannot be born", CreateRollback);

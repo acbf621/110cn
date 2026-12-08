@@ -18,7 +18,7 @@ internal sealed record MySqlStorageState(Guid DatabaseId, string Modules, MySqlS
 
 internal static partial class MySqlSchemaMigrations
 {
-    internal const int FormatVersion = 12;
+    internal const int FormatVersion = 13;
     private static readonly string[] ModuleOrder = ["foundation", "counter", "adjustment", "local-entry", CloudAccountSchema.Module];
     internal static readonly MySqlTableDefinition StateTable = new("s9a1_storage_state", """
         CREATE TABLE `s9a1_storage_state` (
@@ -106,6 +106,7 @@ internal static partial class MySqlSchemaMigrations
             if (marked < FormatVersion && state.Phase == MySqlStoragePhase.Active && !activeCloudOnly)
                 throw new InvalidDataException("The older local-entry schema requires explicit stopped database maintenance");
             await UpgradeCloudAccountsV2Async(db, present, token);
+            await UpgradeArcherCharactersAsync(db, present, token);
             await UpgradeMileageV3Async(db,present,token);
             // Receipt upgrades validate the complete current asset schema.
             // Upgrade both inventory tables before checking append/digest layouts.
@@ -188,6 +189,7 @@ internal static partial class MySqlSchemaMigrations
             await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=10 WHERE singleton=1 AND format_version=9",token);
             await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=11 WHERE singleton=1 AND format_version=10",token);
             await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=12 WHERE singleton=1 AND format_version=11",token);
+            await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=13 WHERE singleton=1 AND format_version=12",token);
         }
         if (state.Phase != MySqlStoragePhase.Preparing)
             return state;
