@@ -8,6 +8,7 @@ using Serve100.Protocol;
 namespace Serve100.Tests;
 internal static class AutomaticRepairTests
 {
+    private const uint LegacyTitleTemplate=400330267;
     private sealed class Catalog:ILocalCommerceCatalog
     {
         public LocalCashOffer ResolveCash(LocalCharacter c,uint id)=>id==100817?new(id,2682205,1,200)
@@ -24,7 +25,7 @@ internal static class AutomaticRepairTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
-        yield return("Automatic repair purchase quota repair one transaction forged plans rollback and cold restore",Storage);
+        yield return("Automatic repair purchase quota zero threshold legacy titles one transaction forged plans rollback and cold restore",Storage);
         yield return("Automatic repair native23 handler repair then service897 and immediate repeat no extra quota",Handler);
     }
     public static IEnumerable<(string,Func<Task>)> FullCases()
@@ -51,11 +52,14 @@ internal static class AutomaticRepairTests
         try
         {
             var store=f.AssetsStore;
+            var title=EquipmentRepairTests.Template(30) with {TemplateId=LegacyTitleTemplate,WornSlot=13,MaximumDurability=45};
             var seeded=LocalAssetMutations.PlanChange(f.Account,f.Assets,[],
-                [new LocalAssetGrant(EquipmentRepairTests.Template(30),1,new(123,0)),new LocalAssetGrant(EquipmentRepairTests.Template(20),1,new(99,10))],new(Cera:1000-f.Assets.Cera));
+                [new LocalAssetGrant(EquipmentRepairTests.Template(30),1,new(123,0)),new LocalAssetGrant(EquipmentRepairTests.Template(20),1,new(99,10)),
+                    new LocalAssetGrant(title,1,new(456,0))],new(Cera:1000-f.Assets.Cera));
             using(var write=await store.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,seeded,default))
             {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
-            var worn=LocalItemRules.WithItems(f.Assets,LocalItemRules.All(f.Assets).Select(row=>row.Template.TemplateId==30?row with {Location=3,Slot=14}:row));
+            var worn=LocalItemRules.WithItems(f.Assets,LocalItemRules.All(f.Assets).Select(row=>row.Template.TemplateId==30?row with {Location=3,Slot=14}
+                :row.Template.TemplateId==LegacyTitleTemplate?row with {Location=3,Slot=13}:row));
             using(var write=await store.PrepareAssetsAsync(f.Account,f.Assets,worn,default))
             {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
             var buy=new LocalPremiumPurchase([new(100817,0,255,255)],now);
@@ -63,16 +67,32 @@ internal static class AutomaticRepairTests
             using(var write=await store.PreparePremiumAsync(f.Account,f.Assets,plan,buy,c,default))
             {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
             Check.Equal(800L,f.Assets.Cera);Check.Equal(now.ToUnixTimeSeconds()+604800,f.Account.Premium.Services.Slot6);
-            Check.Equal(2,LocalItemRules.All(f.Assets).Length);return(f,c,now);
+            Check.Equal(3,LocalItemRules.All(f.Assets).Length);return(f,c,now);
         }
         catch { await f.DisposeAsync();throw; }
     }
     private static async Task Storage()
     {
         var(f,c,now)=await Create();await using var cleanup=f;var store=f.AssetsStore;
-        var before=f.Assets;var plan=LocalAutomaticRepairRules.Plan(f.Account,before,new(20),null,c,now);
+        var before=f.Assets;var title=LocalItemRules.All(before).Single(row=>row.Template.TemplateId==LegacyTitleTemplate);
+        // Seven worn durability is not the native zero trigger. A historical
+        // 0/45 title or an ordinary bag-only zero must not spend an allowance.
+        foreach(bool bagOnlyZero in new[]{false,true})
+        {
+            var nonzero=LocalItemRules.WithItems(before,LocalItemRules.All(before).Select(row=>row.Template.TemplateId==20
+                ?row with {Location=3,Slot=12,Attributes=row.Attributes with {Durability=7}}
+                :row.Template.TemplateId==30?row with {Location=bagOnlyZero?(byte)0:(byte)3,Slot=bagOnlyZero?(ushort)9:(ushort)14,
+                    Attributes=row.Attributes with {Durability=bagOnlyZero?(ushort)0:(ushort)7}}:row));
+            var matched=EquipmentSelectionTests.Match(f.Account,nonzero);
+            var unchanged=LocalAutomaticRepairRules.Plan(matched.Account,matched.Assets,new(19),null,c,now);
+            Check.True(unchanged.Targets.IsEmpty&&ReferenceEquals(matched.Assets,unchanged.Assets));
+            Check.Equal(f.Account.Selected!.Gameplay.CharacterServices,unchanged.Character.Gameplay.CharacterServices);
+        }
+        var plan=LocalAutomaticRepairRules.Plan(f.Account,before,new(20),null,c,now);
         Check.Equal(2,plan.Targets.Length);Check.Equal((byte)1,plan.Character.Gameplay.CharacterServices.Slot6);
-        Check.True(LocalItemRules.All(plan.Assets).All(row=>row.Attributes.Durability==row.Template.MaximumDurability));
+        Check.True(LocalItemRules.All(plan.Assets).Where(row=>!LocalItemRules.DurabilityFreeEquipment(row.Template))
+            .All(row=>row.Attributes.Durability==row.Template.MaximumDurability));
+        Check.True(LocalItemRules.Same(title,LocalItemRules.All(plan.Assets).Single(row=>row.InstanceId==title.InstanceId)));
         Check.Equal(before.Cera,plan.Assets.Cera);Check.Equal(before.Gold,plan.Assets.Gold);
         string facts=await f.ReadFactsAsync();
         using(var abort=await store.PrepareAutomaticRepairAsync(f.Account,before,plan,default)){}
@@ -82,9 +102,16 @@ internal static class AutomaticRepairTests
             await Check.ThrowsAsync<InvalidDataException>(async()=>{using var write=await store.PrepareAutomaticRepairAsync(f.Account,before,forged,default);});
         await Check.ThrowsAsync<InvalidDataException>(async()=>{using var write=await store.PrepareGameplayChangeAsync(f.Account,before,plan.Character,plan.Assets,default);});
         var exhausted=f.Account.Selected! with {Gameplay=f.Account.Selected!.Gameplay with {CharacterServices=new(LocalProgressionRules.DayKey(now),Slot6:6)}};
+        var exhaustedAccount=f.Account with {Selected=exhausted,Characters=[exhausted]};
+        Check.Throws<InvalidDataException>(()=>LocalAutomaticRepairRules.Plan(exhaustedAccount,before,new(20),null,c,now));
         Check.Throws<InvalidDataException>(()=>LocalCharacterServiceRules.Consume(f.Account,exhausted,6,6,now));
         Check.Equal((byte)1,LocalCharacterServiceRules.Consume(f.Account,exhausted,6,6,now.AddDays(1)).Slot6);
         Check.Throws<InvalidDataException>(()=>LocalAutomaticRepairRules.Plan(f.Account,before,new(20),null,c,now.AddDays(8)));
+        var otherContracts=f.Account.Premium with {Services=LocalServiceDeadlines.Empty,
+            ConquerorExpiresAt=now.AddDays(7).ToUnixTimeSeconds(),SkillMasterExpiresAt=now.AddDays(7).ToUnixTimeSeconds(),
+            GrowthExpiresAt=now.AddDays(7).ToUnixTimeSeconds(),CrystalExpiresAt=now.AddDays(7).ToUnixTimeSeconds()};
+        Check.Throws<InvalidDataException>(()=>LocalAutomaticRepairRules.Plan(f.Account with {Premium=otherContracts},
+            before with {Premium=otherContracts},new(20),null,c,now));
         await f.ExecuteMySqlAsync("""
             CREATE TRIGGER reject_auto BEFORE UPDATE ON local_item_assets FOR EACH ROW
             BEGIN
@@ -115,7 +142,9 @@ internal static class AutomaticRepairTests
         var assets=await cold.ReadAssetsAsync(saved,default);
         Check.Equal((byte)1,saved.Selected!.Gameplay.CharacterServices.Slot6);
         Check.Equal(now.ToUnixTimeSeconds()+604800,saved.Premium.Services.Slot6);
-        Check.True(LocalItemRules.All(assets).All(row=>row.Attributes.Durability==row.Template.MaximumDurability));
+        Check.True(LocalItemRules.All(assets).Where(row=>!LocalItemRules.DurabilityFreeEquipment(row.Template))
+            .All(row=>row.Attributes.Durability==row.Template.MaximumDurability));
+        Check.True(LocalItemRules.Same(title,LocalItemRules.All(assets).Single(row=>row.InstanceId==title.InstanceId)));
         Check.True(LocalItemRules.SameAssets(committed,assets));
     }
     private sealed record Boot(LocalAccountSnapshot Account,LocalAssetsSnapshot Assets):IModuleOutcome

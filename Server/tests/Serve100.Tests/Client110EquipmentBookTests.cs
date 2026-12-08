@@ -438,6 +438,30 @@ public static class Client110EquipmentBookTests
             catalog, 1_700_000_000, 1);
         Check.Equal(0L, planCarveMat.Assets.Gold);
         Check.Equal(15u, LocalItemRules.All(planCarveMat.Assets).Single(r => r.Slot == 124).Count);
+
+        // Current 110CN PVF allows 95 -> 96..100 -> 105 by two carvings, not a direct 95 -> 105 inheritance.
+        catalog.CarvingRule = new(25_000, 10312876u, 5,
+            [(95, 95, 96, 100), (96, 100, 105, 105), (105, 105, 110, 110)], [3, 4, 6, 7], [3, 4, 6, 7]);
+        var src95 = MakeEquip(100050001u, 0, 9, LocalItemKind.Equipment, 14, 95, reinforce: 11, ampType: 1, ampVal: 55);
+        var bridge100 = MakeEquip(100050882u, 0, 10, LocalItemKind.Equipment, 14, 100);
+        var bridgeAssets = MakeAssets(carveAccount, 100_000, src95, bridge100, dst105);
+        Check.Throws<InvalidDataException>(() => LocalClient110GrowthRules.Plan(carveAccount, bridgeAssets,
+            new LocalClient110CarvingOrFusionUpgradeCommand(5, 0, 9, src95.Template.TemplateId, 11, dst105.Template.TemplateId, 1, 1, 1, 0, 0, 0, -1),
+            catalog, 1_700_000_000, 1));
+        var firstCarve = LocalClient110GrowthRules.Plan(carveAccount, bridgeAssets,
+            new LocalClient110CarvingOrFusionUpgradeCommand(6, 0, 9, src95.Template.TemplateId, 10, bridge100.Template.TemplateId, 1, 1, 1, 0, 0, 0, -1),
+            catalog, 1_700_000_000, 1);
+        var secondCarve = LocalClient110GrowthRules.Plan(carveAccount, firstCarve.Assets,
+            new LocalClient110CarvingOrFusionUpgradeCommand(7, 0, 10, bridge100.Template.TemplateId, 11, dst105.Template.TemplateId, 1, 1, 1, 0, 0, 0, -1),
+            catalog, 1_700_000_000, 1);
+        Check.Equal(50_000L, secondCarve.Assets.Gold);
+        Check.Equal((byte)0, LocalItemRules.All(secondCarve.Assets).Single(r => r.Slot == 9).Attributes.Reinforcement);
+        Check.Equal((byte)0, LocalItemRules.All(secondCarve.Assets).Single(r => r.Slot == 10).Attributes.Reinforcement);
+        var finalTarget = LocalItemRules.All(secondCarve.Assets).Single(r => r.Slot == 11);
+        Check.Equal(dst105.InstanceId, finalTarget.InstanceId);
+        Check.Equal((byte)11, finalTarget.Attributes.Reinforcement);
+        Check.Equal((byte)1, finalTarget.Attributes.AmplificationType);
+        Check.Equal((ushort)55, finalTarget.Attributes.AmplificationValue);
         return Task.CompletedTask;
     }
 

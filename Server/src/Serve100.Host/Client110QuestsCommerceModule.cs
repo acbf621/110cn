@@ -239,6 +239,7 @@ public static class Client110QuestsCommerceModule
             ids.Add(26533u);
         }
 
+        foreach(ushort suppressed in LocalQuestNpcProjection.SuppressedQuests(character))ids.Remove(suppressed);
         var result = ids.ToArray();
         Array.Sort(result);
         return result;
@@ -248,8 +249,9 @@ public static class Client110QuestsCommerceModule
     {
         // These are also native town [phase shift] switches. Synthesizing them changes
         // nine towns, including the Sky Castle map required by the Q3160 storyline.
-        // Only the persisted completion loop above may publish these two flags.
-        if (questId is 6352 or 12312) return false;
+        // Q12361/Q12422 also move or hide story NPCs. Only real saved completion
+        // may publish these flags; character level is not story progress.
+        if (questId is 6352 or 12312 or 12361 or 12422) return false;
         // Matched 110CN enterablespecialchannel.cos + quest minimums. Do not expose
         // high-level NPC/channel prerequisites to a new character through N342.
         int minimum = questId switch
@@ -296,6 +298,7 @@ public static class Client110QuestsCommerceModule
             .Concat(slots)
             .Concat(dpl)
             .Concat(owned)
+            .Where(id=>!LocalQuestNpcProjection.SuppressedQuests(character).Contains(id))
             .Where(id => id > 0 && id < Client110QuestPackets.MaxClearedQuestId)
             .Distinct()
             .Order()
@@ -319,6 +322,9 @@ public static class Client110QuestsCommerceModule
             && LocalAccountStoryRules.Client110HiddenSource(LocalAccountStoryRules.Client110SeonHiddenQuest, opened.ObjectiveHash))
             await SendNoticeAsync(context, Client110QuestPackets.OpenHiddenQuestNoticeOpcode, sequence,
                 Client110QuestPackets.HiddenQuestOpened(LocalAccountStoryRules.Client110SeonHiddenQuest), token);
+        if(!LocalQuestNpcProjection.SuppressedQuests(character).IsEmpty)
+            await SendNoticeAsync(context, Client110QuestPackets.ActiveQuestsOpcode, sequence,
+                Client110QuestPackets.ActiveQuests([]), token);
         await SendActiveQuestsAsync(context, sequence, character, quests, assets, token);
         await SendAvailableQuestsAsync(context, sequence, character, quests, assets, token);
         await SendClearedQuestsAsync(context, sequence, character, quests, token, unlockSpecialChannelQuests);
@@ -386,6 +392,7 @@ public static class Client110QuestsCommerceModule
         var rows = new List<(ushort QuestId, uint Remaining)>(active.Count);
         foreach (var entry in active.OrderBy(kvp => kvp.Key))
         {
+            if(LocalQuestNpcProjection.SuppressedQuests(character).Contains(entry.Key))continue;
             if (entry.Key == 0 || entry.Key >= Client110QuestPackets.MaxClearedQuestId)
                 continue;
 
@@ -490,8 +497,7 @@ public static class Client110QuestsCommerceModule
         }
 
         if (account.Phase == LocalEntryPhase.TownReady
-            && (LocalQuestsRules.NeedsCrossVersionRebind(character, quests)
-                || LocalQuestsRules.NeedsClient110Level100Prerequisites(character, quests)))
+            && LocalQuestsRules.NeedsCrossVersionRebind(character, quests))
         {
             var rebound = await context.Session.SubmitAsync(new LocalDailyQuestRefreshCommand(), token);
             if (rebound.Outcome is LocalGameplayOutcome { Result: LocalGameplayStatus.Initialized, Account: { Selected: { } updated } refreshed })
@@ -657,6 +663,16 @@ public static class Client110QuestsCommerceModule
 
             if (packet.Opcode == 31)
             {
+                // The original-scene recovery intentionally withholds this active
+                // move quest. A replayed successful C31 ACK would register its
+                // native accept/hide action again before the lists can repair it.
+                if(outcome.QuestReply==LocalQuestReply.AckOnly&&character is not null
+                    &&LocalQuestNpcProjection.SuppressedQuests(character).Contains(outcome.QuestId))
+                {
+                    await SendAckAsync(context,31,packet.Sequence,LocalQuestsPackets.Rejected(7),token);
+                    await ProjectQuestsInternalAsync(context,packet.Sequence,character,quests,outcome.Assets,token,unlockSpecialChannelQuests);
+                    return new("Client110QuestsAcceptReplaySuppressed",outcome.Reason);
+                }
                 LocalQuestAcceptItemWire[] acceptItems = definition is { AcceptItems.IsEmpty: false } && outcome.Assets is { } acceptAssets
                     ? LocalQuestAcceptanceItems.Project(definition, acceptAssets)
                         .Select(i => new LocalQuestAcceptItemWire(i.Slot, i.Template, i.Count))
@@ -672,8 +688,13 @@ public static class Client110QuestsCommerceModule
 
                 if (character is not null)
                 {
-                    await SendActiveQuestsAsync(context, packet.Sequence, character, quests, outcome.Assets, token);
-                    await SendAvailableQuestsAsync(context, packet.Sequence, character, quests, outcome.Assets, token);
+                    if(Client110QuestNpcProjection.Needed(character,priorAccount?.Selected))
+                        await ProjectQuestsInternalAsync(context,packet.Sequence,character,quests,outcome.Assets,token,unlockSpecialChannelQuests);
+                    else
+                    {
+                        await SendActiveQuestsAsync(context, packet.Sequence, character, quests, outcome.Assets, token);
+                        await SendAvailableQuestsAsync(context, packet.Sequence, character, quests, outcome.Assets, token);
+                    }
                 }
                 if (acceptItems.Length > 0 && outcome.Assets is { } grantedAssets)
                     await SendOrdinaryBagAsync(context, packet.Sequence, grantedAssets, token);
@@ -690,8 +711,13 @@ public static class Client110QuestsCommerceModule
                 Client110QuestTownArrival.Reset(context, outcome.QuestId);
                 if (character is not null)
                 {
-                    await SendActiveQuestsAsync(context, packet.Sequence, character, quests, outcome.Assets, token);
-                    await SendAvailableQuestsAsync(context, packet.Sequence, character, quests, outcome.Assets, token);
+                    if(Client110QuestNpcProjection.Needed(character,priorAccount?.Selected))
+                        await ProjectQuestsInternalAsync(context,packet.Sequence,character,quests,outcome.Assets,token,unlockSpecialChannelQuests);
+                    else
+                    {
+                        await SendActiveQuestsAsync(context, packet.Sequence, character, quests, outcome.Assets, token);
+                        await SendAvailableQuestsAsync(context, packet.Sequence, character, quests, outcome.Assets, token);
+                    }
                 }
                 return new("Client110Quests" + outcome.Result, outcome.Reason);
             }
@@ -860,9 +886,10 @@ public static class Client110QuestsCommerceModule
             else if (success && outcome.Account.Selected is { } character)
             {
                 var assets = outcome.Assets ?? context.Session.Snapshot.Get<LocalAssetsSnapshot>();
-                await SendClearedQuestsAsync(context, packet.Sequence, character, quests, token, unlockSpecialChannelQuests);
-                await SendActiveQuestsAsync(context, packet.Sequence, character, quests, assets, token);
-                await SendAvailableQuestsAsync(context, packet.Sequence, character, quests, assets, token);
+                // Native N561 with an empty ordinary list clears the completed-quest
+                // lookup too. Restore N342 last, as on town entry, or local dungeon
+                // gates see every skipped prerequisite as incomplete until relog.
+                await ProjectQuestsInternalAsync(context, packet.Sequence, character, quests, assets, token, unlockSpecialChannelQuests);
             }
 
             return new("Client110PastQuests" + outcome.Result, outcome.Reason);
@@ -906,9 +933,7 @@ public static class Client110QuestsCommerceModule
             if (success && outcome.Account.Selected is { } character)
             {
                 var assets = outcome.Assets ?? context.Session.Snapshot.Get<LocalAssetsSnapshot>();
-                await SendClearedQuestsAsync(context, packet.Sequence, character, quests, token, unlockSpecialChannelQuests);
-                await SendActiveQuestsAsync(context, packet.Sequence, character, quests, assets, token);
-                await SendAvailableQuestsAsync(context, packet.Sequence, character, quests, assets, token);
+                await ProjectQuestsInternalAsync(context, packet.Sequence, character, quests, assets, token, unlockSpecialChannelQuests);
             }
 
             return new("Client110QuestSkip" + outcome.Result, outcome.Reason);

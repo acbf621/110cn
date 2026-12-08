@@ -173,7 +173,7 @@ public static class LocalItemRules
     public static bool PermitsJob(ushort usableJobs,byte job)=>job<16?(usableJobs&(1<<job))!=0:job==16&&usableJobs==ushort.MaxValue;
     public static bool PermitsJob(LocalItemTemplate template,byte job)=>job==16?(template.UsableJobs==ushort.MaxValue||template.ArcherPermitted):PermitsJob(template.UsableJobs,job);
     public static bool DurabilityFreeEquipment(LocalItemTemplate template)=>template is
-        {Kind:LocalItemKind.Equipment,WornSlotIsNative:true,WornSlot:19 or 20 or 21 or 22 or 23 or 25};
+        {Kind:LocalItemKind.Equipment,WornSlotIsNative:true,WornSlot:13 or 19 or 20 or 21 or 22 or 23 or 25};
     public const byte PetConsumableLocation=7;
     public const ushort FirstPetConsumableSlot=216,LastPetConsumableSlot=271;
     public static byte BagLocation(LocalItemTemplate template)=>LocalWeiyangAssetRules.IsWeiyang(template)?LocalWeiyangAssetRules.Inventory(template):LocalMedalInventory.Owns(template)?LocalMedalInventory.Location:template.PetConsumable?PetConsumableLocation:(byte)0;

@@ -96,7 +96,7 @@ public static class LocalCommerceModule
     }
     public static IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> Routes()
     {
-        foreach(ushort opcode in new ushort[]{18,21,22,23,26,64,95,96,134,160,217,305,306,307,308,393,510})
+        foreach(ushort opcode in new ushort[]{18,21,22,23,26,64,95,96,134,160,305,306,307,308,393,510})
             yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,opcode),new Handler(opcode));
     }
     private sealed class Handler(ushort opcode) : IFrameHandler
@@ -472,11 +472,6 @@ public static class LocalCommerceModule
                         return new LocalInventoryDiscardCommand(packet.Sequence,discard.List,discard.Context,discard.State,rows);
                     throw new ProtocolException("Unsupported native inventory material operation");
                 case 23:var repair=LocalEquipmentRepairPackets.Read(packet.Body);return new LocalEquipmentRepairCommand(packet.Sequence,repair.List,repair.Slot,repair.Npc,repair.Mode,repair.Quick);
-                // 本版客户端修理机/一键修理入口发送217（body 3字节，实测 01 27 00）。
-                // 该入口语义为全部修理：沿用同一修理事务、目录资格与耐久/金币校验，
-                // NPC 资格仍由 LocalEquipmentRepairRules.Plan 的 RequireRepair 从可视
-                // 修理NPC目录判定，因此所有具备修理功能的NPC/场所共用这一条入口。
-                case 217:LocalEquipmentRepairPackets.ReadAll(packet.Body);return new LocalEquipmentRepairCommand(packet.Sequence,0,ushort.MaxValue,ushort.MaxValue,0,0){OneClick=true};
                 case 393:var unseal=LocalMagicSealPackets.ReadUnseal(packet.Body);return new LocalMagicSealCommand(packet.Sequence,unseal.EquipmentSlot,unseal.ScrollSlot);
                 case 160:var selected=LocalCommercePackets.ReadGiftBoxUse(packet.Body);return new LocalCashPackageOpenCommand(packet.Sequence,selected.Slot)
                     {RequestOpcode=160,Category=selected.Category,Subcategory=selected.Subcategory,RandomRequest=selected.Random,

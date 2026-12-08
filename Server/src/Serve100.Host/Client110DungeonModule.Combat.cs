@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Serve100.Game;
 using Serve100.Protocol;
@@ -8,6 +9,12 @@ namespace Serve100.Host;
 
 public static partial class Client110DungeonModule
 {
+    // Presentation only: one warning key per live session, never a pickup or
+    // wallet owner. Calls already run inside the session projection gate. Keep
+    // every ACK43; suppress only repeated modal N488 for an unchanged full wallet.
+    private sealed record GoldPickupWarning(Guid Run,ushort Character,long Gold,long Limit);
+    private sealed class PickupWarningState { public GoldPickupWarning? Gold; }
+    private static readonly ConditionalWeakTable<GameSession,PickupWarningState> PickupWarnings=new();
     // -------------------------------------------------------------------------
     // 2. Delegated Combat & Monster Death (C39 -> N38 / N37 / N561 / N31)
     // -------------------------------------------------------------------------
@@ -762,11 +769,18 @@ public static partial class Client110DungeonModule
             }
             else if (goldLimit)
             {
-                string limitText = outcome.Account.Selected is { } ch && outcome.Assets?.CarryLimits?.Policy is { } policy
-                    ? FormatGoldCarryLimit(LocalGoldExpansionRules.CarryLimit(ch, policy))
-                    : "4亿";
-                await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
-                    LocalServerNoticePackets.Announcement($"持有金币已达当前携带上限（{limitText}），无法拾取更多金币。"), token);
+                long limit = outcome.Account.Selected is { } ch && outcome.Assets?.CarryLimits?.Policy is { } policy
+                    ? LocalGoldExpansionRules.CarryLimit(ch, policy) : 400_000_000L;
+                var state=PickupWarnings.GetValue(context.Session,static _=>new PickupWarningState());
+                var key=new GoldPickupWarning(outcome.Run.RunId,outcome.Account.Selected?.Id??0,
+                    outcome.Assets?.Gold??before?.Gold??0,limit);
+                if(state.Gold!=key)
+                {
+                    await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
+                        LocalServerNoticePackets.Announcement($"持有金币已达当前携带上限（{FormatGoldCarryLimit(limit)}），无法拾取更多金币。"), token);
+                    // Failed sends must not be mistaken for a delivered warning.
+                    state.Gold=key;
+                }
             }
             return new("LocalDungeonPickupRejected", outcome.Reason);
         }
@@ -778,6 +792,9 @@ public static partial class Client110DungeonModule
             .ToArray();
         foreach (var frame in frames)
             await context.SendAsync(frame, token);
+
+        if(outcome.Result==LocalDungeonPickupStatus.Accepted&&outcome.Drop?.Reward.IsGold==true)
+            PickupWarnings.GetValue(context.Session,static _=>new PickupWarningState()).Gold=null;
 
         return new("LocalDungeonPickup" + outcome.Result, outcome.Reason);
     }

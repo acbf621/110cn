@@ -30,6 +30,7 @@ internal static partial class LocalDungeonSettlementTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return ("110CN Storm Wrath no-card manual automatic and skip completion refresh return controls without rewards or unrelated notices",StormWrathReturnAfterCardCompletion);
         yield return ("110CN Storm Wrath C70 refreshes menu after layout and replay without rewards or exit side effects",StormWrathMenuAfterLayout);
         yield return("Dungeon rental clear real TCP balance notification replay and town exit retain one star",()=>FreeGoldTcp(false,rentalClear:true));
         yield return("Dungeon rental clear awards once caps shared points excludes restricted clears and rolls back with settlement",RentalClearRewards);

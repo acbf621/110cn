@@ -12,6 +12,7 @@ internal static partial class LocalPartyDungeonCoordinatorTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return ("110CN Wisdom gate350 party admission preserves personal tickets shared reward plans and replay",()=>WisdomAdmission(LocalWisdomRules.Client110Gate));
         yield return ("Ordinary party combat shares deaths drops and settlement without special dungeon identity",()=>OrdinaryCombat(2));
         yield return ("Ordinary party combat captain disconnect releases loading and survivor keeps card and loot rights",()=>OrdinaryCombat(2,departure:true));
         yield return ("Ordinary party combat C42 removes one fighter and three finish in their original slots",()=>OrdinaryCombat(4,departure:true));

@@ -85,7 +85,8 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                     else LocalWisdomRules.RequireClear(account,skipAssets,run);
                 }
                 else if(run.Definition is { } skipDef && (Client110AdvancedClearCards.UsesPvfEplpButtonMap(skipDef.Id)
-                    || Client110AdvancedClearCards.SupportsReturnToTownOnlyRechallenge(skipDef.Id)))
+                    || Client110AdvancedClearCards.SupportsReturnToTownOnlyRechallenge(skipDef.Id)
+                    || skipDef.Id is >=100003295u and <=100003297u))
                 {
                     skipAssets=await ReadAssetsAsync(context,account,token);
                 }
@@ -670,10 +671,13 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
             new LocalDungeonSettlementOutcome(LocalDungeonSettlementStatus.FreeCard,owner,run,claimed,committed,result,true)
             {
                 HopeMissionClaimed=hopeMissionClaimed,
+                // ACK71 changes the native no-board result controls again. The
+                // earlier ACK70/N261 cannot unlock the later free-card transition.
                 Rechallenge=(run.Definition is { } freeDef
                     && (Client110AdvancedClearCards.SupportsClearCards(freeDef.Id)
                         || Client110AdvancedClearCards.UsesPvfEplpButtonMap(freeDef.Id)
-                        || Client110AdvancedClearCards.SupportsReturnToTownOnlyRechallenge(freeDef.Id)))
+                        || Client110AdvancedClearCards.SupportsReturnToTownOnlyRechallenge(freeDef.Id)
+                        || freeDef.Id is >=100003295u and <=100003297u))
                     ?LocalDungeonSettlementRules.Rechallenge(owner.Selected!,committed,run.Definition,_time.GetUtcNow()):null
             });
         if(result.OculusReward is {} oculusReward)

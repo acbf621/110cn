@@ -36,7 +36,7 @@ public static partial class Client110HostM4Tests
             MonsterDeathDropsQuestAndBossClear);
         yield return ("110CN M4 Host C43 20B ground pickup emits ACK43, N39 and 188B N14 bag updates for item and gold drops",
             GroundPickupItemAndGold188BagSync);
-        yield return ("110CN M4 Host C43 gold carry-limit rejection emits silent ACK43(21) + N488 real-limit notice instead of 9999999 error 4",
+        yield return ("110CN M4 Host C43 gold carry-limit rejection acknowledges every pickup but shows one modal warning per full wallet",
             GroundPickupGoldCarryLimitEmitsSilentError21AndN488Notice);
         yield return ("110CN M4 Host C40 4B/6B player death, C41 coin revival (3B ACK41 + 191B N14) and C42 town return (16B N23 + 19B N24, unchanged bag)",
             PlayerDeathRevivalAndTownReturn);
@@ -432,7 +432,8 @@ public static partial class Client110HostM4Tests
     {
         var drops = new FixedDropCatalog(
             new LocalDungeonDropReward(400_000_000),
-            new LocalDungeonDropReward(5_000));
+            new LocalDungeonDropReward(5_000),
+            new LocalDungeonDropReward(4_000));
 
         await using var host = await HostHarness.CreateAsync(drops: drops, carryPolicy: new FixedGoldCarryPolicy(400_000_000L));
         await host.EnterAndLoadAsync();
@@ -442,7 +443,7 @@ public static partial class Client110HostM4Tests
         Check.Equal("LocalDungeonCombatAccepted", killRes.Outcome);
 
         var goldDrops = host.Run.GroundDrops.Values.Where(d => d.Reward.IsGold).OrderByDescending(d => d.Reward.Gold).ToArray();
-        Check.Equal(2, goldDrops.Length);
+        Check.Equal(3, goldDrops.Length);
 
         // 1) 首次拾取 4 亿金币刚好达到 110 原版默认上限 -> 成功
         var (firstRes, firstSent) = await host.SendAsync(43, BuildPickup20(goldDrops[0].ObjectKey), seq: 11);
@@ -460,6 +461,21 @@ public static partial class Client110HostM4Tests
         Check.Bytes(
             LocalServerNoticePackets.Announcement("持有金币已达当前携带上限（4亿），无法拾取更多金币。"),
             capSent[1].Body);
+
+        var full=host.Session.Snapshot.Get<LocalAssetsSnapshot>()!;
+        // Holding pickup across different gold objects must not queue modal
+        // dialogs. Each request still releases the client's pending pickup.
+        for(ushort seq=13;seq<45;seq++)
+        {
+            var (again,sent)=await host.SendAsync(43,BuildPickup20(goldDrops[1+seq%2].ObjectKey),seq);
+            Check.Equal("LocalDungeonPickupRejected",again.Outcome);
+            Check.Equal(1,sent.Count);Check.Equal((byte)1,sent[0].Class);Check.Equal((ushort)43,sent[0].Opcode);
+            Check.Equal(seq,sent[0].Sequence);Check.Bytes([0,21,0],sent[0].Body);
+        }
+        var stillFull=host.Session.Snapshot.Get<LocalAssetsSnapshot>()!;
+        Check.Equal(full.Gold,stillFull.Gold);Check.Equal(full.Revision,stillFull.Revision);
+        Check.Equal(400_000_000L,stillFull.Gold);
+        Check.True(goldDrops.Skip(1).All(d=>host.Run.GroundDrops.ContainsKey(d.ObjectKey)),"Rejected gold must remain available, without fake pickup notices or asset loss");
     }
 
     // -------------------------------------------------------------------------

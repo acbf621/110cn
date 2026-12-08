@@ -11,6 +11,7 @@ internal static partial class CommercePreparationCacheTests
     {
         foreach(var test in StartupCases())yield return test;
         foreach(var test in DisassemblyPreparationCases())yield return test;
+        foreach(var test in TitleDurabilityCacheCases())yield return test;
         yield return ("PVF preparation cache restores commerce and mail facts without reopening item chunks",Reopen);
         yield return ("PVF ordinary template batches reuse unchanged snapshots and publish additions only on success",TemplateBatches);
     }

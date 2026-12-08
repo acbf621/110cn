@@ -114,7 +114,7 @@ public sealed partial class LocalCommerceCatalog
                     ||!uint.TryParse(row.Groups[2].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint id)
                     ||!uint.TryParse(row.Groups[3].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint count)
                     ||!uint.TryParse(row.Groups[6].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint price)
-                    ||sku is 0 or uint.MaxValue||id is 0 or 1 or 2 or uint.MaxValue||id==LocalCharacterSlots.TemplateId
+                    ||sku is 0 or uint.MaxValue||id is 0 or 1 or 2 or uint.MaxValue||id==LocalCharacterSlots.TemplateId||id==LocalSkillStyles.TemplateId
                     ||count is 0 or >ushort.MaxValue||price is 0 or >int.MaxValue
                     ||_cash.ContainsKey(sku))continue;
                 if(TryBuildClient110StackableTemplate(id,allowCashPackage:true) is not {} template)continue;
@@ -272,7 +272,7 @@ public sealed partial class LocalCommerceCatalog
 
     private LocalItemTemplate? TryBuildClient110StackableTemplate(uint id,bool allowCashPackage,bool asPackageReward=false)
     {
-        if(id is 0 or 1 or 2 or uint.MaxValue||id==LocalCharacterSlots.TemplateId)return null;
+        if(id is 0 or 1 or 2 or uint.MaxValue||id==LocalCharacterSlots.TemplateId||id==LocalSkillStyles.TemplateId)return null;
         if(_resources.TryResolve("stackable",id) is not {} path)return null;
         string text=_resources.Text(path);
         string hash=_resources.Hash(path);

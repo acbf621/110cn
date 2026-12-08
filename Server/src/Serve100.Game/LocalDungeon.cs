@@ -937,7 +937,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
             // Read-only feedback also covers the native target handshake, which
             // must not reopen NOTI27 or create an admission/fee transaction.
             uint required=0;
-            if(state.Gate==LocalWisdomRules.Gate&&state.Permissions.Contains(LocalWisdomRules.Dungeon)&&assetsStore is not null)
+            if(LocalWisdomRules.SupportedGate(state.Gate)&&state.Permissions.Contains(LocalWisdomRules.Dungeon)&&assetsStore is not null)
             {
                 LocalDungeonDefinition? preview=null;
                 try{preview=catalog.GetForCharacter(state.Gate,LocalWisdomRules.Dungeon,character,0,[],0);}
@@ -1186,9 +1186,9 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 {
                     wisdomPotion=selectedDungeon==LocalWisdomRules.Dungeon&&wisdomSolo
                         &&LocalWisdomBuffPotionRules.Remaining(character.Gameplay,wisdomAdmissionAt.ToUnixTimeSeconds())!=0;
-                    if(effectiveIdentity is not null&&run.Gate==LocalWisdomRules.Gate&&selectedDungeon==LocalWisdomRules.Dungeon)
+                    if(effectiveIdentity is not null&&LocalWisdomRules.SupportedGate(run.Gate)&&selectedDungeon==LocalWisdomRules.Dungeon)
                         definition=enter.ChallengeStage==0?catalog.GetPartyWisdomForCharacter(run.Gate,character,enter.Difficulty,seed):null;
-                    else if(wisdomPotion&&run.Gate==LocalWisdomRules.Gate)
+                    else if(wisdomPotion&&LocalWisdomRules.SupportedGate(run.Gate))
                         definition=enter.ChallengeStage==0?catalog.GetWisdomForCharacter(run.Gate,character,enter.Difficulty,seed,true):null;
                     else definition=catalog.GetForCharacter(run.Gate,selectedDungeon,resourceCharacter,hint,eligible,enter.Difficulty,seed,enter.ChallengeStage);
                 }
@@ -1469,7 +1469,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         return Result(LocalDungeonStatus.Rejected,run,reason:"Weiyang story terminal layer cannot reopen");
                     if(move.X!=room.X||move.Y!=room.Y||room.CinematicLayer is null||run.Phase!=LocalDungeonPhase.Ready
                         ||run.LastLayerSequence==move.Sequence||!run.InitializedRooms.Contains((room.X,room.Y))
-                        ||!run.InCinematicLayer&&run.InitializedLayers.Contains((room.X,room.Y))&&run.Definition is not {Client110RelaxedStory:true}&&run.Definition is not {Id:100000006 or >=100000326 or >=291100428 and <=291100460})
+                        ||!run.InCinematicLayer&&run.InitializedLayers.Contains((room.X,room.Y))
+                            &&(run.Definition is {Id:100000197}||run.Definition is not {Client110RelaxedStory:true}&&run.Definition is not {Id:100000006 or >=100000326 or >=291100428 and <=291100460}))
                         return Result(LocalDungeonStatus.Rejected,run,reason:"No new qualified cinematic layer transition");
                     if(LocalWisdomStory.LotusMirrorSequence(run.Definition,room))
                     {
@@ -1515,14 +1516,17 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         try{LocalAventusStory.RequireBattleDeath(account,await ReadAssets(),run,LocalAventusStory.Room(run));}
                         catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     }
-                    if(!run.InCinematicLayer&&LocalWisdomStory.Layer(run.Definition,room)&&!LocalDungeonCinematicClear.ScriptedEntry(room)
-                        &&(run.Definition is not {Client110RelaxedStory:true}||LocalWisdomStory.OculusFinale(run.Definition,room)))
+                    if(!run.InCinematicLayer&&LocalWisdomStory.Layer(run.Definition,room)
+                        &&(run.Definition is {Id:100000197}||!LocalDungeonCinematicClear.ScriptedEntry(room))
+                        &&(run.Definition is {Id:100000197}||run.Definition is not {Client110RelaxedStory:true}||LocalWisdomStory.OculusFinale(run.Definition,room)))
                     {
                         if(assetsStore is null)return Result(LocalDungeonStatus.Rejected,run,reason:"Wisdom story layer requires its durable battle owner");
                         // Native C45 can precede the dying actor's C39. Retain
                         // one request in this run, without ACK or scene changes.
                         // The death projection drains it only after COMMIT.
-                        if(!run.ClearedRooms.Contains((room.X,room.Y)))
+                        bool wisdomIntroduction=run.Definition is {Id:100000197};
+                        ushort battleActor=LocalDungeonNavigation.ActorBase(run);
+                        if(!run.ClearedRooms.Contains((room.X,room.Y))||wisdomIntroduction&&!run.DeadActors.Contains(battleActor))
                             return Result(LocalDungeonStatus.LayerDeferred,run with {PendingWisdomLayer=run.PendingWisdomLayer??move},
                                 run.PendingWisdomLayer is null,reason:"Waiting for the current Wisdom battle death");
                         try
@@ -1531,7 +1535,16 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                             // 泛化的剧情切层既覆盖无阻塞基座房（ServerGeneratedEmptyRoom），
                             // 也覆盖首行为友方演出 NPC、真实战斗怪在后续下标的基座房，
                             // 统一按房间真实清房收据核验而非硬查 ActorBase[0]。
-                            LocalQuestsRules.RequireCommittedRoomClear(account,character,committed,run,room);
+                            // 110CN mainline resources also set RelaxedStory. Quest12176
+                            // still needs the real battle death, rather than a generic
+                            // story-move clear, before its separate terminal is generated.
+                            if(wisdomIntroduction)
+                            {
+                                var death=LocalDungeonCombatRules.ReadCommittedDeath(account,committed,run,room,battleActor);
+                                if(!death.RoomCleared||death.DungeonCleared)
+                                    throw new InvalidDataException("Wisdom story layer requires its committed base battle clear");
+                            }
+                            else LocalQuestsRules.RequireCommittedRoomClear(account,character,committed,run,room);
                         }
                         catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     }
@@ -1603,7 +1616,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 bool bakalEmptyRoomAutoClear=bakalRaidDungeon&&!room.Monsters.Any(m=>m.BlocksRoom)&&!run.ClearedRooms.Contains((room.X,room.Y));
                 bool storyAutoClearMove=clientDelegatedCombat&&assetsStore is not null&&quests is not null&&!scriptExit
                     &&run.Definition is {Client110RelaxedStory:true,AllowMoveWithLivingMonsters:false}
-                    &&run.Definition.Id is not (100002987u or 100002988u)
+                    &&run.Definition.Id is not (100000197u or 100002987u or 100002988u)
                     &&room.Monsters.Any(m=>m.BlocksRoom)&&!run.ClearedRooms.Contains((room.X,room.Y));
                 LocalDungeonRoom destination;
                 try

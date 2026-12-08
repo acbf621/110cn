@@ -11,11 +11,13 @@ internal static partial class DungeonDropTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN Wisdom weekly account-common stone freezes its exact timed source and rejects other policies",WisdomWeeklyCommonPolicy);
         yield return("Ordinary pickup projects every committed stack row once and retains full current replay recovery",OrdinaryProjection);
         yield return("Dungeon cinematic story layer pickup resolves layer room in active layer and base return while refusing unloaded layers",CinematicLayerPickup);
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN Wisdom weekly account-common pickup preserves rollback expiry account revision replay and cold recovery",WisdomWeeklyCommonPickup);
         yield return("Dungeon ground pickup commits equipment UID gold and complete permanent receipts once",PickupAndReceipt);
         yield return("Dungeon sealed equipment survives ground pickup rollback and durable replay",SealedAcquisition);
         yield return("Dungeon pickup refuses stale room owner capacity and source replacement and rolls SQL back",RefusalsAndRollback);

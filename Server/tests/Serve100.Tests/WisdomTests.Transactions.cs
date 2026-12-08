@@ -10,18 +10,18 @@ namespace Serve100.Tests;
 
 internal static partial class WisdomTests
 {
-    private sealed class WisdomTowns:ILocalTownRoutes
+    private sealed class WisdomTowns(int gate=LocalWisdomRules.Gate):ILocalTownRoutes
     {
         public bool IsRoom(ushort t,ushort a)=>false;
         public bool AllowsPosition(ushort t,ushort a,byte l,ushort x,ushort y)=>true;
         public bool AllowsTransition(LocalTownPoint a,LocalTownPoint b,byte l)=>true;
         public LocalTownPoint? RoomExit(ushort t,ushort a,byte l)=>null;
-        public int? DungeonGate(ushort t,ushort a)=>182;
+        public int? DungeonGate(ushort t,ushort a)=>gate;
     }
-    private sealed class WisdomDungeon(LocalDungeonDefinition definition):ILocalDungeonCatalog
+    private sealed class WisdomDungeon(LocalDungeonDefinition definition,int entryGate=LocalWisdomRules.Gate):ILocalDungeonCatalog
     {
-        public ImmutableArray<uint> Available(int gate,byte level)=>gate==182?[LocalWisdomRules.Dungeon]:[];
-        public LocalDungeonDefinition? Get(int gate,uint id,byte level)=>gate==182&&id==LocalWisdomRules.Dungeon?definition:null;
+        public ImmutableArray<uint> Available(int gate,byte level)=>gate==entryGate?[LocalWisdomRules.Dungeon]:[];
+        public LocalDungeonDefinition? Get(int gate,uint id,byte level)=>gate==entryGate&&id==LocalWisdomRules.Dungeon?definition:null;
         public LocalDungeonDefinition? GetWisdomForCharacter(int gate,LocalCharacter character,byte difficulty,uint seed,bool potionBoost)
             =>potionBoost&&definition.WisdomReward?.Policy==LocalWisdomRules.PotionPolicy?Get(gate,LocalWisdomRules.Dungeon,character.Level):null;
     }

@@ -85,7 +85,7 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
         _goldTable=LocalQuestGoldTable.Parse(parameters);
         // The full directory depends only on this provider's immutable resources.
         // Explicit subsets still read just their own rows and title rewards.
-        string cacheKey=resources.BudgetPolicy.IsClient110?"character-eligibility-siroco-phase-110v10":"character-eligibility-siroco-phase";
+        string cacheKey=resources.BudgetPolicy.IsClient110?"character-eligibility-siroco-phase-110v11":"character-eligibility-siroco-phase";
         var prepared=selected is null
             ?resources.Cached("quest-catalog",cacheKey,()=>new CachedRows(PrepareRows(index,null))).Value
             :PrepareRows(index,selected);
@@ -102,6 +102,7 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
         int maxQuestId=isClient110?40000:30000;
         Lazy<Dictionary<uint,List<(ushort Town,ushort Area,ushort X,ushort Y,string MapHash)>>>? client110TownNpcs=
             isClient110?new(()=>BuildClient110TownNpcIndex(resources)):null;
+        var creatureTemplates=new Lazy<ImmutableDictionary<int,ImmutableDictionary<uint,string>>>(()=>PrepareCreatureQuestTemplates(resources));
         var rows=ImmutableDictionary.CreateBuilder<ushort,LocalQuestDefinition>();var policies=ImmutableDictionary.CreateBuilder<ushort,LocalQuestExperiencePolicy>();
         var gold=ImmutableDictionary.CreateBuilder<ushort,LocalQuestGoldPolicy>();
         var past=ImmutableArray.CreateBuilder<LocalPastQuestDefinition>();
@@ -117,6 +118,9 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
             try
             {
                 var quest=Parse(id,text,retainUnsupportedEligibility:true,isClient110:isClient110);
+                if(quest.CreatureRequirement is {} creature)
+                    quest=quest with {CreatureRequirement=creature with {Templates=creatureTemplates.Value.GetValueOrDefault(creature.Species)
+                        ??ImmutableDictionary<uint,string>.Empty}};
                 if(quest.ExpertJobAward!=0)quest=PrepareExpertJob(quest);
                 if(id==6170)quest=PrepareHopeIntroduction(quest);
                 if(LocalQuestChildRangeResources.IsKnown(id))quest=LocalQuestChildRangeResources.Prepare(resources,quest);
@@ -280,6 +284,15 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
             && !fateIntroduction && !(isClient110&&IsClient110Grade(grade)))
             throw new InvalidDataException("Repeated/daily or unknown quest grade is unsupported");
         int subtype=Scalar("sub type",-1);var data=Data("int data");
+        LocalQuestCreatureRequirement? creatureRequirement=null;
+        if(isClient110&&(LocalGameplayResourceText.Blocks(text,"creature kind").Length!=0
+            ||LocalGameplayResourceText.Blocks(text,"creature level").Length!=0))
+        {
+            var species=Data("creature kind");var creatureLevel=Data("creature level");
+            if(species.Length!=1||species[0]<0||creatureLevel.Length!=1||creatureLevel[0] is <1 or >100)
+                throw new InvalidDataException("Quest creature species or level is invalid");
+            creatureRequirement=new(species[0],(byte)creatureLevel[0],ImmutableDictionary<uint,string>.Empty);
+        }
         // The two original Lv70 guides use outdated slot numbers. Their 30/50
         // and Seon counterparts identify the native jewelry and special slots.
         if(isClient110&&grade=="110lv growth guide"&&type=="new equipped item"&&subtype==4)
@@ -564,7 +577,7 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
         string rewardText=SectionValue("reward int data");
         var rewards=ImmutableArray<LocalQuestItemRequirement>.Empty;
         var rewardRows=ImmutableArray<LocalQuestRewardRow>.Empty;LocalQuestAwakening? award=null;
-        int chain=Scalar("job change quest",0);uint goldAward=0;ushort tpAward=0;byte percentExpAward=0;
+        int chain=Scalar("job change quest",0);uint goldAward=0,creatureEvolutionAward=0;ushort tpAward=0;byte percentExpAward=0;
         byte expertJobAward=0,expertTutorialJob=0;
         if(chain==20||reward=="expert job")
         {
@@ -607,7 +620,13 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
                 if(pct.Length!=1||pct[0] is <0 or >100)throw new InvalidDataException("Invalid percent EXP reward");
                 percentExpAward=(byte)pct[0];
             }
-            else if(isClient110&&reward is "operation hope" or "hell challenge" or "inferno challenge" or "hell legend" or "cosmo challenge" or "ridable" or "creature evolution")
+            else if(isClient110&&reward=="creature evolution")
+            {
+                var evolution=LocalGameplayResourceText.Integers(rewardText);
+                if(evolution.Length!=1||evolution[0]<=0)throw new InvalidDataException("Invalid quest creature-evolution reward");
+                creatureEvolutionAward=(uint)evolution[0];
+            }
+            else if(isClient110&&reward is "operation hope" or "hell challenge" or "inferno challenge" or "hell legend" or "cosmo challenge" or "ridable")
             { /* Flag/unlock quest reward represented by durable quest completion. */ }
             else if(reward=="tp"&&id==2674&&kind==LocalQuestKind.DuelTraining&&rewardText.Length==0
                 &&Data("sub reward").SequenceEqual(new[]{(int)LocalQuestDuelTraining.Manual}))
@@ -650,7 +669,8 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
         }
         return new(id,kind,subtype,data,sourceHash,(byte)low,(byte)high,job,grow,awakening,grade,(ushort)parent,required,answers.ToImmutable(),collisions,targets,nonTargets,children,materials,rewards,award)
             {ExpertJobAward=expertJobAward,ExpertTutorialJob=expertTutorialJob,FateIntroduction=fateIntroduction,HasUnsupportedEligibility=unsupportedEligibility,AccountStory=accountStory,GoldAward=goldAward,GoldRequirement=goldRequirement,TpAward=tpAward,QuestionChoices=questionChoices,CanAbandon=Scalar("cant giveup",0)==0,RewardRows=rewardRows,DestinationDungeons=destinationDungeons,DestinationRequirements=destinationRequirements,AdvancementChain=chain,TownCinematicTarget=cinematicTarget,DropRules=LocalMainlineQuestDrops.Parse(id,grade,kind,materials,destinationDungeons,text,isClient110),
-                LegacyUpperAwakening=legacyUpper,AcceptItems=ParseAcceptanceItems(text,kind,materials,isClient110),SelectionRewardRows=selectionRows,CascadeClear=Data("casecade clear").Select(IdValue).Where(cid=>!isClient110||cid!=id).Distinct().ToImmutableArray(),SkillEffects=SkillEffects(text,isClient110),Client110Verified=isClient110,HiddenFromNpc=isClient110&&(hiddenStory||Scalar("exposed by npc",1)==0||isLegacyEvent),ObjectiveType=isClient110?type:null,PercentExperienceAward=percentExpAward};
+                LegacyUpperAwakening=legacyUpper,AcceptItems=ParseAcceptanceItems(text,kind,materials,isClient110),SelectionRewardRows=selectionRows,CascadeClear=Data("casecade clear").Select(IdValue).Where(cid=>!isClient110||cid!=id).Distinct().ToImmutableArray(),SkillEffects=SkillEffects(text,isClient110),Client110Verified=isClient110,HiddenFromNpc=isClient110&&(hiddenStory||Scalar("exposed by npc",1)==0||isLegacyEvent),ObjectiveType=isClient110?type:null,PercentExperienceAward=percentExpAward,
+                CreatureRequirement=creatureRequirement,CreatureEvolutionAward=creatureEvolutionAward};
     }
     private static ImmutableArray<LocalQuestItemRequirement> ParseAcceptanceItems(string text,LocalQuestKind kind,
         ImmutableArray<LocalQuestItemRequirement> materials,bool isClient110=false)

@@ -12,6 +12,7 @@ internal sealed partial class TownRouteCatalog
         var snapshot=Current();var key=new AreaKey(point.Town,point.Area);
         if(Position(snapshot,key,character.Level,point.X,point.Y,character,RelaxedClient110QuestGates))return true;
         if(PositionInOccupiedOffQuestArea(snapshot,key,character.Level,point.X,point.Y,character,RelaxedClient110QuestGates))return true;
+        if(EricaClosedSource(snapshot,character,point,RelaxedClient110QuestGates))return true;
         // Completing 6423 closes admission, not movement in the saved episode.
         // Retain every other resource condition and signed coordinate bound.
         return key==new AreaKey(82,0) && character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)6423)>0

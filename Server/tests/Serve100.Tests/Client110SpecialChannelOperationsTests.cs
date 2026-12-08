@@ -7,7 +7,7 @@ namespace Serve100.Tests;
 
 /// <summary>
 /// 110CN 军团/特殊频道（ch80/81/82/83/84/88/91 等）全场景装备修理与日常整备放行回归测试：
-/// 1. 等候区/大厅 C217 一键修理、C23 普通修理（含 Epic110Options 词条与 110CN 贴膜装备）及单人/大厅契约自动修理；
+/// 1. 等候区/大厅内部一键修理命令、C23 普通修理（含 Epic110Options 词条与 110CN 贴膜装备）及单人/大厅契约自动修理；
 /// 2. 等候区个人金库/账号金库存取、整理、金币转存与拍卖行报价/上架/撤单/购买闭环；
 /// 3. 等候区品级调整箱、扩容券、神圣祝福药水、武器租赁、宠物时钟与喂食、装扮徽章镶嵌与染色闭环；
 /// 4. 100 级特殊频道（RelaxedClient110Admission=false）既有隔离边界零回归。
@@ -18,7 +18,7 @@ internal static class Client110SpecialChannelOperationsTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
-        yield return ("110CN Legion lobby & solo dungeon full repair matrix (C217/C23/AutoRepair/Epic110+Fusion/HpMp/SevenBuff)",
+        yield return ("110CN Legion lobby & solo dungeon full repair matrix (C23/internal one-click/AutoRepair/Epic110+Fusion/HpMp/SevenBuff)",
             LegionLobbyAndDungeonFullRepairMatrix);
         yield return ("110CN Legion waiting area personal/account cargo move, sort, gold transfer and auction full flow",
             LegionLobbyCargoSortAndAuctionMatrix);
@@ -230,7 +230,7 @@ internal static class Client110SpecialChannelOperationsTests
         var templates = new EquipmentSelectionTests.Templates();
         var seedFallback = new FallbackSeedExecutor();
 
-        // 1) 等候区 C217 一键全修 (OneClick = true)
+        // 1) 等候区内部一键全修命令 (OneClick = true)，并非C217诊断线包。
         var (_, baseAcc, baseAssets, channel, scene) = await CreateLegionSessionAsync(seedFallback, channelId: 81, town: 146, area: 2);
         Check.True(scene.IsClient110Scene);
         Check.True(LocalChannelTownScene.ReadyTownOrClient110Lobby(baseAcc, scene));

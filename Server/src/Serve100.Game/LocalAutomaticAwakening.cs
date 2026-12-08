@@ -15,6 +15,18 @@ public static class LocalAutomaticAwakeningRules
     // the skill window deliberately refuses manual changes in that state.
     public static byte FreeLevel(LocalSkillDefinition skill,byte level,LocalGameplayProfile profile,bool skillMaster=false)
     {
+        // Fixed first-awakening actives grow with character level in the 110
+        // resource. They are neither purchasable nor contract-bonus ranks.
+        // The explicit marker and branch/stage cap prevent granting ordinary
+        // zero-cost skills or another profession's awakening.
+        if(profile.Initialized&&profile.Progression.GrowType>>4>=1&&skill.Active&&skill.FixedLevel
+            &&!skill.OrdinarySp&&!skill.UsesTp&&!skill.ExpertSkill&&!skill.GuildSkill
+            &&skill.SecondFitness.Contains(1)&&skill.SecondFitness.All(n=>n==1)&&skill.Available(profile))
+        {
+            int fixedCap=skill.Cap(level,profile.Progression.GrowType);
+            for(int rank=1;rank<=fixedCap;rank++)if(skill.Cost(rank,profile.Quests)!=0)return 0;
+            return checked((byte)fixedCap);
+        }
         if(!profile.Initialized||profile.Progression.GrowType>>4<2||!skill.Active||!skill.OrdinarySp
             ||!skill.SecondFitness.Contains(2)||skill.QuestDiscount is not {} discount
             ||!discount.Amounts.Any(n=>n>0)||profile.Quests.Cleared.GetValueOrDefault(discount.QuestId)==0

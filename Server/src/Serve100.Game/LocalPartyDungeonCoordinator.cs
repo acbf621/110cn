@@ -286,7 +286,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
             }
             else
             {
-                bool wisdom=canonical.Gate==LocalWisdomRules.Gate&&canonical.Definition?.Id==LocalWisdomRules.Dungeon;
+                bool wisdom=LocalWisdomRules.SupportedGate(canonical.Gate)&&canonical.Definition?.Id==LocalWisdomRules.Dungeon;
                 if(!Supported(canonical.Definition,participants.Length)
                     ||plans.Any(p=>wisdom?!SameWisdomAdmission(canonical,p.Outcome.Run):!SameWorld(canonical,p.Outcome.Run)))
                     return Rejected(roster,"Members selected different resource scenes or a restricted solo/special dungeon");
@@ -601,7 +601,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
     private bool PeerReady(LocalPartyIdentity identity)=>(peerReady??LocalPartyPeerState.Ready)(identity);
     private bool Preview(int gate,uint dungeon,LocalCharacter character,int members)
     {
-        if(gate==LocalWisdomRules.Gate&&dungeon==LocalWisdomRules.Dungeon)
+        if(LocalWisdomRules.SupportedGate(gate)&&dungeon==LocalWisdomRules.Dungeon)
         {
             if(guildEventPlannerFactory is null)return false;
             try{return Supported(catalog.GetPartyWisdomForCharacter(gate,character,0,0),members);}

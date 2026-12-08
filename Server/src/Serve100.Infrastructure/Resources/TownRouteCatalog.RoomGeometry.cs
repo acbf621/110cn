@@ -38,6 +38,21 @@ internal sealed partial class TownRouteCatalog
                     issue($"{category} condition has an unexpected closing boundary; remaining rows stay closed");
                     yield break;
                 }
+                // This native condition is a bare tag followed by two scalar
+                // values, not a paired block. Keep its unknown qualification
+                // closed on the prior road without swallowing the next road.
+                if (tag == "[level acc level condition]")
+                {
+                    if (cursor + 2 >= tokens.Length || !TryNumber(tokens[cursor + 1], out _)
+                        || !TryNumber(tokens[cursor + 2], out _))
+                    {
+                        issue($"{category} level-acc condition is truncated; remaining rows stay closed");
+                        yield break;
+                    }
+                    conditions += string.Join(' ', tokens[cursor..(cursor + 3)]) + " [/level acc level condition] ";
+                    cursor += 3;
+                    continue;
+                }
                 string close = "[/" + tag[1..];
                 int start = cursor++;
                 while (cursor < tokens.Length && !tokens[cursor].Equals(close, StringComparison.OrdinalIgnoreCase))

@@ -23,7 +23,7 @@ internal static class LocalGmAcquisitionTests
         Check.Equal((ushort)0,item.MaximumDurability);Check.True(LocalItemRules.ValidTemplate(item));
         Check.Throws<InvalidDataException>(()=>LocalPvfItemTemplates.ParseGm(33900,true,text.Replace("\n0\n","\n-1\n"),new string('A',64)));
         Check.Throws<InvalidDataException>(()=>LocalPvfItemTemplates.ParseGm(33900,true,text.Replace("[weapon]","[coat]"),new string('A',64)));
-        foreach(var (label,slot) in new[]{("amulet",(ushort)19),("wrist",(ushort)20),("ring",(ushort)21),("support",(ushort)22),("magic stone",(ushort)23),("earring",(ushort)25)})
+        foreach(var (label,slot) in new[]{("title name",(ushort)13),("amulet",(ushort)19),("wrist",(ushort)20),("ring",(ushort)21),("support",(ushort)22),("magic stone",(ushort)23),("earring",(ushort)25)})
         {
             var definition=text.Replace("[weapon]","["+label+"]").Replace("[durability]\n0\n","");
             var special=LocalPvfItemTemplates.ParseGm(33901,true,definition,new string('A',64))!;

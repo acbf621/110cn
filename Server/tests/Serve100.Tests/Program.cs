@@ -29,6 +29,10 @@ internal static class Program
                 configuration=configuration.Where(x=>x.Item1=="Effective configuration shares server local environment priority and runtime path checks");
             }
             var tests=Group(nameof(Client110TransportTests),Client110TransportTests.Cases())
+                .Concat(Group(nameof(Client110CreatureQuestTests),Client110CreatureQuestTests.Cases()))
+                .Concat(Group(nameof(Client110FixedAwakeningTests),Client110FixedAwakeningTests.Cases()))
+                .Concat(Group("EricaTown",LocalTownResourceTests.EricaCases()))
+                .Concat(Group(nameof(Client110QuestNpcPresenceTests),Client110QuestNpcPresenceTests.Cases()))
                 .Concat(Group(nameof(Client110QuestTicketProjectionTests),Client110QuestTicketProjectionTests.Cases()))
                 .Concat(Group(nameof(Client110FriendTests),Client110FriendTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(Client110FriendTests),Client110FriendTests.MySqlCases()):[])

@@ -17,6 +17,7 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
     private static readonly Regex QualificationEnd=new(@"(?im)^\[/required job skill\][ \t]*$");
     private static readonly Regex LegacyQualificationField=new(@"(?im)^\[/?required skill\]");
     private static readonly Regex LegacyQualificationStart=new(@"(?im)^\[required skill\][ \t]*$");
+    private static readonly Regex TitleEquipmentType=new(@"^`\[title name\]`(?:\s+\d+)?$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     internal static bool HasQualificationField(string definition)=>QualificationField.IsMatch(definition);
     private readonly object _gate=new();
     private readonly CommerceResourceTexts _resources;
@@ -63,7 +64,14 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
             string? lazyHash=null;
             string Hash()=>lazyHash??=_resources.Hash(path);
             bool masteryCapsule=isClient110&&!equipment&&LocalExperienceBookResources.IsMasteryCapsule(definition);
-            string cacheKind = id == LocalClient110GrowthRules.BakalWeaponEffectTicketTemplate
+            bool title=false;
+            // Old ordinary-template snapshots synthesized 45-point title durability.
+            // Fence only titles; malformed definitions still reach the normal parser rejection.
+            if(equipment)
+                try{title=TitleEquipmentType.IsMatch(CommerceResourceTexts.Section(definition,"equipment type").Trim());}
+                catch(InvalidDataException){}
+            string cacheKind = title ? isClient110?"ordinary-title-template-110-v1":"ordinary-title-template-v1"
+                : id == LocalClient110GrowthRules.BakalWeaponEffectTicketTemplate
                 ? "ordinary-template-bakal-effect-v1" : masteryCapsule ? "ordinary-template-110-achievement-capsule-v2"
                 : isClient110 ? "ordinary-template-110-v8" : "ordinary-template";
             var parsed=_resources.Cached(cacheKind,id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
@@ -394,8 +402,8 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
                 "support weapon"=>24,"name tag"=>30,"charm"=>31,"talisman"=>34,"talisman addition"=>35,"talisman third"=>36,
                 _=>throw new InvalidDataException("Special equipment requires an independent detail owner")};
             kind=label=="weapon"?LocalItemKind.Weapon:LocalItemKind.Equipment;first=9;last=64;limit=1;
-            // Accessories and special equipment have no native durability; do not synthesize 45/45.
-            bool durabilityFree=label is "amulet" or "wrist" or "ring" or "support" or "magic stone" or "earring";
+            // Titles, accessories and special equipment have no native durability; do not synthesize 45/45.
+            bool durabilityFree=label is "title name" or "amulet" or "wrist" or "ring" or "support" or "magic stone" or "earring";
             durability=checked((ushort)Integer(CommerceResourceTexts.Section(definition,"durability"),durabilityFree || label is "flag" or "weapon"?0u:1u,ushort.MaxValue,fallback:durabilityFree?0u:45u));
         }
         else

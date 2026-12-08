@@ -278,7 +278,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             bool activeRun=run is not null && run.Current(account) && run.Phase!=LocalDungeonPhase.Idle;
             bool serverAuthoritativeCommerce=commerce is LocalEndgameAdmissionCommand or LocalGoldDebitCommand or LocalSystemMailCommand;
             if(!town && !deathCoin && !serverAuthoritativeCommerce && challengeShop is null && discardRoom is null && owlCargoRoom is null && ((!rescuedMerchant&&dungeonRoom is null)
-                ||commerce is not (LocalNpcBuyCommand or LocalSellCommand or LocalEquipmentRepairCommand)))
+                ||commerce is not (LocalNpcBuyCommand or LocalSellCommand or LocalDisassembleCommand or LocalEquipmentRepairCommand)))
                 return Failure(LocalCommerceStatus.Rejected,placement==LocalCommercePlacement.Dungeon
                     ?"Dungeon merchant is available after the current room is cleared"
                     :"Commerce requires a ready town or qualified dungeon merchant",
@@ -325,7 +325,8 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             {
                 npcStage=LocalNpcPurchaseStage.MerchantEligibility;
                 var (npc,shop)=commerce switch
-                {LocalNpcBuyCommand buy=>(buy.Npc,buy.Shop),LocalSellCommand sale=>(sale.Npc,sale.Shop),_=>throw new InvalidDataException("Dungeon commerce command is unsupported")};
+                {LocalNpcBuyCommand buy=>(buy.Npc,buy.Shop),LocalSellCommand sale=>(sale.Npc,sale.Shop),
+                    LocalDisassembleCommand {Npc:1000}=>(1000U,1000U),_=>throw new InvalidDataException("Dungeon commerce command is unsupported")};
                 if(oculusScene&&npc!=oculus!.Get(context.Snapshot.Get<LocalOculusState>()!.Mode)!.Rules.ShopNpcId)
                     throw new InvalidDataException("Oculus merchant differs from this admitted mode's NPC resource");
                 if(summonedRoom is not null)catalog.RequireSummonedDelilah(run!.Definition!,dungeonRoom);

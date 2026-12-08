@@ -12,6 +12,7 @@ public static class LocalSkillStyles
 {
     public const uint Commodity=100494,TemplateId=821,Cera=5800;
     public const string SourceHash="AD89AC933FCCD2B9A780019D9E185D532F4F7594EA32A7676538DF65F6616FA1";
+    public const string Client110SourceHash="85E27CDC1CAC5F69556709CCD816C7A6042BECFECAA14B737312127D81C5884B";
     public static byte NativeIndex(LocalGameplayProfile profile)=>profile.SkillStyles?.Active??255;
     public static LocalSkillBuild CapturePage(LocalGameplayProfile profile)=>new(profile.Skills,profile.Progression.Sp,profile.Progression.Tp);
     public static void Validate(LocalGameplayProfile profile)
@@ -97,7 +98,7 @@ public static class LocalSkillStyles
     public static void RequireOffer(LocalCashOffer offer)
     {
         if(offer.Commodity!=Commodity||offer.TemplateId!=TemplateId||offer.Count!=1||offer.Cera!=Cera||offer.Gold!=0
-            ||offer.SkillStyle!=new LocalSkillStyleOffer(SourceHash)||offer.BattlePass is not null||offer.Premium is not null||offer.NativeFreePointOnly
+            ||offer.SkillStyle?.ResourceHash is not (SourceHash or Client110SourceHash)||offer.BattlePass is not null||offer.Premium is not null||offer.NativeFreePointOnly
             ||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetAccountCargoCapacity!=0||offer.TargetAvatarExpansion!=0
             ||offer.NameTag is not null||offer.PetTemplate is not null||offer.RevivalCoins||offer.AccountRestriction!=0||offer.CharacterRestriction!=0
             ||offer.AccountLimit!=0||offer.CharacterDailyLimit!=0||offer.OriginalCommodity!=0||offer.BonusItems.IsDefault||!offer.BonusItems.IsEmpty

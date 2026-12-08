@@ -49,8 +49,8 @@ internal static class Client110QuestClearedProjectionTests
             Check.True(!cleared.Contains(3155u), "N342 falsely completes Q3155: native accept checks the cleared map before sending C31");
             Check.True(!cleared.Contains(10100u), "Side quests must not be falsely completed either");
             Check.True(!cleared.Contains(12422u), "Low-level characters must not receive high-level channel completion flags");
-            Check.True(Client110QuestsCommerceModule.BuildClearedQuestIds(actor with { Level = 110 }, true, catalog).Contains(12422u),
-                "Preserve qualified special-channel compatibility without changing town phases");
+            Check.True(!Client110QuestsCommerceModule.BuildClearedQuestIds(actor with { Level = 110 }, true, catalog).Contains(12422u),
+                "Level alone must not hide story NPCs through the Ozma ending");
             Check.True(cleared.Contains(7000u), "Absent legacy town flags retain relaxed compatibility");
             Check.True(!cleared.Contains(21019u), "Known mainline endpoint remains protected with a partial catalog");
             Check.True(cleared.Contains(3154u), "Real completed prerequisite must remain projected");
@@ -88,9 +88,10 @@ internal static class Client110QuestClearedProjectionTests
             foreach (var source in new ILocalQuestCatalog?[] { catalog, null })
             {
                 var flags = Client110QuestsCommerceModule.BuildClearedQuestIds(actor, true, source);
-                Check.True(!flags.Contains(6352u) && !flags.Contains(12312u), "Channel access must not switch story maps at any level");
+                Check.True(!flags.Contains(6352u) && !flags.Contains(12312u)&&!flags.Contains(12361u)&&!flags.Contains(12422u),
+                    "Channel access must not switch story maps or NPCs at any level");
                 foreach (var (id, minimum) in new (uint, byte)[]
-                    { (12829,85), (2903,90), (8672,95), (8935,95), (12167,100), (12422,100), (21245,110), (21268,110) })
+                    { (12829,85), (2903,90), (8672,95), (8935,95), (12167,100), (21245,110), (21268,110) })
                     Check.Equal(level >= minimum, flags.Contains(id));
             }
             var real = actor with { Gameplay = actor.Gameplay with { Quests = actor.Gameplay.Quests with

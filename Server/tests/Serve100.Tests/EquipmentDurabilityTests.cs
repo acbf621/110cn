@@ -8,7 +8,7 @@ internal static partial class EquipmentDurabilityTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Equipment durability native one-byte C48 and exact instance-only decrement",WireAndRules);
-        yield return("Equipment durability free accessories reject wear and are excluded from repair charges",DurabilityFreeAccessories);
+        yield return("Equipment durability free titles and accessories reject wear and are excluded from repair charges",DurabilityFreeAccessories);
         yield return("Equipment durability dedicated transaction rollback forged plan consecutive wear replay and cold restore",Storage);
         yield return("Quick-slot charm slot31 decrements first quick-slot charm repairs cleanly and ignores empty charm slots",QuickSlotCharm);
     }
@@ -48,7 +48,7 @@ internal static partial class EquipmentDurabilityTests
     {
         var(f,run)=await Create();await using var fixture=f;
         var armor=LocalItemRules.All(f.Assets).Single();
-        foreach(byte slot in new byte[]{19,20,21,22,23,25})
+        foreach(byte slot in new byte[]{13,19,20,21,22,23,25})
         {
             var accessory=armor with {InstanceId=Guid.NewGuid(),Slot=slot,Template=armor.Template with {WornSlot=slot,MaximumDurability=45}};
             var before=LocalItemRules.WithItems(f.Assets,[armor,accessory]);

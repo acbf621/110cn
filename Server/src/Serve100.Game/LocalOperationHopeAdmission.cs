@@ -21,8 +21,9 @@ public static class LocalOperationHopeAdmission
     public static bool IsPartyRun(LocalDungeonState? run)=>run is {Gate:Gate,Definition:{Id:Dungeon,OperationHope:not null,OperationHopeQuota:not null}}
         &&HasCombatRoster(run);
 
-    public static bool IsWisdomPartyRun(LocalDungeonState? run)=>run is {Gate:LocalWisdomRules.Gate,
-        Definition:{Id:LocalWisdomRules.Dungeon,Difficulty:0 or 1,WisdomReward:not null}}&&HasCombatRoster(run);
+    public static bool IsWisdomPartyRun(LocalDungeonState? run)=>run is {
+        Definition:{Id:LocalWisdomRules.Dungeon,Difficulty:0 or 1,WisdomReward:not null}}
+        &&LocalWisdomRules.SupportedGate(run.Gate)&&HasCombatRoster(run);
 
     public static bool IsWeiyangPartyRun(LocalDungeonState? run)=>run is {Gate:246,WeiyangEntry:{} entry,Definition:{} definition}
         &&entry.RunPlan.RunId==run.RunId&&entry.RunPlan.Definition.Id==definition.Id&&HasCombatRoster(run)
