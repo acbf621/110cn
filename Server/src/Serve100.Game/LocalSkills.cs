@@ -15,6 +15,7 @@ public sealed record LocalSkillDefinition(ushort Id,bool Active,int RequiredLeve
     public bool GuildSkill { get; init; }
     public bool UsesTp=>!TpCosts.IsDefaultOrEmpty;
     public bool ExpertSkill { get; init; }
+    public bool FixedLevel { get; init; }
     public bool Purchasable=>!ExpertSkill&&(OrdinarySp || UsesTp);
     public int TpCost(int rank)=>rank>0 && UsesTp ? TpCosts[Math.Min(rank-1,TpCosts.Length-1)]
         : throw new InvalidDataException("Skill rank or TP cost is invalid");

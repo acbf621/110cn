@@ -36,6 +36,8 @@ public static partial class LocalWisdomRules
 {
     public const uint Dungeon=100000151,Ticket=10312874;
     public const int Gate=182;
+    public const int Client110Gate=350;
+    public static bool SupportedGate(int gate)=>gate is Gate or Client110Gate;
     public const string Policy="Wisdom/explicit-replica-equipment-and-material-reference;not-native-probability/v1";
     public const string LegacyBoostedPolicy="Wisdom/guaranteed-epic-plus-half-mythic/v2";
     public const string BoostedPolicy="Wisdom/epic30-mythic1/v3";

@@ -194,7 +194,9 @@ public static class LocalDungeonDropRules
         ||template.FatigueTimeMonthlyDeletion;
     private static bool TimedSource(LocalDungeonDropReward reward)=>reward.PvfDungeonReward
         &&reward.Template is {Kind:LocalItemKind.Stackable,PvfGiftItem:true} template&&HasLifetime(template)
-        &&!template.AccountCommonInventory&&!template.AccountAfterFirstTrade&&!template.CashPackage
+        &&(!template.AccountCommonInventory||template is {TemplateId:490020105,WeeklyDeletionDay:4,
+            ResourceExpiration:null,RelativeLifetimeSeconds:0,DailyDeletion:false,FatigueTimeMonthlyDeletion:false})
+        &&!template.AccountAfterFirstTrade&&!template.CashPackage
         &&!template.CashPackageReward&&!template.FateCollection&&!template.PetConsumable;
 
     public static ImmutableArray<LocalDungeonGroundDrop> Freeze(LocalDungeonState run,LocalDungeonRoom room,

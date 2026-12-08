@@ -84,7 +84,8 @@ public static class Client110QuestPackets
     /// Native 110CN PVF etc/enterablespecialchannel.cos required quest IDs for legacy (Lv.100 and below)
     /// raid/special channels and non-mainline unlock gates. 110 mainline endpoints are intentionally excluded
     /// so N342 matches real character progression. This is a candidate list: Host applies
-    /// native entry levels and excludes town phase switches 6352/12312 from synthetic projection.
+    /// native entry levels and excludes town phase switches 6352/12312 and story NPC
+    /// switches 12361/12422 from synthetic projection.
     /// </summary>
     public static readonly uint[] SpecialChannelUnlockQuestIds =
     [

@@ -6,7 +6,8 @@ namespace Serve100.Infrastructure.Resources;
 
 internal sealed partial class TownRouteCatalog
 {
-    private sealed record NpcMove(AreaKey Source,uint SourceNpc,uint TargetNpc,LocalTownPoint Destination);
+    private sealed record NpcMove(AreaKey Source,uint SourceNpc,uint TargetNpc,LocalTownPoint Destination)
+    {public bool EricaEpisode {get;init;}}
 
     private static (ImmutableArray<NpcMove> Moves,TownCommerceVisibility? Visibility,ImmutableArray<InactiveActivityNpcNote> InactiveActivities) ReadNpcMoves(IReadOnlyDictionary<AreaKey,Area> areas,
         IReadOnlyDictionary<string,Map> maps,IReadOnlyDictionary<uint,string>? episodeScripts,
@@ -76,8 +77,11 @@ internal sealed partial class TownRouteCatalog
                     throw new InvalidDataException("Paid NPC transfer requires the wallet transaction policy");
                 var data=Blocks(text,"npc role data");
                 if(data.Count!=BareTagCount(text,"npc role data")||data.Count!=BareTagCount(text,"/npc role data")
-                    ||data.Any(block=>Match(block.Groups[1].Value,@"\A\s*`\[move town\]`").Success))
+                    ||data.Any(block=>Match(block.Groups[1].Value,@"\A\s*`\[move town\]`").Success)
+                        &&!(isClient110&&id==353&&EricaEntryRole(text)))
                     throw new InvalidDataException("NPC move-town has additional role conditions requiring a dedicated policy");
+                if(isClient110&&id==100000257&&!EricaReturnRole(text))
+                    throw new InvalidDataException("Death Valley return NPC differs from the supported pair");
                 roles.Add(id,targets[0]);
             }
             catch(Exception ex) when(ex is FileNotFoundException or InvalidDataException or RegexMatchTimeoutException)
@@ -104,7 +108,12 @@ internal sealed partial class TownRouteCatalog
                 ||!StaticNpcPlacement(scripts,row.Npc,row.Area.Town)||!StaticNpcPlacement(scripts,target,point.Town)
                 ||!area.Phases.Prepend(area.Path).Where(maps.ContainsKey).Any(path=>maps[path].Npcs.Any(npc=>npc.Id==target)))
             {gaps.Add(row.Area,$"npc/{row.Npc}",$"NPC target {target} lacks a unique navigation destination or scene placement; transfer stays closed");continue;}
-            result.Add(new(row.Area,row.Npc,target,point));
+            bool erica=isClient110&&EricaRoute(row.Area,row.Npc,target,point);
+            if(isClient110&&row.Npc is 353 or 100000257
+                &&(!erica||!roles.TryGetValue(353,out uint entry)||entry!=100000257
+                    ||!roles.TryGetValue(100000257,out uint leave)||leave!=353||!EricaEntryRole(scripts[353])))
+            {gaps.Add(row.Area,$"npc/{row.Npc}","Death Valley NPC pair or role conditions changed; transfer stays closed");continue;}
+            result.Add(new(row.Area,row.Npc,target,point){EricaEpisode=erica});
         }
         return (result.ToImmutable(),visibility,visibility.InactiveActivityNpcs);
     }
@@ -218,7 +227,8 @@ internal sealed partial class TownRouteCatalog
         if(snapshot.NpcVisibility is not {} visibility)return false;
         var source=new AreaKey(origin.Town,origin.Area);
         if(character.Town!=origin.Town||character.Area!=origin.Area||origin.Direction>7
-            ||!Position(snapshot,source,character.Level,origin.X,origin.Y,character,relaxedQuestGates)
+            ||!(Position(snapshot,source,character.Level,origin.X,origin.Y,character,relaxedQuestGates)
+                ||npc==353&&EricaClosedSource(snapshot,character,origin,relaxedQuestGates))
             ||!Position(snapshot,new(target.Town,target.Area),character.Level,target.X,target.Y,character,relaxedQuestGates))return false;
         bool Present(AreaKey key,uint id)=>(PhaseExempt(key)||snapshot.Phases[key.Town]
                 .All(rule=>rule.Kind is "completed quest" or "by event" or "depend townarea event"))
@@ -226,6 +236,7 @@ internal sealed partial class TownRouteCatalog
                 &&map.Npcs.Count(row=>row.Id==id)==1);
         var arriving=character with {Town=target.Town,Area=target.Area,X=target.X,Y=target.Y,Direction=target.Direction};
         return snapshot.NpcMoves.Any(move=>move.Source==source&&move.TargetNpc==npc&&move.Destination==target
+            &&(!move.EricaEpisode||EricaQuestStage(character,move))
             &&visibility.Allows(character,move.SourceNpc)&&visibility.Allows(arriving,npc)
             &&Present(source,move.SourceNpc)&&Present(new(target.Town,target.Area),npc));
     }

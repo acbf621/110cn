@@ -116,7 +116,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 or LocalAutomaticRepairCommand or LocalSevenBuffCommand or LocalHpMpRecoveryCommand or LocalCrystalSelectionCommand=>true,
             LocalAssetsMoveCommand move=>run.Phase==LocalDungeonPhase.Ready
                 &&LocalAssetsRules.CanMoveEquipment(account,run,move.Move,snapshot.Get<LocalTownRecovery>()),
-            LocalNpcBuyCommand or LocalSellCommand=>
+            LocalNpcBuyCommand or LocalSellCommand or LocalDisassembleCommand=>
                 LocalDungeonCommerceRules.LoadedRoom(account,run,snapshot.Get<LocalTownRecovery>()) is not null,
             _=>false
         };

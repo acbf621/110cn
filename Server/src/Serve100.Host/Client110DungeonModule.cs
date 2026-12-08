@@ -306,6 +306,7 @@ public static partial class Client110DungeonModule
         var entries = new List<(ushort QuestId, uint Remaining)>(active.Length);
         foreach (var row in active)
         {
+            if(LocalQuestNpcProjection.SuppressedQuests(character).Contains(row.Key))continue;
             if (row.Key == 0 || row.Key >= Client110QuestPackets.MaxClearedQuestId)
                 continue;
             if (quests.Get(row.Key) is not { } definition)

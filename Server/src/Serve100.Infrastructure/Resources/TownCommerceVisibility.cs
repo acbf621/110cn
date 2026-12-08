@@ -9,6 +9,8 @@ namespace Serve100.Infrastructure.Resources;
 // restore an earlier hidden NPC; unrelated conflicts and unknown owners stay closed.
 internal sealed partial class TownCommerceVisibility
 {
+    private readonly bool _isClient110;
+    private TownCommerceVisibility(bool isClient110)=>_isClient110=isClient110;
     private const uint OzmaMachine=100000829;
     private const ushort SilverHairedGirl=5962, SeberinReplacement=6356;
     private const string OzmaClosingQuestPath="Contents/2021/Ozma_Raid/Quest/Ozma/Ozma_Act_12.qst";
@@ -65,27 +67,28 @@ internal sealed partial class TownCommerceVisibility
     }
     public bool Allows(LocalCharacter character,uint npc)
     {
+        var state=_isClient110?LocalQuestNpcProjection.VisibilityState(character):character.Gameplay.Quests;
         if(_blocked.Contains(npc))return false;
         bool shown=!_hidden.Contains(npc);
         if(!_rules.TryGetValue(npc,out var rules))return shown;
         if(npc==OzmaMachine && (character.Town!=97 || character.Area!=0) && rules.Any(rule=>rule.OzmaSceneOnly))return false;
-        var applied=rules.Where(rule=>rule.Clear?character.Gameplay.Quests.Cleared.GetValueOrDefault(rule.Quest)!=0
-                :character.Gameplay.Quests.Active.ContainsKey(rule.Quest)
-                    || !rule.Show&&character.Gameplay.Quests.Cleared.GetValueOrDefault(rule.Quest)!=0).ToArray();
+        var applied=rules.Where(rule=>rule.Clear?state.Cleared.GetValueOrDefault(rule.Quest)!=0
+                :state.Active.ContainsKey(rule.Quest)
+                    || !rule.Show&&state.Cleared.GetValueOrDefault(rule.Quest)!=0).ToArray();
         foreach(var hidden in applied.Where(rule=>!rule.Show))
         {
             // A newly accepted repeat is not older than a saved completion.
-            if(character.Gameplay.Quests.Active.ContainsKey(hidden.Quest)
-                || !applied.Any(later=>later.Show&&later.Clear&&!character.Gameplay.Quests.Active.ContainsKey(later.Quest)
+            if(state.Active.ContainsKey(hidden.Quest)
+                || !applied.Any(later=>later.Show&&later.Clear&&!state.Active.ContainsKey(later.Quest)
                     && (later.Quest==hidden.Quest?!hidden.Clear:later.Earlier.Contains(hidden.Quest)
-                        ||_order.AfterCompleted(later.Quest,hidden.Quest,character.Gameplay.Quests)
-                            &&!_order.AfterCompleted(hidden.Quest,later.Quest,character.Gameplay.Quests))))return false;
+                        ||_order.AfterCompleted(later.Quest,hidden.Quest,state)
+                            &&!_order.AfterCompleted(hidden.Quest,later.Quest,state))))return false;
         }
         return shown||applied.Any(rule=>rule.Show);
     }
     public static TownCommerceVisibility Read(CommerceResourceTexts resources,IReadOnlyDictionary<uint,string> npcs,List<TownCommerceGap> gaps,bool isClient110=false)
     {
-        var result=new TownCommerceVisibility();
+        var result=new TownCommerceVisibility(isClient110);
         var order=result._order;
         void Block(uint npc,string path,string reason)
         {if(result._blocked.Add(npc))gaps.Add(new(npc,0,path,reason));}

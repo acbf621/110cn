@@ -57,6 +57,10 @@ public sealed record LocalQuestDefinition(ushort Id,LocalQuestKind Kind,int Subt
     public LocalQuestDungeonCinematicTarget? DungeonCinematicTarget {get;init;}
     public bool FateIntroduction {get;init;}
     public bool HasUnsupportedEligibility {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public LocalQuestCreatureRequirement? CreatureRequirement {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public uint CreatureEvolutionAward {get;init;}
     public bool AccountStory {get;init;}
     public byte ExpertTutorialJob {get;init;}
     public bool LegacyUpperAwakening {get;init;}
@@ -141,6 +145,7 @@ public static partial class LocalQuestsRules
         if(!c.Gameplay.Initialized)return "Gameplay is not initialized";
         if(q.UnsupportedReason is {} unsupported)return unsupported;
         if(q.HasUnsupportedEligibility)return UnsupportedEligibilityReason;
+        if(LocalQuestCreatureRules.Eligibility(c,q) is {} creatureIssue)return creatureIssue;
         if(q.Id==6170&&(q.NpcRangeTarget is not {NpcId:611}||q.HopeZasura is not {NpcId:100000175}))
             return "Operation Hope dialogue has no prepared Black Market NPCs";
         int maxQuestId=q.Client110Verified?40000:30000;
@@ -180,6 +185,7 @@ public static partial class LocalQuestsRules
     public static LocalCharacter Accept(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q,ILocalQuestCatalog catalog,ILocalTownRoutes? towns=null,bool advanceTownRange=true,DateTimeOffset? acceptedAt=null)
     {
         if(q.HasUnsupportedEligibility)throw new InvalidDataException(UnsupportedEligibilityReason);
+        if(LocalQuestCreatureRules.Eligibility(c,q) is {} creatureIssue)throw new InvalidDataException(creatureIssue);
         if(LocalExpertJobRules.AcceptanceIssue(c,q) is {} expertIssue)throw new InvalidDataException(expertIssue);
         if(LocalExpertJobTutorialRules.Eligibility(c,q) is {} tutorialIssue)throw new InvalidDataException(tutorialIssue);
         if(c.Gameplay.Quests.Active.TryGetValue(q.Id,out var existing))
@@ -206,36 +212,12 @@ public static partial class LocalQuestsRules
         try{ValidateActive(q,active);return true;}catch(InvalidDataException){return false;}
     }
     /// <summary>
-    /// 110CN Lv.100+ 胶囊/既有角色断链前置桥接节点：
+    /// 110CN 显式升级胶囊/过去任务跳过的前置桥接节点：
     /// 12167（洞察主线）→ 12301（解锁三觉 Q12313「领悟者卷轴」→ Q6420..6423）；
     /// 12422（奥兹玛主线终章，解锁 110 级主线入口 Q12876「不祥之光」）。
-    /// 仅在 110CN 跨版本模式（TolerateCrossVersionActive / MaxLevel &gt; 100）生效，100 级零触发。
+    /// 普通升级、登录和每日刷新不能授予这些剧情完成事实。
     /// </summary>
     public static readonly ImmutableArray<ushort> Client110Level100PrerequisiteQuests=[12167,12301,12422];
-    public static bool NeedsClient110Level100Prerequisites(LocalCharacter c,ILocalQuestCatalog catalog)
-    {
-        if(!catalog.TolerateCrossVersionActive||!c.Gameplay.Initialized||c.Level<100)return false;
-        foreach(ushort id in Client110Level100PrerequisiteQuests)
-        {
-            if(c.Gameplay.Quests.Cleared.GetValueOrDefault(id)!=0||c.Gameplay.Quests.Active.ContainsKey(id))continue;
-            if(catalog.Get(id) is not null)return true;
-        }
-        return false;
-    }
-    public static LocalCharacter ApplyClient110Level100Prerequisites(LocalCharacter c,ILocalQuestCatalog catalog)
-    {
-        if(!NeedsClient110Level100Prerequisites(c,catalog))return c;
-        var cleared=c.Gameplay.Quests.Cleared.ToBuilder();
-        bool changed=false;
-        foreach(ushort id in Client110Level100PrerequisiteQuests)
-        {
-            if(cleared.GetValueOrDefault(id)!=0||c.Gameplay.Quests.Active.ContainsKey(id))continue;
-            if(catalog.Get(id) is null)continue;
-            cleared[id]=1;
-            changed=true;
-        }
-        return !changed?c:c with {Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with {Cleared=cleared.ToImmutable()}}};
-    }
     public static bool NeedsCrossVersionRebind(LocalCharacter c,ILocalQuestCatalog catalog)
         =>catalog.TolerateCrossVersionActive&&c.Gameplay.Initialized&&!c.Gameplay.Quests.Active.IsEmpty
             &&c.Gameplay.Quests.Active.Any(pair=>catalog.Get(pair.Key) is {UnsupportedReason:null,HasUnsupportedEligibility:false} q
@@ -361,6 +343,7 @@ public static partial class LocalQuestsRules
     public static LocalCharacter Trigger(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q,byte trigger,byte increment,ILocalQuestCatalog catalog,LocalDungeonState? run=null,LocalAccountSnapshot? account=null,bool hasExplicitTrigger=false,ILocalTownRoutes? towns=null)
     {
         if(q.HasUnsupportedEligibility)throw new InvalidDataException(UnsupportedEligibilityReason);
+        if(LocalQuestCreatureRules.Eligibility(c,q) is {} creatureIssue)throw new InvalidDataException(creatureIssue);
         if(LocalExpertJobTutorialRules.Eligibility(c,q) is {} tutorialIssue)throw new InvalidDataException(tutorialIssue);
         if(increment!=0&&!(q.Client110Verified&&q.Kind==LocalQuestKind.ClientAction))
             throw new InvalidDataException("Client increments cannot create quest progress");
@@ -1429,6 +1412,7 @@ public static partial class LocalQuestsRules
     public static LocalCharacter MarkCompleted(LocalCharacter c,LocalQuestDefinition q)
     {
         if(q.HasUnsupportedEligibility)throw new InvalidDataException(UnsupportedEligibilityReason);
+        if(LocalQuestCreatureRules.Eligibility(c,q) is {} creatureIssue)throw new InvalidDataException(creatureIssue);
         if(LocalExpertJobRules.AcceptanceIssue(c,q) is {} expertIssue)throw new InvalidDataException(expertIssue);
         byte grow=LocalQuestAdvancement.RewardGrowType(c,q);
         byte clearFlag=q.Kind==LocalQuestKind.Question?checked((byte)(LocalQuestQuestions.RequireAnswered(c,q)+1)):(byte)1;
@@ -1531,7 +1515,6 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
                 if(quests.TolerateCrossVersionActive)
                 {
                     character=LocalQuestsRules.RebindCrossVersionActive(character,quests);
-                    character=LocalQuestsRules.ApplyClient110Level100Prerequisites(character,quests);
                 }
                 if(refresh.CheckRaid&&character.Gameplay.Quests.Active.ContainsKey(8746)&&quests.Get(8746) is {Kind:LocalQuestKind.RaidPhaseClear} raidQuest)
                     character=await LocalSirocoQuestRules.Refresh(store,account,character,raidQuest,token);
@@ -1608,6 +1591,8 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
             }
             if(q.HasUnsupportedEligibility&&command is not LocalQuestAbandonCommand)
                 throw new InvalidDataException(LocalQuestsRules.UnsupportedEligibilityReason);
+            if(command is not LocalQuestAbandonCommand&&LocalQuestCreatureRules.Eligibility(account.Selected!,q) is {} creatureIssue)
+                throw new InvalidDataException(creatureIssue);
             // A top-level mainline or episode step may target the next maze or a town.
             // Accepting it does not confirm that objective in the current dungeon.
             bool mainlineAcceptance=command is LocalQuestAcceptCommand&&(q.Parent==0&&q.Grade is "epic" or "episode"||q.Client110Verified&&quests.TolerateCrossVersionActive);

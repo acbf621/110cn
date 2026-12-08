@@ -1190,8 +1190,8 @@ public static partial class Client110BakalRaidTests
             !Client110QuestsCommerceModule.BuildClearedQuestIds(character, unlockSpecialChannelQuests: true).Contains(21019u),
             "N342 must not fabricate 110 mainline endpoint quest 21019 so clients see real Bakal mainline progression");
         Check.True(
-            Client110QuestsCommerceModule.BuildClearedQuestIds(character, unlockSpecialChannelQuests: true).Contains(12422u),
-            "Relaxed N342 cleared quest projection must retain legacy Lv.100 special channel unlocks such as 12422");
+            !Client110QuestsCommerceModule.BuildClearedQuestIds(character, unlockSpecialChannelQuests: true).Contains(12422u),
+            "Special channel projection must not complete the Ozma story and hide its NPCs");
         Check.True(
             !Client110QuestsCommerceModule.BuildClearedQuestIds(character, unlockSpecialChannelQuests: false).Contains(21019u),
             "Strict/default N342 projection must not fabricate quest 21019");

@@ -31,6 +31,8 @@ public static class Client110RuntimeFixesTests
             Client110WarpGateV2AndGiftBoxExtensions);
         yield return ("110CN N21 available quests, Lv100+ prerequisite bridging, slot-unlock Mode0/1 projection and C1422/C1449 past quests",
             Client110QuestManualNoti21AndLevel100PrerequisiteBridging);
+        yield return ("110CN past quests and chapter skip restore native cleared cache after empty active list without relog",
+            Client110PastQuestsRestoreClearedCacheAfterEmptyActiveList);
         yield return ("110CN C507 capsule/ticket preserves special channel unlock quests in N342, emits N21, and ChannelEntry allows repeated C17 refresh",
             Client110CapsuleAndTicketPreserveSpecialChannelUnlockQuestsAndChannelRefresh);
         yield return ("110CN Lv110 adventure experience credit succeeds (keeping 100-cap default) and C16 Field7=1 mode marker is accepted on 110CN only",
@@ -1073,24 +1075,12 @@ public static class Client110RuntimeFixesTests
             }
         };
 
-        // 100-cap catalog must never trigger 110CN Lv100+ prerequisite bridging.
-        Check.True(!LocalQuestsRules.NeedsClient110Level100Prerequisites(lv110Char, catalog100));
-        Check.True(ReferenceEquals(lv110Char, LocalQuestsRules.ApplyClient110Level100Prerequisites(lv110Char, catalog100)));
-
         // Before bridging: slot quests are available, Lv110 epic 12876 and 3rd awakening 12313 are blocked by prerequisites.
         var availBefore = Client110QuestsCommerceModule.BuildAvailableQuestIds(lv110Char, catalog110);
         Check.True(availBefore.Contains((ushort)674) && availBefore.Contains((ushort)675) && availBefore.Contains((ushort)2635),
             "Slot quests 674/675/2635 must be available once NOTI 21 is computed");
         Check.True(!availBefore.Contains((ushort)12876) && !availBefore.Contains((ushort)12313),
             "12876 and 12313 should be blocked before prerequisite bridging");
-
-        // After bridging: 12167/12301/12422 are marked cleared; 12876 (Lv110 epic) and 12313 (3rd awakening) immediately become available.
-        Check.True(LocalQuestsRules.NeedsClient110Level100Prerequisites(lv110Char, catalog110));
-        var bridged = LocalQuestsRules.ApplyClient110Level100Prerequisites(lv110Char, catalog110);
-        Check.True(!LocalQuestsRules.NeedsClient110Level100Prerequisites(bridged, catalog110));
-        var availAfter = Client110QuestsCommerceModule.BuildAvailableQuestIds(bridged, catalog110);
-        Check.True(availAfter.Contains((ushort)12876), "Lv110 epic root 12876 must appear after prerequisite bridging");
-        Check.True(availAfter.Contains((ushort)12313), "3rd awakening quest 12313 must appear after prerequisite bridging");
 
         // 3. Level capsule rules: 100-cap capsule leaves cleared untouched; 110CN capsule bridges 12167/12301/12422.
         var lv1Char = lv110Char with
@@ -1113,6 +1103,12 @@ public static class Client110RuntimeFixesTests
             && cap110.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12301) == 1
             && cap110.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12422) == 1,
             "110CN level 110 capsule must bridge 12167/12301/12422");
+        // Keep the explicit capsule's completion flags, but use the original
+        // second-awakening stage to test the not-yet-finished awakening offer.
+        var bridged=cap110 with {Gameplay=cap110.Gameplay with {Progression=lv110Char.Gameplay.Progression}};
+        var availAfter=Client110QuestsCommerceModule.BuildAvailableQuestIds(bridged,catalog110);
+        Check.True(availAfter.Contains((ushort)12876)&&availAfter.Contains((ushort)12313),
+            "Explicit capsule completion still opens the Lv110 story and awakening prerequisites");
 
         // 4. End-to-end QuestHandler C34 completing slot quest 649 emits N21 AND N2 Mode0/Mode1 with updated EquipmentSlotMask (0x01),
         //    and C1422/C1449 past quests handler responds cleanly.
@@ -1189,7 +1185,7 @@ public static class Client110RuntimeFixesTests
             Check.True(sent.Count(p => p.Class == 0 && p.Opcode == 2) >= 2,
                 "Completing slot-unlock quest 649 must emit N2 Mode0 and Mode1 so client unlocks auxiliary slot immediately");
 
-            // C1422 preview -> ACK 1422 [1]; C1449 complete -> N342 + N561 + N21
+            // C1422 preview -> ACK 1422 [1]; C1449 complete -> N561 + N21 + N342
             sent.Clear();
             var c1422Packet = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 1422, 2, new byte[4]),
                 TransportKind.Game, PacketDirection.ClientToServer);
@@ -1206,6 +1202,69 @@ public static class Client110RuntimeFixesTests
             Check.True(sent.Any(p => p.Class == 0 && p.Opcode == Client110QuestPackets.ClearedQuestsOpcode), "C1449 must emit N342");
             Check.True(sent.Any(p => p.Class == 0 && p.Opcode == Client110QuestPackets.ActiveQuestsOpcode), "C1449 must emit N561");
             Check.True(sent.Any(p => p.Class == 0 && p.Opcode == Client110QuestPackets.AvailableQuestsOpcode), "C1449 must emit N21");
+        }
+    }
+
+    private static async Task Client110PastQuestsRestoreClearedCacheAfterEmptyActiveList()
+    {
+        var quest = LocalQuestCatalog.Parse(3155, LocalGameplayRulesTests.MeetNpc, retainUnsupportedEligibility: false, isClient110: true);
+        var catalog = new SyntheticQuestCatalog([quest], tolerateCrossVersion: false);
+        var character = new LocalCharacter(1, 0, "PastRefresh", 0, 100, 0, 0,
+            new(ImmutableDictionary<string, long>.Empty), 38, 1, 561, 234, 5, 0, "SYNTHETIC")
+        {
+            Gameplay = LocalGameplayProfile.Empty with
+            {
+                Initialized = true,
+                Quests = LocalQuestState.Empty with { Cleared = ImmutableDictionary<ushort, byte>.Empty.Add(3155, 1) }
+            }
+        };
+        foreach (ushort opcode in new ushort[] { 1449, Client110QuestPackets.QuestSkipByButtonOpcode })
+        foreach (var status in new[] { LocalGameplayStatus.Completed, LocalGameplayStatus.Unchanged, LocalGameplayStatus.PersistenceFailure })
+        {
+            var account = LocalAccountSnapshot.Empty(Guid.NewGuid()) with
+                { Phase = LocalEntryPhase.TownReady, Selected = character, Characters = [character] };
+            var assets = new LocalAssetsSnapshot(account.OwnerGuid, account.Epoch, character.Id, character.Revision, []);
+            await using var session = new GameSession(8, new DelegateExecutor((command, _, _) =>
+                ValueTask.FromResult(command is SeedCommand
+                    ? new CommandEffect("Seed", new SeedOutcome(account, assets))
+                    : new CommandEffect("LocalPastQuests", new LocalGameplayOutcome(status, account, assets, Apply: true)))));
+            await session.SubmitAsync(new SeedCommand(), default);
+            var sent = new List<WirePacket>();
+            var context = new RouteContext(session, (raw, _) =>
+            {
+                sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+            var handlers = Client110QuestsCommerceModule.BuildCommandHandlers(catalog);
+            byte[] request = opcode == 1449 ? [] : new PacketWriter(12).U32(1).U32(3155).U32(3155).Bytes();
+            await handlers[opcode].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode, 19, false, request, []), context, default);
+
+            var notices = sent.Where(packet => packet.Class == 0).ToArray();
+            Check.True(sent.Count(packet => packet.Class == 1) == (opcode == Client110QuestPackets.QuestSkipByButtonOpcode ? 1 : 0),
+                "C1726 retains its existing ACK and C1449 has no invented ACK");
+            if (status == LocalGameplayStatus.PersistenceFailure)
+            {
+                Check.True(notices.Length == 0, "A failed skip must not publish a successful quest refresh");
+                continue;
+            }
+            Check.True(notices.Select(packet => packet.Opcode).SequenceEqual(new ushort[] { 561, 21, 342 }),
+                "Empty N561 clears the native completed lookup; N342 must restore it after the other quest lists");
+            Check.Bytes(new byte[12], notices[0].Body);
+            Check.Bytes(new byte[] { 1, 0, 0, 0, 0x53, 0x0c, 0, 0 }, notices[2].Body);
+            // Independent bounded consumer model from DNF.exe 3fcbc40/3c36240:
+            // the first empty list clears QuestManager+1b0, and N342 repopulates it.
+            var nativeCleared = new HashSet<uint>();
+            foreach (var packet in notices)
+            {
+                if (packet.Opcode == 561 && BinaryPrimitives.ReadUInt32LittleEndian(packet.Body) == 0)
+                    nativeCleared.Clear();
+                if (packet.Opcode == 342)
+                    for (int at = 4; at < packet.Body.Length; at += 4)
+                        nativeCleared.Add(BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(at)));
+            }
+            Check.True(nativeCleared.Contains(3155), "The skipped dungeon prerequisite must remain present without reselecting the character");
+            Check.True(character.Gameplay.Quests.Active.IsEmpty && character.Gameplay.Quests.Cleared.Count == 1,
+                "Projection must preserve the committed quest state");
         }
     }
 

@@ -39,7 +39,7 @@ internal static class EquipmentRepairTests
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
         yield return("Equipment repair exact batch payment UID guards rollback poison plan and reconnect",Storage);
-        yield return("Equipment repair real TCP23 and 217 single all replay rejection and SQL rollback",CommerceIntegrationTests.EquipmentRepairTcp);
+        yield return("Equipment repair real TCP23 single all replay rejection and SQL rollback",CommerceIntegrationTests.EquipmentRepairTcp);
     }
     public static IEnumerable<(string,Func<Task>)> FullCases()
     {yield return("Equipment repair actual PVF rusty katana price grade durability rate and Linus menu",Actual);}
@@ -53,9 +53,7 @@ internal static class EquipmentRepairTests
         Check.Bytes(Convert.FromHexString("01E8030000030C000000"),LocalEquipmentRepairPackets.Repaired(1000,3,12));
         foreach(string hex in new[]{"","00000000000000","030C00010000000000","010C000100000000"})
             Check.Throws<ProtocolException>(()=>LocalEquipmentRepairPackets.Read(Convert.FromHexString(hex)));
-        foreach(string hex in new[]{"012700","002600","01B101"})LocalEquipmentRepairPackets.ReadAll(Convert.FromHexString(hex));
-        foreach(string hex in new[]{"","0127","01270000"})
-            Check.Throws<ProtocolException>(()=>LocalEquipmentRepairPackets.ReadAll(Convert.FromHexString(hex)));
+        Check.True(LocalCommerceModule.Routes().All(route=>route.Key.Opcode!=217),"Packet overflow reports must never enter the repair transaction");
         var definition=new Catalog().FindRepair(20)!;
         Check.Equal(113u,LocalEquipmentRepairRules.Cost(definition,0));
         Check.Equal(88u,LocalEquipmentRepairRules.Cost(definition,10));

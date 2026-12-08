@@ -18,7 +18,8 @@ public static partial class LocalWisdomRules
         {
             if(entry.Dungeon!=Dungeon||entry.Difficulty!=definition.Difficulty||previous.Level<96||
                 previous.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12177)==0||
-                member.BeforeRun is not {Gate:Gate,Phase:LocalDungeonPhase.Selecting} selector||
+                member.BeforeRun is not {Phase:LocalDungeonPhase.Selecting} selector||!SupportedGate(selector.Gate)||
+                selector.Gate!=admitted.Gate||
                 selector.SharedPartyGeneration!=admitted.SharedPartyGeneration||!selector.Current(member.Expected)||
                 !selector.Permissions.Contains(Dungeon)||admitted.Phase!=LocalDungeonPhase.Loading||
                 member.Before.Receipts.ContainsKey(key)||!member.Assets.Receipts.TryGetValue(key,out var receipt)||

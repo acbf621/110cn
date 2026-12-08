@@ -208,7 +208,8 @@ internal static partial class WisdomTests
     }
 
     private sealed record ActivateWisdomBuff : SessionCommand;
-    private static async Task WisdomBuffEntry()
+    private static Task WisdomBuffEntry()=>WisdomBuffEntry(LocalWisdomRules.Gate);
+    private static async Task WisdomBuffEntry(int gate)
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var store=new SqliteStateStore(Path.Combine(Program.Work,"wisdom-buff-"+Guid.NewGuid().ToString("N")+".db"));
@@ -220,7 +221,7 @@ internal static partial class WisdomTests
             ResourceHash=new('A',64),DisableClearReward=true,
             WisdomReward=new(LocalWisdomRules.PotionPolicy,new('D',64),999999,0,null){PillarRewards=true}
         };
-        await using var owner=new GameSession(8,new EntryExecutor(store,definition,false,false));
+        await using var owner=new GameSession(8,new EntryExecutor(store,definition,false,false,gate));
         foreach(var command in new SessionCommand[]{new LocalLoginCommand(),new LocalListCommand(),new LocalCreateCommand(0,"BUFFCHECK"),
             new LocalSelectCommand(0),new LocalTownSyncCommand(),new LocalTownSyncCommand(),new ActivateWisdomBuff(),
             new LocalDungeonSelectCommand(0)})
@@ -248,7 +249,7 @@ internal static partial class WisdomTests
         var cold=await store.ReadLocalEntryAsync(owner.Id,account.Epoch,deadline.Token);
         Check.Equal((byte)4,LocalWisdomBuffPotionRules.Remaining(cold.Selected!.Gameplay,DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
     }
-    private static async Task AdmissionFeedbackTcp(bool limited)
+    private static async Task AdmissionFeedbackTcp(bool limited,int gate=LocalWisdomRules.Gate)
     {
         foreach(byte difficulty in new byte[]{0,1})
         {
@@ -261,7 +262,7 @@ internal static partial class WisdomTests
                     RoomFatigueCost=0,ResourceHash=new('A',64),DisableClearReward=true,
                     WisdomMaterials=limited?[new(10312874,new('C',64)),new(490018956,new('C',64)),new(490705624,new('C',64))]:default,
                     WisdomReward=new(CurrentEquipmentPolicy,new('D',64),999999,0,null){PillarRewards=true}};
-            await using var owner=new GameSession(8,new EntryExecutor(store,definition,false,false));
+            await using var owner=new GameSession(8,new EntryExecutor(store,definition,false,false,gate));
             foreach(var command in new SessionCommand[]{new LocalLoginCommand(),new LocalListCommand(),new LocalCreateCommand(0,"ENTRYCHECK"),
                 new LocalSelectCommand(0),new LocalTownSyncCommand(),new LocalTownSyncCommand()})
                 await owner.SubmitAsync(command,deadline.Token);
@@ -274,7 +275,8 @@ internal static partial class WisdomTests
             await LocalEntryTests.Send(socket,15,new byte[4],10);
             Check.Bytes([1],(await LocalEntryTests.ReadExpected(socket,1,15,10)).Body);
             foreach(ushort op in new ushort[]{36,5})await LocalEntryTests.ReadExpected(socket,0,op,10);
-            Check.Bytes([0,0,0,0],(await LocalEntryTests.ReadExpected(socket,0,2086,10)).Body);
+            if(gate==LocalWatcherRules.Gate)
+                Check.Bytes([0,0,0,0],(await LocalEntryTests.ReadExpected(socket,0,2086,10)).Body);
             await LocalEntryTests.ReadExpected(socket,0,27,10);
             byte[] body=Convert.FromHexString(difficulty==0?"97E1F5050000000100FFFF00000000000000000000":"97E1F5050100000100FFFF00000000000000000000");
             // Independent text/length expectation; do not reuse the notice builder.
@@ -306,7 +308,8 @@ internal static partial class WisdomTests
             await LocalEntryTests.Send(socket,15,new byte[4],18);
             await LocalEntryTests.ReadExpected(socket,1,15,18);
             foreach(ushort op in new ushort[]{36,5})await LocalEntryTests.ReadExpected(socket,0,op,18);
-            Check.Bytes([0,0,0,0],(await LocalEntryTests.ReadExpected(socket,0,2086,18)).Body);
+            if(gate==LocalWatcherRules.Gate)
+                Check.Bytes([0,0,0,0],(await LocalEntryTests.ReadExpected(socket,0,2086,18)).Body);
             await LocalEntryTests.ReadExpected(socket,0,27,18);
             await LocalEntryTests.Send(socket,15,target,21);
             Check.Bytes([1],(await LocalEntryTests.ReadExpected(socket,1,15,21)).Body);
@@ -361,13 +364,13 @@ internal static partial class WisdomTests
         public LocalCharacterTemplate? Get(byte job)=>new LocalEntryTests.SyntheticTemplates().Get(job) is {} template
             ?template with {Gameplay=new([],new(0,13,0,0,156,156,0,100,80),LocalQuestState.Empty,true)}:null;
     }
-    private sealed class EntryExecutor(ILocalEntryStore entryStore,ILocalAssetsStore store,LocalDungeonDefinition definition,bool gm,bool unavailable) : ICommandExecutor
+    private sealed class EntryExecutor(ILocalEntryStore entryStore,ILocalAssetsStore store,LocalDungeonDefinition definition,bool gm,bool unavailable,int gate=LocalWisdomRules.Gate) : ICommandExecutor
     {
-        public EntryExecutor(SqliteStateStore store,LocalDungeonDefinition definition,bool gm,bool unavailable)
-            :this(store,store,definition,gm,unavailable){}
+        public EntryExecutor(SqliteStateStore store,LocalDungeonDefinition definition,bool gm,bool unavailable,int gate=LocalWisdomRules.Gate)
+            :this(store,store,definition,gm,unavailable,gate){}
         private readonly ICommandExecutor inner=new LocalGmExecutor(store,new LocalGameplayRulesTests.QuestCatalog([]),_=>null,new LocalGmPolicy(["local"]),new LocalDungeonSettlementExecutor(entryStore,store,new LocalDungeonCombatExecutor(store,new LocalGameplayRulesTests.QuestCatalog([]),
-            new LocalGameplayRulesTests.ProgressionCatalog(),new WisdomExperience(),new LocalRevivalExecutor(store,new LocalDungeonExecutor(entryStore,new WisdomTowns(),unavailable?new UnavailableWisdomDungeon():new WisdomDungeon(definition),
-            new LocalAssetsExecutor(store,new LocalEntryExecutor(entryStore,new EntryTemplates(),new WisdomTowns())),store,clientDelegatedCombat:true)),true,new EntryPillarDrops())));
+            new LocalGameplayRulesTests.ProgressionCatalog(),new WisdomExperience(),new LocalRevivalExecutor(store,new LocalDungeonExecutor(entryStore,new WisdomTowns(gate),unavailable?new UnavailableWisdomDungeon():new WisdomDungeon(definition,gate),
+            new LocalAssetsExecutor(store,new LocalEntryExecutor(entryStore,new EntryTemplates(),new WisdomTowns(gate))),store,clientDelegatedCombat:true)),true,new EntryPillarDrops())));
         public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
         {
             // Independent authorized-GM fixture: production authorization remains

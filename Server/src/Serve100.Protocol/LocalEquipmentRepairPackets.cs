@@ -11,9 +11,5 @@ public static class LocalEquipmentRepairPackets
         if(request.List is not (0 or 3))throw new ProtocolException("Equipment repair inventory is unsupported");
         return request;
     }
-    public static void ReadAll(ReadOnlySpan<byte> body)
-    {
-        if(body.Length!=3)throw new ProtocolException("Native full equipment repair requires all three bytes");
-    }
     public static byte[] Repaired(uint gold,byte list,ushort slot)=>new PacketWriter().U8(1).U32(gold).U8(list).U16(slot).U16(0).Bytes();
 }

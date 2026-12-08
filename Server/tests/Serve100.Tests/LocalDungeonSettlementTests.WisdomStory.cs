@@ -28,7 +28,8 @@ internal static partial class LocalDungeonSettlementTests
         var end=new LocalDungeonRoom(2,0,100000485,[new(109011083,135,0)],4)
             {CinematicLayer=new(2,0,100000656,[new(107002770,135,3){Dummy=true}],0)};
         var definition=new LocalDungeonDefinition(100000197,96,0,2,0,start){Rooms=[start,middle,end],
-            QuestConnections=ImmutableHashSet.Create((ushort)12176),DisableDrops=true,ResourceHash=new('A',64),BasisLevel=135};
+            QuestConnections=ImmutableHashSet.Create((ushort)12176),DisableDrops=true,ResourceHash=new('A',64),BasisLevel=135,
+            Client110RelaxedStory=true};
         return (definition,quests);
     }
     private static async Task<Fixture> WisdomStorySeed(LocalDungeonDefinition definition,ILocalQuestCatalog quests,Guid? owner=null)
@@ -68,6 +69,10 @@ internal static partial class LocalDungeonSettlementTests
             if(room.X==2&&deferred)
             {
                 var before=f.Assets.Revision;
+                // The 110CN relaxed-story flag must not mint a move-only clear
+                // that strands the separate terminal without its battle death.
+                Check.Equal(LocalDungeonStatus.Rejected,(await Navigate(new LocalDungeonMoveCommand(1,0))).Result);
+                Check.Equal(before,f.Assets.Revision);Check.True(!f.Run.ClearedRooms.Contains((2,0)));
                 Check.Equal(LocalDungeonStatus.LayerDeferred,(await Navigate(new LocalDungeonMoveCommand(2,0){Layer=true,Sequence=21})).Result);
                 Check.True(!(await Navigate(new LocalDungeonMoveCommand(2,0){Layer=true,Sequence=20})).Apply);
                 Check.Equal((ushort)21,f.Run.PendingWisdomLayer!.Sequence);

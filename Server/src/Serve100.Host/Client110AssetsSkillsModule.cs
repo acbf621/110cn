@@ -169,6 +169,13 @@ public static class Client110AssetsSkillsModule
                 character = initOutcome.Account.Selected ?? character;
             }
 
+            var recovered = await context.Session.SubmitAsync(new LocalAutomaticAwakeningRecoverCommand(), token);
+            if (recovered.Outcome is not LocalGameplayOutcome { Result: LocalGameplayStatus.Initialized or LocalGameplayStatus.Unchanged } recovery)
+                throw new ProtocolException("110CN selected character automatic awakening recovery failed");
+            character = recovery.Account.Selected ?? character;
+            if (recovery.Result == LocalGameplayStatus.Initialized)
+                preProjectedSkills = false;
+
             if (!preProjectedSkills)
                 await ProjectSkillsAsync(context, packet.Sequence, character, token);
 

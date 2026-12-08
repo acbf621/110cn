@@ -60,6 +60,8 @@ public static partial class Client110DungeonModule
         }
         if (quests is not null)
         {
+            if(!LocalQuestNpcProjection.SuppressedQuests(character).IsEmpty)
+                notices.Add((Client110QuestPackets.ActiveQuestsOpcode,Client110QuestPackets.ActiveQuests([])));
             notices.Add((Client110QuestPackets.ActiveQuestsOpcode, BuildActiveQuestsN561(character, assets, quests, inDungeon: false)));
             if (character.Level > 0 && character.Gameplay.Initialized)
             {
@@ -85,7 +87,10 @@ public static partial class Client110DungeonModule
             if (result.Outcome is "LocalEntryTownAreaReplay" or "LocalEntryRoomReturnReplay")
             {
                 if (quests is not null)
+                {
+                    await Client110QuestNpcProjection.SceneChangedAsync(context,before,packet.Sequence,quests,unlockSpecialChannelQuests,token);
                     await Client110QuestTownArrival.ProjectAsync(context, before, packet.Sequence, quests, token);
+                }
                 return result;
             }
 
@@ -100,7 +105,10 @@ public static partial class Client110DungeonModule
             await EnsureTownRecoveryConfirmedAsync(context, packet.Sequence, quests, token, trigger, unlockSpecialChannelQuests);
             if (quests is not null && result.Outcome is "LocalEntryPositionSaved" or "LocalEntryMotionSaved"
                 or "LocalEntryTownAreaChanged" or "LocalEntryRoomReturned")
+            {
+                await Client110QuestNpcProjection.SceneChangedAsync(context,before,packet.Sequence,quests,unlockSpecialChannelQuests,token);
                 await Client110QuestTownArrival.ProjectAsync(context, before, packet.Sequence, quests, token);
+            }
             return result;
         }
     }

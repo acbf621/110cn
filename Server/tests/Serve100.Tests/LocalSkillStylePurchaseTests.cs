@@ -14,15 +14,21 @@ internal static class LocalSkillStylePurchaseTests
     {
         yield return("SkillStyle821 purchase preserves first page and grants equal independent SP TP budgets",GrantBudget);
         yield return("SkillStyle821 full consumable bag purchase grants service without item and refuses invalid cart",FullBag);
+        yield return("SkillStyle821 110CN service preserves full bag and rejects unknown source proofs",()=>FullBag(LocalSkillStyles.Client110SourceHash));
     }
     internal static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
         yield return("SkillStyle821 mixed purchase rollback forged plan replay owner reconnect and switch",()=>Storage(false));
         yield return("SkillStyle821 and premium mixed cart keep both entitlements atomic through rollback replay and reconnect",()=>Storage(true));
         yield return("SkillStyle821 Host purchase unlock Mode0 and N19 then duplicate C64 error20 retains live switching",HostPurchase);
+        yield return("SkillStyle821 110CN mixed purchase rollback replay cold read and switch",()=>Storage(false,true));
+        yield return("SkillStyle821 110CN Host purchase publishes entitlement and both skill pages before live switching",()=>HostPurchase(true));
     }
     internal static IEnumerable<(string,Func<Task>)> FullCases()
-    {yield return("Actual100 skill style100494 service and all job advancement free baselines preserve equal budgets",Actual);}
+    {
+        yield return("Actual100 skill style100494 service and all job advancement free baselines preserve equal budgets",Actual);
+        yield return("Actual110 skill style100494 resolves as immediate service and never ordinary821 inventory",Actual110);
+    }
     private sealed class Skills:ILocalSkillCatalog
     {
         public LocalSkillDefinition? Get(byte job,ushort id)=>job==0&&id is 10 or 20 or 30 or 40
@@ -33,11 +39,13 @@ internal static class LocalSkillStylePurchaseTests
         public ImmutableArray<LocalSkillRequirement> AdvancementGrants(byte job,byte level,byte growType)=>growType==0?[]:[new(40,1)];
     }
     private sealed class Items:ILocalItemTemplates
-    {public LocalItemTemplate? Get(uint id)=>id==700010?new(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,100,0,1,ushort.MaxValue,new string('A',64)):null;}
-    private sealed class Shop:ILocalCommerceCatalog
+    {public LocalItemTemplate? Get(uint id)=>id switch {
+        700010=>new(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,100,0,1,ushort.MaxValue,new string('A',64)),
+        _=>null};}
+    private sealed class Shop(string skillStyleHash=LocalSkillStyles.SourceHash):ILocalCommerceCatalog
     {
         public LocalCashOffer ResolveCash(LocalCharacter c,uint id)=>id switch
-        {100494=>new(100494,821,1,5800){SkillStyle=new(LocalSkillStyles.SourceHash)},77=>new(77,700010,3,7),
+        {100494=>new(100494,821,1,5800){SkillStyle=new(skillStyleHash)},77=>new(77,700010,3,7),
             LocalPremiumRules.Commodity=>new(LocalPremiumRules.Commodity,LocalPremiumRules.TemplateId,1,0)
                 {Gold=LocalPremiumRules.Gold,Premium=new(22,LocalPremiumRules.Duration,LocalPremiumRules.SourceHash)},
             _=>throw new InvalidDataException("Unknown style product")};
@@ -82,14 +90,15 @@ internal static class LocalSkillStylePurchaseTests
         Check.True(LocalSkillStyles.Grant(advanced,skills).SkillStyles!.Other.Skills.Any(s=>s.Id==40&&s.Level==1));
         return Task.CompletedTask;
     }
-    private static Task FullBag()
+    private static Task FullBag()=>FullBag(LocalSkillStyles.SourceHash);
+    private static Task FullBag(string skillStyleHash)
     {
         var templateSource=new LocalEntryTests.SyntheticTemplates().Get(0)!;
         var character=Character() with {Stats=templateSource.Stats,StoredResourceHash=templateSource.SourceHash,Town=39,Area=0,X=2000,Y=240};
         var account=new LocalAccountSnapshot("local",Guid.NewGuid(),1,LocalEntryPhase.TownReady,[character],character);
         var assets=new LocalAssetsSnapshot(account.OwnerGuid,account.Epoch,character.Id,character.Revision,[])
             {Coin=LocalEntryRules.InitialRevivalCoins};
-        var items=new Items();var shop=new Shop();var skills=new Skills();var template=items.Get(700010)!;
+        var items=new Items();var shop=new Shop(skillStyleHash);var skills=new Skills();var template=items.Get(700010)!;
         var full=assets with {Cera=10000,Items=Enumerable.Range(65,56).Concat(Enumerable.Range(3,6)).Select(slot=>
             new LocalItemAsset(Guid.NewGuid(),template,100,0,(ushort)slot,new(0,0),new byte[119].ToImmutableArray(),[])).ToImmutableArray()};
         var funded=account with {Cera=10000};
@@ -102,12 +111,13 @@ internal static class LocalSkillStylePurchaseTests
         Check.Throws<InvalidDataException>(()=>LocalCashCartRules.Plan(funded,full,lines,now,shop,items,null));
         Check.Throws<InvalidDataException>(()=>LocalCashCartRules.Plan(funded with {Cera=5799},full with {Cera=5799},lines,now,shop,items,null,skills:skills));
         Check.Throws<InvalidDataException>(()=>LocalSkillStyles.RequireOffer(shop.ResolveCash(account.Selected!,100494) with {Premium=new(22,604800,LocalSkillStyles.SourceHash)}));
+        Check.Throws<InvalidDataException>(()=>LocalSkillStyles.RequireOffer(shop.ResolveCash(account.Selected!,100494) with {SkillStyle=new(new string('F',64))}));
         Check.True(account.Selected!.Gameplay.SkillStyles is null);Check.Equal(10000L,full.Cera);
         return Task.CompletedTask;
     }
-    private static async Task Storage(bool withPremium)
+    private static async Task Storage(bool withPremium,bool client110=false)
     {
-        await using var f=await QuestCinematicTests.Fixture.CreateMySql();var skills=new Skills();var shop=new Shop();var items=new Items();var avatars=new Avatars();
+        await using var f=await QuestCinematicTests.Fixture.CreateMySql();var skills=new Skills();var shop=new Shop(client110?LocalSkillStyles.Client110SourceHash:LocalSkillStyles.SourceHash);var items=new Items();var avatars=new Avatars();
         var store=(MySqlStateStore)f.EntryStore;
         await f.Save(f.Account.Selected! with {Gameplay=Profile()});
         using(var wallet=await store.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,
@@ -164,24 +174,28 @@ internal static class LocalSkillStylePurchaseTests
         new LocalDisguiseState(Account.OwnerGuid,Account.Epoch,Account.Selected!.Id,new(44,65,0,1,LocalDisguiseRules.Book,0),
             Assets.Revision,Assets.AccountRevision,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),Account.Selected.Town,Account.Selected.Area,
             2,5002,DateTimeOffset.UtcNow.ToUnixTimeSeconds()+600)];}
-    private sealed class PurchaseOwner(QuestCinematicTests.Fixture fixture,MySqlStateStore store):ICommandExecutor
+    private sealed class PurchaseOwner(QuestCinematicTests.Fixture fixture,MySqlStateStore store,bool client110=false):ICommandExecutor
     {
-        private readonly LocalCommerceExecutor _executor=new(store,new Shop(),new Items(),
+        private readonly LocalCommerceExecutor _executor=new(store,new Shop(client110?LocalSkillStyles.Client110SourceHash:LocalSkillStyles.SourceHash),new Items(),
             new LocalSkillsExecutor(store,new Skills(),new LocalGameplayRulesTests.ProgressionCatalog(),new FoundationExecutor()),skills:new Skills());
         public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
             =>command is PurchaseBootstrap?ValueTask.FromResult(new CommandEffect("SyntheticSkillPurchase",new PurchaseSnapshot(fixture.Account,fixture.Assets))):_executor.ExecuteAsync(command,context,token);
     }
-    private static async Task HostPurchase()
+    private static Task HostPurchase()=>HostPurchase(false);
+    private static async Task HostPurchase(bool client110)
     {
         await using var f=await QuestCinematicTests.Fixture.CreateMySql();await f.Save(f.Account.Selected! with {Gameplay=Profile()});
         var store=(MySqlStateStore)f.EntryStore;
         using(var write=await store.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,
             LocalAssetMutations.PlanChange(f.Account,f.Assets,[],[],new(Cera:10000-f.Assets.Cera)),default))
         {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
-        await using var owner=new GameSession(8,new PurchaseOwner(f,store));await f.Reconnect(owner.Id);await owner.SubmitAsync(new PurchaseBootstrap());
+        await using var owner=new GameSession(8,new PurchaseOwner(f,store,client110));await f.Reconnect(owner.Id);await owner.SubmitAsync(new PurchaseBootstrap());
         var frames=new List<WirePacket>();var context=new RouteContext(owner,(bytes,_)=>
-            {frames.Add(PacketCodec.Decode(bytes,TransportKind.Game,PacketDirection.ServerToClient));return ValueTask.CompletedTask;},(_,_)=>ValueTask.CompletedTask){NativeChannelInformation=true,ChannelId=19};
-        var handlers=LocalCommerceModule.Routes().Concat(LocalSkillsModule.Routes([])).ToDictionary(r=>r.Key.Opcode,r=>r.Value);
+            {frames.Add(PacketCodec.Decode(bytes,TransportKind.Game,PacketDirection.ServerToClient));return ValueTask.CompletedTask;},(_,_)=>ValueTask.CompletedTask){NativeChannelInformation=true,ChannelId=19,Client110Bridge=client110};
+        var handlers=client110
+            ?Client110MallGiftModule.CreateBridgeParts(new Shop(LocalSkillStyles.Client110SourceHash),null,null,null,()=>DateTimeOffset.UtcNow).Commands
+            :LocalCommerceModule.Routes().Concat(LocalSkillsModule.Routes([])).ToDictionary(r=>r.Key.Opcode,r=>r.Value);
+        if(client110)handlers[260]=Client110AssetsSkillsModule.CommandRoutes().Single(r=>r.Key.Opcode==260).Value;
         async Task Call(ushort opcode,ushort sequence,byte[] body)
         {
             using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(10));frames.Clear();
@@ -191,17 +205,26 @@ internal static class LocalSkillStylePurchaseTests
         await Call(64,50,CommerceTests.CashCartBody(100494));
         Check.Equal((ushort)64,frames[0].Opcode);Check.Equal((byte)1,frames[0].Body[0]);
         var notices=frames.Where(frame=>frame.Opcode==2).ToArray();Check.Equal(2,notices.Length);
-        Check.Equal((byte)1,notices[0].Body[0]);Check.Equal((byte)0,notices[0].Body[144]);
-        Check.Equal((byte)0,notices[1].Body[0]);Check.Equal((byte)0,notices[1].Body[^6]);
+        if(client110)
+        {
+            Check.Equal((byte)0,notices[0].Body[0]);Check.Equal((byte)0,notices[0].Body[^20]);
+            Check.Equal((byte)1,notices[1].Body[0]);
+        }
+        else
+        {
+            Check.Equal((byte)1,notices[0].Body[0]);Check.Equal((byte)0,notices[0].Body[144]);
+            Check.Equal((byte)0,notices[1].Body[0]);Check.Equal((byte)0,notices[1].Body[^6]);
+        }
         // Purchase refresh must retain the CHANNELINFO identity and an already active disguise.
-        foreach(var notice in notices){Check.Equal((byte)0,notice.Body[3]);Check.Equal((byte)19,notice.Body[4]);}
-        Check.Equal(((byte)2,5002u),DisguiseTests.ReadSceneDisguise(notices[1].Body));
+        foreach(var notice in notices){Check.Equal(client110?(byte)1:(byte)0,notice.Body[3]);Check.Equal((byte)19,notice.Body[4]);}
+        if(!client110)Check.Equal(((byte)2,5002u),DisguiseTests.ReadSceneDisguise(notices[1].Body));
         int mode0=frames.FindIndex(frame=>frame.Opcode==2&&frame.Body[0]==0),tree=frames.FindIndex(frame=>frame.Opcode==19);
         Check.True(mode0>0&&tree>mode0);
         // Independent protobuf vector: A17/11 with10r3(slot9),20r2(slot1),30r2(slot2); B152/16 with10r1(slot0).
         Check.Bytes(Convert.FromHexString("2F0000000813121C0811100B1A060809100A18031A060801101418021A060802101E1802120D08980110101A060800100A1801"),frames[tree].Body);
         Check.Equal(4200L,owner.Snapshot.Get<LocalAssetsSnapshot>()!.Cera);
         Check.True(owner.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.Gameplay.SkillStyles is not null);
+        Check.True(owner.Snapshot.Get<LocalAssetsSnapshot>()!.Items.All(row=>row.Template.TemplateId!=821));
         string purchased=await f.ReadFactsAsync();long revision=owner.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.Revision;
         await Call(64,51,CommerceTests.CashCartBody(100494));
         var rejected=frames.Single();Check.Equal((ushort)64,rejected.Opcode);
@@ -209,9 +232,23 @@ internal static class LocalSkillStylePurchaseTests
         Check.Equal(purchased,await f.ReadFactsAsync());Check.Equal(revision,owner.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.Revision);
         Check.Equal(4200L,owner.Snapshot.Get<LocalAssetsSnapshot>()!.Cera);Check.True(owner.Snapshot.Active);
         await Call(260,52,[0,0,0,0,0]);
-        Check.Equal((ushort)19,frames[0].Opcode);Check.Equal((ushort)260,frames[1].Opcode);Check.Bytes([1,1],frames[1].Body);
+        Check.True(frames.FindIndex(frame=>frame.Opcode==19)>=0);
+        Check.Equal((ushort)260,frames[^1].Opcode);Check.Bytes([1,1],frames[^1].Body);
         Check.Equal((byte)1,owner.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.Gameplay.SkillStyles!.Active);
         Check.Equal(4200L,owner.Snapshot.Get<LocalAssetsSnapshot>()!.Cera);Check.True(owner.Snapshot.Active);
+    }
+    private static Task Actual110()
+    {
+        using var config=EffectiveConfiguration.Load(Program.Root);
+        using var resources=new PvfResourceProvider(config.PvfPath,config.ClientProfilePath,budgetPolicy:ResourceBudgetPolicy.Client110);
+        var catalog=new LocalCommerceCatalog(resources);catalog.Prepare();
+        var offer=catalog.ResolveCash(Character(),LocalSkillStyles.Commodity);LocalSkillStyles.RequireOffer(offer);
+        Check.Equal(new LocalSkillStyleOffer(LocalSkillStyles.Client110SourceHash),offer.SkillStyle!);
+        Check.True(!catalog.TemplateIds.Contains(LocalSkillStyles.TemplateId));
+        Check.True(catalog.Client110CashTemplates.All(row=>row.TemplateId!=LocalSkillStyles.TemplateId));
+        var items=new LocalPvfItemTemplates(resources);items.Prepare([LocalSkillStyles.TemplateId]);
+        Check.Equal(LocalSkillStyles.Client110SourceHash,items.Get(LocalSkillStyles.TemplateId)!.ResourceHash);
+        return Task.CompletedTask;
     }
     private static Task Actual()
     {

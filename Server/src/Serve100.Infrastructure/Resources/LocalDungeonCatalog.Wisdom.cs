@@ -8,6 +8,13 @@ namespace Serve100.Infrastructure.Resources;
 
 public sealed partial class LocalDungeonCatalog
 {
+    private static bool WisdomGate(Snapshot snapshot,int gate)=>gate==LocalWisdomRules.Gate
+        ||gate==LocalWisdomRules.Client110Gate&&snapshot.Client110WisdomGate;
+    internal static bool Client110WisdomSelector(string text)
+    {
+        var rows=ParseSkySelector(text,true).Where(row=>row.Dungeon==LocalWisdomRules.Dungeon).ToArray();
+        return rows is [{Quest:12177,InProgress:false,ExplicitClear:true}];
+    }
     private static bool WisdomAllowed(LocalCharacter character)=>character.Gameplay.Initialized&&character.Level>=96
         &&character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12177)!=0;
     internal static ImmutableArray<LocalDungeonDefinition> BuildWisdom(string world,string dungeon,string hell,

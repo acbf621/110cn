@@ -19,6 +19,7 @@ internal static partial class TownRouteCatalogTests
         yield return ("Town catalog synthetic high towns and areas preserve directed edges and legal signed exit rectangles", DirectedCatalog);
         yield return ("Town catalog area permissions preserve zero levels completed AND OR and forbidden quests", AreaQualifications);
         yield return ("Town catalog ordinary route AND OR close and unsupported conditions never grant unqualified roads", RouteQualifications);
+        yield return ("110CN Chester bare level-acc condition closes only its prior road and preserves Sanctuary entry", ChesterSanctuaryRoadBoundary);
         yield return ("Town catalog login uses shared room from valid areas while ordinary room roads require their declared source", SharedRoom);
         yield return ("Town login regional exit missing ambiguous and locked anchors use the qualified resource default", LoginReturns);
         yield return ("Town catalog missing maps unknown destinations and conflicting roads remain isolated gaps", CatalogIsolation);

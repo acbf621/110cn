@@ -29,6 +29,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         public ImmutableArray<FarmingBranch> Farming {get;init;}=[];
         public ImmutableDictionary<uint,LocalDungeonDefinition> Training {get;init;}=ImmutableDictionary<uint,LocalDungeonDefinition>.Empty;
         public ImmutableArray<LocalDungeonDefinition> Wisdom {get;init;}=[];
+        public bool Client110WisdomGate {get;init;}
         public ImmutableArray<LocalDungeonDefinition> StormLane {get;init;}=[];
         public ImmutableArray<LocalDungeonDefinition> OperationHope {get;init;}=[];
         public ImmutableArray<LocalDungeonDefinition> Ruby {get;init;}=[];
@@ -175,7 +176,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         ids.AddRange(snapshot.Farming.Where(row=>row.Gate==gate&&FarmingAllowed(row,character)).Select(row=>row.Dungeon.Id));
         if(gate==WatcherGate&&!snapshot.Watcher.IsEmpty&&WatcherAllowed(character))ids.AddRange(snapshot.Watcher.Select(d=>d.Id));
         if(gate==WatcherGate&&snapshot.WatcherStory is {} watcherStory&&WatcherStoryAllowed(watcherStory,character))ids.Add(WatcherStoryDungeon);
-        if(gate==LocalWisdomRules.Gate&&!snapshot.Wisdom.IsEmpty&&WisdomAllowed(character))ids.Add(LocalWisdomRules.Dungeon);
+        if(WisdomGate(snapshot,gate)&&!snapshot.Wisdom.IsEmpty&&WisdomAllowed(character))ids.Add(LocalWisdomRules.Dungeon);
         if(gate==LocalStormLaneRules.Gate&&LocalStormLaneRules.Allowed(character))ids.AddRange(snapshot.StormLane.Select(row=>row.Id));
         if(gate==LocalRubyCurse.Gate&&LocalRubyCurse.Allowed(character))ids.AddRange(snapshot.Ruby.Select(row=>row.Id));
         if(gate==LocalAbaddonRules.Gate)ids.AddRange(snapshot.Abaddon.Where(row=>LocalAbaddonRules.Allowed(character,row.Id)).Select(row=>row.Id));
@@ -269,7 +270,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         if(LocalStormLaneRules.Supported(id))
             return gate==LocalStormLaneRules.Gate&&LocalStormLaneRules.Allowed(character)&&difficulty==4
                 ?Current().StormLane.SingleOrDefault(row=>row.Id==id):null;
-        if(id==LocalWisdomRules.Dungeon&&gate==LocalWisdomRules.Gate)
+        if(id==LocalWisdomRules.Dungeon&&WisdomGate(Current(),gate))
             return challengeStage==0?WisdomForCharacter(gate,character,difficulty,seed,false,false):null;
         var farmingRows=Current().Farming.Where(row=>row.Gate==gate&&row.Dungeon.Id==id).ToArray();
         if(farmingRows.Length!=0)
@@ -339,7 +340,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
 
     private LocalDungeonDefinition? WisdomForCharacter(int gate,LocalCharacter character,byte difficulty,uint seed,bool party,bool potionBoost)
     {
-        if(gate!=LocalWisdomRules.Gate||!WisdomAllowed(character)||difficulty>1||wisdomEquipment is null||party&&potionBoost)return null;
+        if(!WisdomGate(Current(),gate)||!WisdomAllowed(character)||difficulty>1||wisdomEquipment is null||party&&potionBoost)return null;
         var definitions=Current().Wisdom;
         if(definitions.IsEmpty)return null;
         var reward=party?wisdomEquipment.PlanForMember(seed,character.Id):wisdomEquipment.Plan(seed,potionBoost);
@@ -477,6 +478,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 else farming=farming.AddRange(BuildBlackPurgatoryDaily(worlds,dungeons,maps,monsters,farmingAics!));
             }
             ImmutableArray<LocalDungeonDefinition> wisdom=[];
+            bool client110WisdomGate=false;
             if(wisdomEquipment is not null)
             {
                 ImmutableArray<LocalDungeonDefinition> LoadWisdom()
@@ -494,6 +496,11 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 }
                 if(isClient110){try{wisdom=LoadWisdom();}catch(InvalidDataException){}}
                 else wisdom=LoadWisdom();
+                if(isClient110&&!wisdom.IsEmpty&&worlds.Entries.TryGetValue(LocalWisdomRules.Client110Gate,out string? wisdomGatePath))
+                {
+                    try{client110WisdomGate=Client110WisdomSelector(resources.ReadText(wisdomGatePath,scriptBudget));}
+                    catch(InvalidDataException){}
+                }
             }
             ImmutableArray<LocalDungeonDefinition> storm=[];
             if(quests is not null)
@@ -600,7 +607,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
             farming=farming.Select(row=>row with {Dungeon=cinematics.Bind(row.Dungeon)}).ToImmutableArray();
             foreach(uint id in training.Keys.ToArray())training[id]=cinematics.Bind(training[id]);
             _snapshot=new(result.ToImmutable(),sky){PassOrdinary=ordinary.ToImmutable(),Mainline=mainline,Advancement=advancement,DailyTournament=dailyTournament,Farming=farming,
-                Training=training.ToImmutable(),Wisdom=wisdom,StormLane=storm,OperationHope=hope,Ruby=ruby,Abaddon=abaddon,Watcher=watcher.Normal,WatcherStory=watcher.Story,BakalRaid=bakalRaid,LegionPreBakal=legionPreBakal,AdvancedDungeons=advancedDungeons,NightmareCloister=nightmareCloister,GaeBolgF4Phase4=gaeBolgF4Phase4,ArbitratorVariants=arbitratorVariants,Client110NormalDungeons=client110NormalDungeons};return _snapshot;
+                Training=training.ToImmutable(),Wisdom=wisdom,Client110WisdomGate=client110WisdomGate,StormLane=storm,OperationHope=hope,Ruby=ruby,Abaddon=abaddon,Watcher=watcher.Normal,WatcherStory=watcher.Story,BakalRaid=bakalRaid,LegionPreBakal=legionPreBakal,AdvancedDungeons=advancedDungeons,NightmareCloister=nightmareCloister,GaeBolgF4Phase4=gaeBolgF4Phase4,ArbitratorVariants=arbitratorVariants,Client110NormalDungeons=client110NormalDungeons};return _snapshot;
         }
     }
     internal static ImmutableArray<SelectorRow> ParseSkySelector(string text)=>ParseSkySelector(text,false);

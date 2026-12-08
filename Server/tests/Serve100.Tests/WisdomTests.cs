@@ -9,6 +9,9 @@ internal static partial class WisdomTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN Wisdom gate350 binds only the cleared12177 selector row",Client110WisdomGateBinding);
+        yield return("110CN Wisdom gate350 preflight missing stones funding admission and replay",()=>AdmissionFeedbackTcp(false,LocalWisdomRules.Client110Gate));
+        yield return("110CN Wisdom gate350 potion charge commits once with entry and replay",()=>WisdomBuffEntry(LocalWisdomRules.Client110Gate));
         yield return("Wisdom checkpoint capture preserves unchanged facts and discards stale ordinary state",CheckpointCapture);
         yield return("Wisdom admitted ordinary dead spawn native statistics replay preserves first reward and receipt",OrdinaryDeathStatistics);
         yield return("Wisdom party shares room barrier and ordered pillar clearance while keeping each member's loot",PartyPillar);
@@ -21,6 +24,16 @@ internal static partial class WisdomTests
         yield return("Wisdom buff solo entry consumes one charge with ticket transaction and replay",WisdomBuffEntry);
         yield return("Wisdom limited guide stones TCP preflight funding admission and replay",()=>AdmissionFeedbackTcp(true));
         yield return("Wisdom cleared TCP no-card result progresses once and all exit choices return",FinishFeedbackTcp);
+    }
+    private static Task Client110WisdomGateBinding()
+    {
+        const string world="[dungeon]\n100003305 [is clear quest] 21237 100000197 [in progress] 12176 100000151 [is clear quest] 12177\n[/dungeon]\n";
+        Check.True(LocalDungeonCatalog.Client110WisdomSelector(world));
+        foreach(string denied in new[]{world.Replace("[is clear quest] 12177","[in progress] 12177",StringComparison.Ordinal),
+            world.Replace("12177","12176",StringComparison.Ordinal),world.Replace("100000151","100000152",StringComparison.Ordinal),
+            world.Replace("[/dungeon]","100000151 [is clear quest] 12177\n[/dungeon]",StringComparison.Ordinal)})
+            Check.True(!LocalDungeonCatalog.Client110WisdomSelector(denied));
+        return Task.CompletedTask;
     }
     public static IEnumerable<(string,Func<Task>)> FullCases()
     {

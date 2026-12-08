@@ -30,10 +30,11 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
     {
         public ImmutableArray<ushort> Started { get; init; }=[];
         public ImmutableArray<ushort> ActiveAny { get; init; }=[];
+        public bool DeathValleyEpisode { get; init; }
         public byte? ForceLevelMin { get; init; }
         public static readonly Permission Empty = new(0, [], [], [], false);
         public bool Unconditional => !Blocked && All.IsEmpty && Any.IsEmpty && Except.IsEmpty && Started.IsEmpty && ActiveAny.IsEmpty;
-        public string Signature => $"{Level}:{Blocked}:{ForceLevelMin}:{string.Join(',', All)}:{string.Join(',', Any)}:{string.Join(',', Except)}:{string.Join(',', Started)}:{string.Join(',', ActiveAny)}";
+        public string Signature => $"{Level}:{Blocked}:{ForceLevelMin}:{string.Join(',', All)}:{string.Join(',', Any)}:{string.Join(',', Except)}:{string.Join(',', Started)}:{string.Join(',', ActiveAny)}:{DeathValleyEpisode}";
         public bool Allows(byte level, LocalCharacter? character, bool relaxedQuestGates = false)
         {
             if (Blocked) return false;
@@ -50,7 +51,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
                 || (relaxedQuestGates && !character.Gameplay.Quests.Active.ContainsKey(id));
             return All.All(QuestOk) && (Any.IsEmpty || Any.Any(QuestOk)) && !Except.Any(Cleared)
                 && Started.All(id=>Cleared(id) || character.Gameplay.Quests.Active.ContainsKey(id))
-                && (ActiveAny.IsEmpty || ActiveAny.Any(id=>character.Gameplay.Quests.Active.ContainsKey(id)));
+                && (ActiveAny.IsEmpty || ActiveAny.Any(id=>character.Gameplay.Quests.Active.ContainsKey(id))
+                    ||DeathValleyEpisode&&DeathValleyChapterCleared(character));
         }
     }
     private sealed record PhaseRule(string Kind, int Id, int Index);
@@ -518,6 +520,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         {
             Started = started.ToImmutableArray(),
             ActiveAny = activeAny.Distinct().Order().ToImmutableArray(),
+            DeathValleyEpisode = isClient110&&deathValleyEpisode&&!blocked,
             ForceLevelMin = forceLevelMin
         };
     }

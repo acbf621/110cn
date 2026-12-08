@@ -12,7 +12,7 @@ namespace Serve100.Tests;
 
 // Synthetic shop/resource facts and isolated SQLite. Clear/result qualification
 // is produced by the actual combat and settlement executors before commerce.
-internal static class DungeonCommerceTests
+internal static partial class DungeonCommerceTests
 {
     private static readonly string Hash=new('A',64);
     public static IEnumerable<(string,Func<Task>)> Cases()
@@ -26,6 +26,7 @@ internal static class DungeonCommerceTests
         yield return("Shared dungeon merchant trades debit only personal assets and require a current cleared shop",SharedShop);
         yield return("Solo one-click repair uses only the current loaded living room",SoloOneClickRepair);
         yield return("Delilah single and full repair debit damaged equipment in cleared merchant room",Repair);
+        yield return("110CN cleared Delilah disassembly preserves personal transaction rollback replay and shared-scene guards",DelilahDisassembly);
         yield return("Summoned Delilah buys, sells, repairs and answers shop queries after C44 commit in the authorized room",SummonedDelilah);
         yield return("Dungeon commerce actual SQLite buy sale immediate replay preserve run and settlement through return",Storage);
         yield return("Dungeon commerce actual SQL purchase and sale rollback preserve full assets and scene facts",Rollback);
@@ -165,7 +166,7 @@ internal static class DungeonCommerceTests
 
     }
     private static LocalCommerceCatalog Prepare(string role="`[simple shop]` 1000",string clearFlag="1",string boundNpc="1000",
-            string shopSuffix="",string productList="20",bool includeNpc=true,string? materialCost=null,string materialSuffix="")
+            string shopSuffix="",string productList="20",bool includeNpc=true,string? materialCost=null,string materialSuffix="",bool client110=false)
         {
             var texts=new Dictionary<string,string>
             {
@@ -196,7 +197,8 @@ internal static class DungeonCommerceTests
                 indices["stackable"]=new Dictionary<long,string>{{10,"stackable/catalog.stk"},{2600655,"stackable/materialproduct.stk"},
                     {2600656,"stackable/materialproduct.stk"},{3037,"stackable/payment.stk"},{3038,"stackable/payment.stk"}};
             }
-            var prepared=LocalCommerceCatalog.Parse(texts.ToDictionary(p=>p.Key,p=>p.Value.Replace("\n","\r\r\n")),indices);
+            var prepared=LocalCommerceCatalog.Parse(texts.ToDictionary(p=>p.Key,p=>p.Value.Replace("\n","\r\r\n")),indices,
+                client110?ResourceBudgetPolicy.Client110:ResourceBudgetPolicy.Default100);
             prepared.Prepare();return prepared;
     }
     private static async Task DynamicBossSale()
@@ -229,7 +231,7 @@ internal static class DungeonCommerceTests
             Check.Equal(LocalCommerceStatus.Replayed,(await f.Execute(request)).Result);
         }
     }
-    private sealed class Catalog(bool materials=false) : ILocalCommerceCatalog
+    private sealed class Catalog(bool materials=false,ILocalCommerceCatalog? disassemblyScene=null) : ILocalCommerceCatalog
     {
         public uint PlacedRepairMerchant(LocalDungeonRoom room)=>room.NpcTemplates.FirstOrDefault(npc=>npc is 100000610 or 1051);
         public int QuickRepairPercent=>150;
@@ -250,8 +252,14 @@ internal static class DungeonCommerceTests
         public LocalCashOffer ResolveCash(LocalCharacter character,uint commodity)=>new(commodity,10,1,7);
         public uint SalePrice(uint template)=>template switch {10=>2,20=>20,_=>throw new InvalidDataException("Synthetic sale price is absent")};
         public IReadOnlyDictionary<uint,uint> DisassemblyRewards(uint template,Random? random=null)=>new Dictionary<uint,uint>{{10,2}};
+        public void RequireDisassembly(LocalCharacter character,uint npc)
+        {
+            if(disassemblyScene is null)throw new InvalidDataException("Synthetic disassembly service is absent");
+            disassemblyScene.RequireDisassembly(character,npc);
+        }
         public void RequireDungeonShop(LocalCharacter character,LocalDungeonDefinition dungeon,LocalDungeonRoom room,uint npc,uint shop)
         {
+            if(disassemblyScene is not null){disassemblyScene.RequireDungeonShop(character,dungeon,room,npc,shop);return;}
             if(dungeon.Id!=6 || dungeon.ResourceHash!=Hash || !LocalDungeonNavigation.OrderedRooms(dungeon).Contains(room)
                 || !room.NpcTemplates.Contains(npc) || npc!=1000 || shop!=1000)
                 throw new InvalidDataException("Synthetic dungeon NPC/shop binding is absent");

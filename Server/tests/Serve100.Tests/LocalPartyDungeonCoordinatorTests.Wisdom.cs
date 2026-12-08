@@ -11,13 +11,13 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         id==WisdomFixturePass?(ushort)65:(ushort)121,id==WisdomFixturePass?(ushort)120:(ushort)176,
         ushort.MaxValue,999999,0,1,ushort.MaxValue,new('C',64)){WeaponQualification=LocalWeaponQualification.None};
 
-    internal sealed class PartyWisdomTowns : ILocalTownRoutes
+    internal sealed class PartyWisdomTowns(int gate=LocalWisdomRules.Gate) : ILocalTownRoutes
     {
         public bool IsRoom(ushort town,ushort area)=>false;
         public bool AllowsPosition(ushort town,ushort area,byte level,ushort x,ushort y)=>true;
         public bool AllowsTransition(LocalTownPoint from,LocalTownPoint to,byte level)=>true;
         public LocalTownPoint? RoomExit(ushort town,ushort area,byte level)=>null;
-        public int? DungeonGate(ushort town,ushort area)=>LocalWisdomRules.Gate;
+        public int? DungeonGate(ushort town,ushort area)=>gate;
     }
     internal sealed class PartyWisdomCatalog : ILocalDungeonCatalog
     {
@@ -25,7 +25,7 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         private readonly LocalDungeonRoom _boss=new(1,0,100000222,[
             new(100,135,0),new(101,135,0){HellPhase=1},new(102,135,0){HellPhase=2},
             new(109010632,135,3){HellPhase=3},new(LocalWisdomRules.PillarMarker,135,0){HellPhase=8}]);
-        public ImmutableArray<uint> Available(int gate,byte level)=>gate==LocalWisdomRules.Gate&&level>=96?[LocalWisdomRules.Dungeon]:[];
+        public ImmutableArray<uint> Available(int gate,byte level)=>LocalWisdomRules.SupportedGate(gate)&&level>=96?[LocalWisdomRules.Dungeon]:[];
         public ImmutableArray<uint> AvailableForCharacter(int gate,LocalCharacter character)=>character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12177)!=0
             ?Available(gate,character.Level):[];
         public LocalDungeonDefinition? Get(int gate,uint id,byte level)=>null;
@@ -49,12 +49,12 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         }
     }
     internal static async Task<(Fixture Party,LocalPartyDungeonCoordinator Coordinator)> CreateWisdomParty(int count=2,
-        Func<ILocalAssetsStore,ILocalGuildDungeonStore,ICommandExecutor>? eventPlanner=null)
+        Func<ILocalAssetsStore,ILocalGuildDungeonStore,ICommandExecutor>? eventPlanner=null,int gate=LocalWisdomRules.Gate)
     {
         var f=await Fixture.Create(count);
         try
         {
-            var towns=new PartyWisdomTowns();var catalog=new PartyWisdomCatalog();
+            var towns=new PartyWisdomTowns(gate);var catalog=new PartyWisdomCatalog();
             foreach(var p in f.Players)
             {
                 await p.Change(c=>c with {Level=(byte)(p==f.Players[0]?96:100),Gameplay=c.Gameplay with
@@ -71,9 +71,10 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         catch{await f.DisposeAsync();throw;}
     }
 
-    private static async Task WisdomAdmission()
+    private static Task WisdomAdmission()=>WisdomAdmission(LocalWisdomRules.Gate);
+    private static async Task WisdomAdmission(int gate)
     {
-        var (party,coordinator)=await CreateWisdomParty();await using var f=party;
+        var (party,coordinator)=await CreateWisdomParty(gate:gate);await using var f=party;
         var a=f.Players[0];var b=f.Players[1];var leader=f.Leader;
         var entry=new LocalDungeonEnterCommand(LocalWisdomRules.Dungeon,true,uint.MaxValue){Difficulty=1};
         var original=f.Store.Accounts[b.Account.Account];
@@ -93,6 +94,7 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         var admitted=await coordinator.ExecuteAsync(leader,entry);Check.True(admitted.Accepted,admitted.Reason??"Wisdom entry rejected");
         Check.Equal(1,f.Store.Commits);
         var runs=f.Players.Select(p=>p.Session.Snapshot.Get<LocalDungeonState>()!).ToArray();
+        Check.True(runs.All(run=>run.Gate==gate&&LocalOperationHopeAdmission.IsWisdomPartyRun(run)));
         Check.Equal(runs[0].RunId,runs[1].RunId);Check.Equal(7U,runs[0].Seed);Check.Equal(runs[0].Seed,runs[1].Seed);
         Check.Equal((byte)96,runs[0].RewardLevel);Check.Equal((byte)100,runs[1].RewardLevel);
         Check.Equal(runs[0].Definition!.ResourceVariant,runs[1].Definition!.ResourceVariant);
