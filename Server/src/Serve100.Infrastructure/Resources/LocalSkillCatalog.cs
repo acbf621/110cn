@@ -43,9 +43,13 @@ public sealed class LocalSkillCatalog(PvfResourceProvider resources) : ILocalSki
                     byte freeLevel=grants.GetValueOrDefault(id);bool advancement=advancementIds.Contains(id);
                     string path=row.Value;
                     string key=string.Create(System.Globalization.CultureInfo.InvariantCulture,$"{job}|{id}|{freeLevel}|{advancement}|{path}");
-                    var parsed=resources.Cached("skill-definition",key,()=>
+                    var parsed=resources.Cached("skill-definition-v2",key,()=>
                     {
-                        try{return new PreparedSkill(Parse(id,resources.ReadText(path,scriptBudget),freeLevel,resources.Probe(path).Sha256,advancement),null);}
+                        try
+                        {
+                            byte commandOrder=resources.ReadSkillCommandRegistrationOrder(path,scriptBudget);
+                            return new PreparedSkill(Parse(id,resources.ReadText(path,scriptBudget),freeLevel,resources.Probe(path).Sha256,advancement,commandOrder),null);
+                        }
                         catch(InvalidDataException ex){return new PreparedSkill(null,ex.Message);}
                     });
                     if(parsed.Definition is {} definition)_definitions[(job,id)]=definition;
@@ -67,6 +71,13 @@ public sealed class LocalSkillCatalog(PvfResourceProvider resources) : ILocalSki
         {
             if(!_prepared.Contains(job))throw new InvalidOperationException("Skill job must be prepared outside the session owner");
             return _definitions.GetValueOrDefault((job,id));
+        }
+    }
+    public byte CommandRegistrationOrder(byte job,ushort id)
+    {
+        lock(_gate)
+        {
+            return _prepared.Contains(job)&&_definitions.TryGetValue((job,id),out var def)?def.CommandRegistrationOrder:(byte)2;
         }
     }
     public ImmutableArray<LocalSkillDefinition> AutomaticAwakeningSkills(byte job)
@@ -281,7 +292,7 @@ public sealed class LocalSkillCatalog(PvfResourceProvider resources) : ILocalSki
         }
         return result.ToImmutable();
     }
-    public static LocalSkillDefinition Parse(ushort id,string text,byte freeLevel=0,string? sourceHash=null,bool characterGrant=false)
+    public static LocalSkillDefinition Parse(ushort id,string text,byte freeLevel=0,string? sourceHash=null,bool characterGrant=false,byte? commandRegistrationOrder=null)
     {
         string first=LocalGameplayResourceText.Tag(LocalGameplayResourceText.Section(text,"type"));
         string second=LocalGameplayResourceText.Tag(LocalGameplayResourceText.Section(text,"skill type"));
@@ -327,7 +338,8 @@ public sealed class LocalSkillCatalog(PvfResourceProvider resources) : ILocalSki
             sourceHash??Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))),ordinary)
             {TpCosts=tp?specialCosts:[],GuildSkill=Regex.IsMatch(text,@"(?im)^[ \t]*\[guild skill\]"),
                 ExpertSkill=Regex.IsMatch(text,@"(?im)^[ \t]*\[expert skill\]"),
-                QuestDiscount=ParseQuestDiscount(text),ThirdAwakeningRequirements=ParseThirdAwakeningRequirements(text)};
+                QuestDiscount=ParseQuestDiscount(text),ThirdAwakeningRequirements=ParseThirdAwakeningRequirements(text),
+                CommandRegistrationOrder=commandRegistrationOrder??PvfResourceProvider.ClassifySkillCommandText(text)};
         LocalSkillsRules.ValidateDefinition(result);return result;
     }
     private static ImmutableArray<LocalSkillRequirement> ParsePrerequisites(string text)

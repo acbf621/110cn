@@ -220,8 +220,11 @@ public interface IClient110AttendanceEventsStore
 public static class Client110AttendanceEventsRules
 {
     private const string MailSender = "系统活动";
-    private const string DailyMailTitle = "神界见面礼签到奖励";
-    private const string DailyMailBody = "由于您的背包空间不足，神界见面礼签到奖励已通过邮件发放，请及时查收。";
+    private const string DailyMailTitle = "神界见面礼每日签到奖励";
+    private const string DailyMailBody = "您已完成神界见面礼每日签到，奖励已通过邮件发放，请及时查收。";
+    private const string DailySundayBonusMailTitle = "神界见面礼星期日额外签到奖励";
+    private const string DailySundayBonusMailBody = "星期日完成神界见面礼签到可额外签到1次，额外奖励已通过邮件发放，请及时查收。";
+    private const string DailyFallbackMailBody = "由于您的背包空间不足，神界见面礼签到奖励已通过邮件发放，请及时查收。";
     private const string HoneyMailTitle = "累积在线得好礼奖励";
     private const string HoneyMailBody = "由于您的背包空间不足，累积在线得好礼奖励已通过邮件发放，请及时查收。";
     private const string WeeklyMailTitle = "每周签到奔跑活动奖励";
@@ -235,6 +238,9 @@ public static class Client110AttendanceEventsRules
     ];
 
     public static long DayPeriod(DateTimeOffset now) => LocalBattlePassMissionRules.DailyPeriod(now);
+
+    public static bool IsDailyAttendanceSunday(long dayPeriodSeconds)
+        => DateTimeOffset.FromUnixTimeSeconds(dayPeriodSeconds).ToOffset(TimeSpan.FromHours(8)).DayOfWeek == DayOfWeek.Sunday;
 
     // 国服周四 06:00 (UTC+8) 重置周期
     public static long ThursdayWeekPeriod(DateTimeOffset now)
@@ -386,12 +392,54 @@ public static class Client110AttendanceEventsRules
         bool battlePassChanged = false;
         bool accountCargoUpgraded = false;
 
-        var rewards = new List<(Client110EventRewardGrant Grant, string MailTitle, string MailBody, string KeySuffix)>();
+        var rewards = new List<(Client110EventRewardGrant Grant, string MailTitle, string MailBody, string KeySuffix, bool ForceMail)>();
 
         switch (request.Operation)
         {
             case Client110AttendanceOperation.Sync:
             case Client110AttendanceOperation.HoneyTime313Sync:
+                if (request.Operation == Client110AttendanceOperation.Sync
+                    && request.Arg0 == 1
+                    && catalog.Daily2370 is { AutoSendDailyReward: true } autoDailyCfg
+                    && !autoDailyCfg.DailyRewards.IsDefaultOrEmpty
+                    && current.Daily2370.LastAttendDay != today)
+                {
+                    var daily = current.Daily2370;
+                    int accDays = daily.AccumulatedDays;
+                    uint accMask = daily.AccumulateClaimedMask;
+                    int totalDays = autoDailyCfg.DailyRewards.Length;
+                    int steps = IsDailyAttendanceSunday(today) ? 2 : 1;
+
+                    // 若上一轮已全部签满，今日首签开启新一轮；同日周日额外第 2 签若已达本轮上限则停在末日，避免当日重置掩码
+                    for (int step = 0; step < steps; step++)
+                    {
+                        if (accDays >= totalDays)
+                        {
+                            if (step > 0)
+                                break;
+                            accDays = 0;
+                            accMask = 0;
+                        }
+                        int index = accDays;
+                        var grant = autoDailyCfg.DailyRewards[index];
+                        bool isSundayBonus = step > 0;
+                        rewards.Add((
+                            grant,
+                            isSundayBonus ? DailySundayBonusMailTitle : DailyMailTitle,
+                            isSundayBonus ? DailySundayBonusMailBody : DailyMailBody,
+                            $"daily2370:auto:{today}:step:{step}:day:{index}",
+                            true));
+                        accDays = index + 1;
+                    }
+
+                    nextState = current with
+                    {
+                        Daily2370 = new Client110DailyAttendance2370State(today, accDays, accMask),
+                        OperationSequence = nextSeq
+                    };
+                    break;
+                }
+
                 if (SameState(previous, current))
                 {
                     return new Client110AttendanceEventsPlan(
@@ -416,7 +464,7 @@ public static class Client110AttendanceEventsRules
                         accMask = 0;
                     }
                     var grant = cfg.DailyRewards[index];
-                    rewards.Add((grant, DailyMailTitle, DailyMailBody, $"daily2370:{today}:day:{index}"));
+                    rewards.Add((grant, DailyMailTitle, DailyFallbackMailBody, $"daily2370:{today}:day:{index}", false));
                     nextState = current with
                     {
                         Daily2370 = new Client110DailyAttendance2370State(today, index + 1, accMask),
@@ -434,7 +482,7 @@ public static class Client110AttendanceEventsRules
                     var tier = cfg.AccumulateRewards[tierIndex];
                     if (daily.AccumulatedDays < tier.RequiredDays)
                         throw new InvalidDataException("Accumulated attendance days are insufficient");
-                    rewards.Add((tier.Reward, DailyMailTitle, DailyMailBody, $"daily2370:acc:{nextSeq}:{tierIndex}"));
+                    rewards.Add((tier.Reward, DailyMailTitle, DailyFallbackMailBody, $"daily2370:acc:{nextSeq}:{tierIndex}", false));
                     nextState = current with
                     {
                         Daily2370 = daily with { AccumulateClaimedMask = daily.AccumulateClaimedMask | bit },
@@ -464,7 +512,7 @@ public static class Client110AttendanceEventsRules
                     int requiredSec = CumulativeHoneyDailySeconds(cfg, tierIndex);
                     if (honey.DailyOnlineSeconds < requiredSec)
                         throw new InvalidDataException("HoneyTime daily online duration is insufficient");
-                    rewards.Add((cfg.DailyTiers[tierIndex].Reward, HoneyMailTitle, HoneyMailBody, $"honey313:{today}:daily:{tierIndex}"));
+                    rewards.Add((cfg.DailyTiers[tierIndex].Reward, HoneyMailTitle, HoneyMailBody, $"honey313:{today}:daily:{tierIndex}", false));
                     uint nextMask = honey.DailyClaimedMask | bit;
                     int nextPeriodDays = honey.PeriodDays;
                     long nextLastPeriodDay = honey.LastPeriodCountDay;
@@ -494,7 +542,7 @@ public static class Client110AttendanceEventsRules
                     var tier = cfg.PeriodTiers[tierIndex];
                     if (honey.PeriodDays < tier.RequiredDays)
                         throw new InvalidDataException("HoneyTime accumulated days are insufficient");
-                    rewards.Add((tier.Reward, HoneyMailTitle, HoneyMailBody, $"honey313:period:{nextSeq}:{tierIndex}"));
+                    rewards.Add((tier.Reward, HoneyMailTitle, HoneyMailBody, $"honey313:period:{nextSeq}:{tierIndex}", false));
                     nextState = current with
                     {
                         HoneyTime313 = honey with { PeriodClaimedMask = honey.PeriodClaimedMask | bit },
@@ -553,7 +601,7 @@ public static class Client110AttendanceEventsRules
                 }
 
                 int rewardIndex = w.TotalAttendedWeeks;
-                rewards.Add((cfg.WeeklyRewards[rewardIndex], WeeklyMailTitle, WeeklyMailBody, $"weekly2208:week:{nextSeq}:{rewardIndex + 1}"));
+                rewards.Add((cfg.WeeklyRewards[rewardIndex], WeeklyMailTitle, WeeklyMailBody, $"weekly2208:week:{nextSeq}:{rewardIndex + 1}", false));
                 int nextTotal = w.TotalAttendedWeeks + 1;
                 byte markWeek = isBonus ? FindNextUnmarkedWeek(w.WeeklyClaimedMask, duration, currentWeek) : (byte)currentWeek;
                 uint nextWeeklyMask = w.WeeklyClaimedMask | (1u << markWeek);
@@ -568,7 +616,7 @@ public static class Client110AttendanceEventsRules
                     if (nextTotal >= acc.RequiredWeeks && (nextTotalMask & accBit) == 0)
                     {
                         nextTotalMask |= accBit;
-                        rewards.Add((acc.Reward, WeeklyMailTitle, WeeklyMailBody, $"weekly2208:total:{nextSeq}:{acc.RequiredWeeks}"));
+                        rewards.Add((acc.Reward, WeeklyMailTitle, WeeklyMailBody, $"weekly2208:total:{nextSeq}:{acc.RequiredWeeks}", false));
                     }
                 }
 
@@ -598,7 +646,7 @@ public static class Client110AttendanceEventsRules
                     throw new InvalidDataException("Weekly attendance special reward has already been claimed");
                 if (w.TotalAttendedWeeks < 1)
                     throw new InvalidDataException("Complete at least one weekly attendance first");
-                rewards.Add((special, WeeklyMailTitle, WeeklyMailBody, $"weekly2208:special:{nextSeq}"));
+                rewards.Add((special, WeeklyMailTitle, WeeklyMailBody, $"weekly2208:special:{nextSeq}", false));
                 nextState = current with
                 {
                     Weekly2208 = w with { SpecialRewardClaimed = true },
@@ -807,14 +855,23 @@ public static class Client110AttendanceEventsRules
                 grants.Add(LocalGiftBoxRules.Grant(template, r.Grant.Count, now));
             }
 
-            // 优先进普通背包，背包满时自动降级投递角色系统邮箱
-            try
+            // 优先进普通背包，背包满或明确要求邮件直发(如 2370 自动每日签到)时投递角色系统邮箱
+            bool forceMail = rewards.Any(r => r.ForceMail);
+            bool deliveredToBag = false;
+            if (!forceMail)
             {
-                nextAssets = LocalAssetMutations.PlanGrant(account, nextAssets, grants.ToArray());
-                (nextAssets, _) = LocalContractActivation.ActivateNewInventoryContracts(before, nextAssets, now);
-                assetsChanged = true;
+                try
+                {
+                    nextAssets = LocalAssetMutations.PlanGrant(account, nextAssets, grants.ToArray());
+                    (nextAssets, _) = LocalContractActivation.ActivateNewInventoryContracts(before, nextAssets, now);
+                    assetsChanged = true;
+                    deliveredToBag = true;
+                }
+                catch (InvalidDataException)
+                {
+                }
             }
-            catch (InvalidDataException)
+            if (!deliveredToBag)
             {
                 var workingCharacter = nextCharacter;
                 LocalRewardReceipt? lastReceipt = null;

@@ -306,7 +306,7 @@ public static partial class Client110DungeonModule
                     await SendNoticeAsync(context, 115, sequence,
                         LocalDungeonSettlementPackets.BossConfirmed(outcome.Settlement!.BossActor), token);
                 }
-                if (emitClearNotice && outcome.Oculus is null)
+                if (emitClearNotice && outcome.Oculus is null && !SuppressDungeonClearNoticeN31(outcome.Run.Definition?.Id))
                     await SendNoticeAsync(context, 31, sequence, Client110DungeonPackets.DungeonClearedNoticeN31(), token);
                 break;
 

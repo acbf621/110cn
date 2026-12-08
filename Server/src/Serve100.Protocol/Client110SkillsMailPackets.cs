@@ -64,6 +64,14 @@ public static class Client110SkillsMailPackets
         return CommandLockNotice(expanded);
     }
 
+    // Emits a stored 1024B 110CN block verbatim or zero-extends a legacy 512B block.
+    public static byte[] CommandLockNoticeFromStored(ReadOnlySpan<byte> stored)
+    {
+        if (stored.Length == CommandLockBytes)
+            return CommandLockNotice(stored);
+        return CommandLockNoticeFromLegacy(stored);
+    }
+
     // Native C439 (0x14428a38c): WriteLenBytes(0x400) -> U32(1024) + Raw[1024] = 1028B.
     public static byte[] ReadCommandLockSave(ReadOnlySpan<byte> body)
     {

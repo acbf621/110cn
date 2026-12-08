@@ -121,9 +121,11 @@ public static class LocalSkillBuilds
 public static class LocalSkillCommandLocks
 {
     public const int Length=512;
+    public const int Client110Length=1024;
     public static void Validate(ImmutableArray<byte>? value)
     {
-        if(value is {} bytes && (bytes.IsDefault || bytes.Length!=Length))throw new InvalidDataException("Invalid native skill command lock configuration");
+        if(value is {} bytes && (bytes.IsDefault || bytes.Length is not (Length or Client110Length)))
+            throw new InvalidDataException("Invalid native skill command lock configuration");
     }
     public static LocalGameplayProfile Save(LocalGameplayProfile profile,ImmutableArray<byte> value)
     {

@@ -31,7 +31,7 @@ public static class LocalSkillsPackets
     // need reapplication after the compatibility actor header resets them.
     public static bool HasAttackTypeOverride(ReadOnlySpan<byte> configuration)
     {
-        if(configuration.Length!=512)throw new ProtocolException("Invalid skill configuration");
+        if(configuration.Length is not (512 or 1024))throw new ProtocolException("Invalid skill configuration");
         return BinaryPrimitives.ReadUInt16LittleEndian(configuration) is 1 or 2
             || BinaryPrimitives.ReadUInt16LittleEndian(configuration[2..]) is 1 or 2;
     }
@@ -104,21 +104,22 @@ public static class LocalSkillsPackets
     }
     public static byte[] Rejected(ushort code=7)=>new PacketWriter(3).U8(0).U16(code==0?(ushort)7:code).Bytes();
     public static byte[] SlotAccepted(byte tree,byte source,byte destination)=>new PacketWriter(4).U8(1).U8(tree).U8(source).U8(destination).Bytes();
-    public static byte[] Skills(ushort sp,ushort tp,IReadOnlyList<LocalSkillWireRow> rows)
-        =>Skills(sp,tp,rows,sp,tp,rows);
+    public static byte[] Skills(ushort sp,ushort tp,IReadOnlyList<LocalSkillWireRow> rows,bool preserveRowOrder=false)
+        =>Skills(sp,tp,rows,sp,tp,rows,preserveRowOrder);
     public static byte[] Skills(ushort sp,ushort tp,IReadOnlyList<LocalSkillWireRow> rows,
-        ushort otherSp,ushort otherTp,IReadOnlyList<LocalSkillWireRow> otherRows)
+        ushort otherSp,ushort otherTp,IReadOnlyList<LocalSkillWireRow> otherRows,bool preserveRowOrder=false)
     {
-        byte[] normal=Tree(sp,tp,rows),other=Tree(otherSp,otherTp,otherRows);
+        byte[] normal=Tree(sp,tp,rows,preserveRowOrder),other=Tree(otherSp,otherTp,otherRows,preserveRowOrder);
         byte[] payload=new LocalGameplayProto().UInt(1,19).Message(2,normal).Message(2,other).Bytes();
         return new PacketWriter(payload.Length+4).U32(checked((uint)payload.Length)).Raw(payload).Bytes();
     }
-    private static byte[] Tree(ushort sp,ushort tp,IReadOnlyList<LocalSkillWireRow> rows)
+    private static byte[] Tree(ushort sp,ushort tp,IReadOnlyList<LocalSkillWireRow> rows,bool preserveRowOrder)
     {
         if(rows.Count>255 || rows.Any(r=>r.Slot>254 || r.Id==0 || r.Level==0) || rows.Select(r=>r.Id).Distinct().Count()!=rows.Count
             || rows.Select(r=>r.Slot).Distinct().Count()!=rows.Count)throw new ProtocolException("Invalid learned skill projection");
         var tree=new LocalGameplayProto().UInt(1,sp).UInt(2,tp);
-        foreach(var row in rows.OrderBy(r=>r.Id))
+        IEnumerable<LocalSkillWireRow> ordered=preserveRowOrder?rows:rows.OrderBy(r=>r.Id);
+        foreach(var row in ordered)
         {
             // Each native skill row is slot/id/level plus the customized command key
             // codes as an additional int list (field4). Characters without custom

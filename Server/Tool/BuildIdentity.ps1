@@ -44,7 +44,13 @@ function Git-Lines([string[]]$Arguments) {
     $taskInfo.RedirectStandardOutput = $true
     $taskInfo.RedirectStandardError = $true
     $taskInfo.StandardOutputEncoding = $taskUtf8
-    $taskProcess = [Diagnostics.Process]::Start($taskInfo)
+    $taskProcess = $null
+    try {
+        $taskProcess = [Diagnostics.Process]::Start($taskInfo)
+    } catch {
+        return @()
+    }
+    if ($null -eq $taskProcess) { return @() }
     try {
         $taskText = $taskProcess.StandardOutput.ReadToEnd()
         [void]$taskProcess.StandardError.ReadToEnd()
@@ -53,21 +59,53 @@ function Git-Lines([string[]]$Arguments) {
         return @($taskText.TrimEnd("`r","`n") -split '\r?\n')
     } finally { $taskProcess.Dispose() }
 }
+function Enumerate-NonGitSourcePaths([string]$RepoRelativeFramework) {
+    $taskFound = New-Object 'Collections.Generic.List[string]'
+    foreach ($taskPath in [IO.Directory]::EnumerateFiles((File-SystemPath $taskRoot),'*',[IO.SearchOption]::AllDirectories)) {
+        $taskNormalPath = $taskPath
+        if ($taskNormalPath.StartsWith('\\?\UNC\')) { $taskNormalPath = '\\'+$taskNormalPath.Substring(8) }
+        elseif ($taskNormalPath.StartsWith('\\?\')) { $taskNormalPath = $taskNormalPath.Substring(4) }
+        $taskRelative = $taskNormalPath.Substring($taskRoot.Length+1).Replace('\','/')
+        if ($taskRelative -match '(^|/)(bin|obj|artifacts|runtime|logs|\.git|\.vs)(/|$)') { continue }
+        $taskFound.Add($taskRelative)
+    }
+    if ($RepoRelativeFramework -ceq 'Server') {
+        $taskParent = [IO.Directory]::GetParent($taskRoot)
+        if ($null -ne $taskParent) {
+            $taskImportDir = Join-Path $taskParent.FullName 'Tool/LegacySqliteImport/PublishedSqlite'
+            if ([IO.Directory]::Exists((File-SystemPath $taskImportDir))) {
+                foreach ($taskPath in [IO.Directory]::EnumerateFiles((File-SystemPath $taskImportDir),'*',[IO.SearchOption]::TopDirectoryOnly)) {
+                    $taskFound.Add('../Tool/LegacySqliteImport/PublishedSqlite/' + [IO.Path]::GetFileName($taskPath))
+                }
+            }
+        }
+    }
+    $taskArray = $taskFound.ToArray()
+    [Array]::Sort($taskArray, [StringComparer]::Ordinal)
+    return ,$taskArray
+}
 function Source-State {
     $taskGitRoot = @(Git-Lines @('rev-parse','--show-toplevel'))
-    if ($taskGitRoot.Count -ne 1) {
-        throw 'Build identity requires the framework directory to belong to a Git repository.'
+    $taskHasGitRepo = ($taskGitRoot.Count -eq 1)
+    if ($taskHasGitRepo) {
+        $taskPrefix = @(Git-Lines @('rev-parse','--show-prefix'))
+        $taskRepoRelativeFramework = $(if ($taskPrefix.Count -eq 1 -and $taskPrefix[0].Length -ne 0) { $taskPrefix[0].TrimEnd('/') } else { '.' })
+        $taskScope = @('.')
+        $taskImportPath = [IO.Path]::GetFullPath((Join-Path $taskGitRoot[0] 'Tool/LegacySqliteImport/PublishedSqlite'))
+        if ($taskRepoRelativeFramework -ceq 'Server') {
+            # The regression project links the published offline migration chain.
+            $taskScope += '../Tool/LegacySqliteImport/PublishedSqlite'
+        }
+        [string[]]$taskPaths = @(Git-Lines (@('ls-files','--cached','--others','--exclude-standard','--') + $taskScope))
+        [Array]::Sort($taskPaths, [StringComparer]::Ordinal)
+    } else {
+        # Fallback for source archives (e.g. GitHub Download ZIP) or hosts without Git installed.
+        $taskLeaf = [IO.Path]::GetFileName($taskRoot)
+        $taskRepoRelativeFramework = $(if ([string]::IsNullOrEmpty($taskLeaf)) { '.' } else { $taskLeaf })
+        $taskParent = [IO.Directory]::GetParent($taskRoot)
+        $taskImportPath = if ($null -ne $taskParent) { [IO.Path]::GetFullPath((Join-Path $taskParent.FullName 'Tool/LegacySqliteImport/PublishedSqlite')) } else { '' }
+        [string[]]$taskPaths = Enumerate-NonGitSourcePaths $taskRepoRelativeFramework
     }
-    $taskPrefix = @(Git-Lines @('rev-parse','--show-prefix'))
-    $taskRepoRelativeFramework = $(if ($taskPrefix.Count -eq 1 -and $taskPrefix[0].Length -ne 0) { $taskPrefix[0].TrimEnd('/') } else { '.' })
-    $taskScope = @('.')
-    $taskImportPath = [IO.Path]::GetFullPath((Join-Path $taskGitRoot[0] 'Tool/LegacySqliteImport/PublishedSqlite'))
-    if ($taskRepoRelativeFramework -ceq 'Server') {
-        # The regression project links the published offline migration chain.
-        $taskScope += '../Tool/LegacySqliteImport/PublishedSqlite'
-    }
-    [string[]]$taskPaths = @(Git-Lines (@('ls-files','--cached','--others','--exclude-standard','--') + $taskScope))
-    [Array]::Sort($taskPaths, [StringComparer]::Ordinal)
     $taskRecords = New-Object 'Collections.Generic.List[object]' ($taskPaths.Count)
     $taskManifest = New-Object Text.StringBuilder
     $taskHash = [Security.Cryptography.SHA256]::Create()
@@ -77,6 +115,7 @@ function Source-State {
             $taskResolved = [IO.Path]::GetFullPath($taskAbsolute)
             $taskInFramework = $taskResolved.StartsWith($taskRoot + [IO.Path]::DirectorySeparatorChar, $taskPathComparison)
             $taskInLinkedImport = $taskRepoRelativeFramework -ceq 'Server' -and
+                ![string]::IsNullOrEmpty($taskImportPath) -and
                 $taskResolved.StartsWith($taskImportPath + [IO.Path]::DirectorySeparatorChar, $taskPathComparison)
             if (!$taskInFramework -and !$taskInLinkedImport) {
                 throw "Git returned a source path outside the framework scope: $taskRelative"
@@ -93,17 +132,27 @@ function Source-State {
         }
         $taskDigest = [BitConverter]::ToString($taskHash.ComputeHash($taskUtf8.GetBytes($taskManifest.ToString()))).Replace('-','')
     } finally { $taskHash.Dispose() }
-    $taskCommit = @(Git-Lines @('rev-parse','--verify','HEAD'))
-    $taskTree = @(Git-Lines @('rev-parse','--verify','HEAD^{tree}'))
-    $taskStatus = @(Git-Lines @('status','--porcelain=v1','--untracked-files=normal'))
-    $taskFrameworkStatus = @(Git-Lines (@('status','--porcelain=v1','--untracked-files=all','--') + $taskScope))
-    $taskRepoDirty = ($taskCommit.Count -ne 1 -or $taskStatus.Count -ne 0)
+    if ($taskHasGitRepo) {
+        $taskCommit = @(Git-Lines @('rev-parse','--verify','HEAD'))
+        $taskTree = @(Git-Lines @('rev-parse','--verify','HEAD^{tree}'))
+        $taskStatus = @(Git-Lines @('status','--porcelain=v1','--untracked-files=normal'))
+        $taskFrameworkStatus = @(Git-Lines (@('status','--porcelain=v1','--untracked-files=all','--') + $taskScope))
+        $taskRepoDirty = ($taskCommit.Count -ne 1 -or $taskStatus.Count -ne 0)
+        $taskFrameworkDirty = ($taskFrameworkStatus.Count -ne 0)
+    } else {
+        $taskCommit = @()
+        $taskTree = @()
+        $taskStatus = @()
+        $taskFrameworkStatus = @()
+        $taskRepoDirty = $true
+        $taskFrameworkDirty = $true
+    }
     return [ordered]@{
         SourceCommit= $(if ($taskCommit.Count -eq 1) { $taskCommit[0] } else { $null })
         SourceTree= $(if ($taskTree.Count -eq 1) { $taskTree[0] } else { $null })
         RepoRelativeFramework=$taskRepoRelativeFramework
         RepoDirty=$taskRepoDirty
-        FrameworkDirty=($taskFrameworkStatus.Count -ne 0)
+        FrameworkDirty=$taskFrameworkDirty
         Dirty=$taskRepoDirty
         GitStatus=$taskStatus
         FrameworkGitStatus=$taskFrameworkStatus

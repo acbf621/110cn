@@ -153,7 +153,7 @@ public static class LocalSkillsModule
                 && context.Session.Snapshot.Get<LocalAccountSnapshot>() is {Selected:{} character})
             {
                 var displayed=LocalSkillBuilds.Display(character,LocalSkillBuilds.IsDuel(context.Session.Snapshot.Get<LocalChannelState>()));
-                var configuration=displayed.Gameplay.CommandLocks?.ToArray()??EmptyCommandLocks();
+                var configuration=LegacyCommandLocks512(displayed.Gameplay.CommandLocks);
                 await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,376,packet.Sequence,LocalSkillsPackets.CommandLocks(configuration)),token);
                 // N1352 replaces all 30000 native flags. An empty character
                 // must clear the previous character's cached movie preferences.
@@ -174,10 +174,15 @@ public static class LocalSkillsModule
                 if(displayed.Gameplay.CommandLocks is {} configuration
                     && LocalSkillsPackets.HasAttackTypeOverride(configuration.AsSpan()))
                     await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,376,packet.Sequence,
-                        LocalSkillsPackets.CommandLocks(configuration.AsSpan())),token);
+                        LocalSkillsPackets.CommandLocks(LegacyCommandLocks512(configuration))),token);
             }
             return result;
         }
+    }
+    private static byte[] LegacyCommandLocks512(ImmutableArray<byte>? stored)
+    {
+        if(stored is not {} bytes)return EmptyCommandLocks();
+        return bytes.Length==LocalSkillCommandLocks.Length?bytes.ToArray():bytes.AsSpan(0,LocalSkillCommandLocks.Length).ToArray();
     }
     private static byte[] EmptyCommandLocks()
     {
@@ -259,7 +264,8 @@ public static class LocalSkillsModule
             }
             byte[] body=outcome.Result is LocalGameplayStatus.Rejected or LocalGameplayStatus.PersistenceFailure ?LocalSkillsPackets.Rejected(outcome.Error)
                 :packet.Opcode==28?LocalSkillsPackets.SlotAccepted(tree,source,destination)
-                :outcome.Training is {} training?LocalSkillsPackets.TrainingAccepted(training.Tree,training.Sp,training.Tp,Rows(training.Changed),training.Mode)
+                :outcome.Training is {} training?LocalSkillsPackets.TrainingAccepted(training.Tree,training.Sp,training.Tp,
+                    OrderRows(training.Changed,outcome.Account.Selected?.Job??0,context.SkillCatalog),training.Mode)
                 :throw new ProtocolException("Skill outcome omitted the committed training projection");
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,packet.Opcode,packet.Sequence,body),token);
             // ACK28 swaps the native slot pointers. A full NOTI19 clears and
@@ -308,20 +314,29 @@ public static class LocalSkillsModule
             &&LocalQuestDuelTraining.Ready(account,context.Session.Snapshot.Get<LocalChannelState>(),
                 context.Session.Snapshot.Get<LocalDungeonState>(),context.Session.Snapshot.Get<LocalTownRecovery>()))
             character=character with {Gameplay=training.Profile};
-        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,19,sequence,SkillsBody(character)),token);
+        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,19,sequence,SkillsBody(character,context.SkillCatalog)),token);
         // NOTI19 rebuilt the client's skill objects, and the combination chains
         // live on those objects, so the preset has to be replayed every time or
         // the A..H bars fall back to empty placeholders. Publishing here keeps
         // every re-projection consistent instead of relying on each caller.
         await PublishCombinationsAsync(context,sequence,character,context.SkillCatalog,token,rebuildCombos);
     }
-    public static byte[] SkillsBody(LocalCharacter character)
+    public static byte[] SkillsBody(LocalCharacter character,ILocalSkillCatalog? catalog=null)
     {
         var a=LocalSkillStyles.Page(character.Gameplay,0);var b=LocalSkillStyles.Page(character.Gameplay,1);
         var commands=character.Gameplay.SkillCommands;
-        return LocalSkillsPackets.Skills(a.Sp,a.Tp,Rows(a.Skills,commands),b.Sp,b.Tp,Rows(b.Skills,commands));
+        return LocalSkillsPackets.Skills(a.Sp,a.Tp,OrderRows(a.Skills,character.Job,catalog,commands),
+            b.Sp,b.Tp,OrderRows(b.Skills,character.Job,catalog,commands),preserveRowOrder:catalog is not null);
     }
     internal static LocalSkillWireRow[] PageRows(LocalGameplayProfile profile,byte page)=>Rows(LocalSkillStyles.Page(profile,page).Skills);
+    internal static LocalSkillWireRow[] OrderRows(ImmutableArray<LocalLearnedSkill> rows,byte job,ILocalSkillCatalog? catalog,
+        IReadOnlyDictionary<ushort,ImmutableArray<byte>>? commands=null)
+    {
+        if(catalog is null)return Rows(rows,commands);
+        return rows.OrderBy(r=>catalog.CommandRegistrationOrder(job,r.Id)).ThenBy(r=>r.Id)
+            .Select(r=>new LocalSkillWireRow(r.Slot,r.Id,r.Level,
+                commands is not null&&commands.TryGetValue(r.Id,out var keys)?keys:default)).ToArray();
+    }
     private static LocalSkillWireRow[] Rows(ImmutableArray<LocalLearnedSkill> rows,
         IReadOnlyDictionary<ushort,ImmutableArray<byte>>? commands=null)=>
         rows.Select(r=>new LocalSkillWireRow(r.Slot,r.Id,r.Level,

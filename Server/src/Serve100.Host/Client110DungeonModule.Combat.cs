@@ -205,6 +205,14 @@ public static partial class Client110DungeonModule
         }
     }
 
+    // Script.pvf 实证：巴卡尔攻坚战 15 张非终结战斗/走廊图（100003150..100003164，含三巨龙、三龙女、四守门将与五走廊）
+    // 均声明 [ignore default dungeon clear]，击破领主后玩家继续在图内换房或过跨图门。
+    // DNF.exe 0x3fb7080 (N31) -> 0x4a02f90 -> CTimer::Pause(0x5a14dc0, Dungeon+0x148) 会在收到 N31 时立刻冻结副本时钟
+    // 并置已通关态(0x46dd310)，导致 100003159 雷之埃克莱尔死后 109014475 电光龙托内尔的 [CHECK TIME EX] [TIME FLOW] DUNGEON
+    // 自杀触发器停表失效、永久 [hp destroy] 0 锁门。100003149(正殿) 与 100003165(最后一击) 保留既有 N31 行为不变。
+    internal static bool SuppressDungeonClearNoticeN31(uint? dungeonId)
+        => dungeonId is >= 100003150u and <= 100003164u;
+
     internal static async ValueTask ProjectCombatAsync(
         LocalDungeonCombatOutcome outcome,
         ILocalQuestCatalog? quests,
@@ -272,7 +280,7 @@ public static partial class Client110DungeonModule
                 {
                     notices.AddRange(LocalRubyProjection.Packets(rubyClearAssets, outcome.Run));
                 }
-                if (outcome.Run.WeiyangEntry is null)
+                if (outcome.Run.WeiyangEntry is null && !SuppressDungeonClearNoticeN31(outcome.Run.Definition?.Id))
                 {
                     notices.Add((31, Client110DungeonPackets.DungeonClearedNoticeN31()));
                     clearNoticeSent = true;

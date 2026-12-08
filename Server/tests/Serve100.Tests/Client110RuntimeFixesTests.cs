@@ -115,6 +115,8 @@ public static class Client110RuntimeFixesTests
             Client110CombatDeathBatchCoalescingDeferredStatsReplaySelfDestructAndStreamReceiptParser);
         yield return ("110CN cloud-log 20261208 full-chain fixes: Bakal C36 TargetNpcId, linear-ability repair, mailbox proof, C16 SupportedOptions110, limit-trading C22, 490714401 disguise & C2114",
             Client110CloudLog20261208FullChainFixes);
+        yield return ("110CN Soul Bender free grant skill18 exempts prerequisite41 at free rank (train/reset) and FirstAwakening 7123 aligns BossX=7 so room(4,0) does not settle early",
+            Client110SoulBenderSkillPrerequisiteAndFirstAwakening7123BossAlign);
     }
 
     private static Task CodecTrimsLiveCapturedC283C469C684AndPreservesInvalidShapes()
@@ -8804,7 +8806,147 @@ public static class Client110RuntimeFixesTests
         Check.True(!LocalDungeonPackets.SupportedOptions(exileEnter110), "100-cap SupportedOptions must still reject Field7=1");
         Check.True(Client110DungeonModule.SupportedOptions110(exileEnter110), "110CN SupportedOptions110 must admit Field7=1 across Exile/Black/SharedRaid/Evildom");
         Check.True(Client110BridgeModule.ObservedNoReplyOpcodes.Contains((ushort)2114), "C2114 gamepad log must be silently observed");
+        Check.True(Client110BridgeModule.ObservedNoReplyOpcodes.Contains((ushort)2114), "C2114 gamepad log must be silently observed");
         Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains((ushort)212), "C212 disguise cancel must be handled by DisguiseFollowUpHandler");
+    }
+
+    private sealed class SoulBenderGrantSkillCatalog : ILocalSkillCatalog
+    {
+        public LocalSkillDefinition? Get(byte job, ushort id)
+        {
+            if (job != 0) return null;
+            return id switch
+            {
+                169 => new LocalSkillDefinition(169, true, 1, 0, [1], [], [], [], [], [0], [], 1, "SB-169", true),
+                170 => new LocalSkillDefinition(170, false, 10, 0, [1], [], [], [], [], [10], [new(169, 1)], 0, "SB-170", true),
+                41 => new LocalSkillDefinition(41, true, 15, 2, [10], [], [], [], [], [15, 15], [], 0, "SB-41", true),
+                18 => new LocalSkillDefinition(18, true, 15, 2, [10], [], [], [], [], [20, 20], [new(41, 1)], 0, "SB-18", true),
+                _ => null
+            };
+        }
+        public ImmutableArray<LocalLearnedSkill> Initial(byte job) => [new(169, 1, 2)];
+        public ImmutableArray<LocalSkillRequirement> AdvancementGrants(byte job, byte level, byte growType)
+            => (growType & 15) == 2 ? [new(18, 1)] : [];
+    }
+
+    private static async Task Client110SoulBenderSkillPrerequisiteAndFirstAwakening7123BossAlign()
+    {
+        // 1. Soul Bender (Job=0, GrowType=2) free grant Skill 18 Lv1 without Skill 41
+        var skillCatalog = new SoulBenderGrantSkillCatalog();
+        var sbProfile = new LocalGameplayProfile(
+            [new(18, 1, 0), new(169, 1, 2)],
+            new LocalProgressionState(0, 500, 10, 0x02, 20, 156, 20261208, 1000, 1000),
+            LocalQuestState.Empty,
+            true);
+
+        // Learning an unrelated skill (170, prerequisite 169) must succeed without buying 41
+        var learn170 = LocalSkillsRules.Train(0, 20, sbProfile, new(0, 0, [new(170, 1, false)]), skillCatalog);
+        Check.True(learn170.Skills.Any(s => s.Id == 170 && s.Level == 1), "Soul Bender must learn skill 170 without buying prerequisite 41 of free grant 18");
+        Check.Equal((ushort)490, learn170.Sp);
+
+        // Actively purchasing rank 2 of skill 18 without 41 must still reject with Error 19
+        LocalSkillRuleException? upgrade18Ex = null;
+        try { LocalSkillsRules.Train(0, 20, sbProfile, new(0, 0, [new(18, 1, false)]), skillCatalog); }
+        catch (LocalSkillRuleException ex) { upgrade18Ex = ex; }
+        Check.True(upgrade18Ex is { Code: 19 }, "Purchasing paid rank of skill 18 without prerequisite 41 must still reject with Error 19");
+
+        // Buying 41 + upgrading 18 to Lv2 together succeeds
+        var learn41And18 = LocalSkillsRules.Train(0, 20, sbProfile, new(0, 0, [new(41, 1, false), new(18, 1, false)]), skillCatalog);
+        var withPaid18 = sbProfile with
+        {
+            Skills = learn41And18.Skills,
+            Progression = sbProfile.Progression with { Sp = learn41And18.Sp, Tp = learn41And18.Tp }
+        };
+
+        // Refunding 41 alone while keeping paid 18 Lv2 must still reject with Error 19
+        LocalSkillRuleException? refund41Ex = null;
+        try { LocalSkillsRules.Train(0, 20, withPaid18, new(0, 0, [new(41, 1, true)]), skillCatalog); }
+        catch (LocalSkillRuleException ex) { refund41Ex = ex; }
+        Check.True(refund41Ex is { Code: 19 }, "Refunding 41 while retaining paid rank 2 of skill 18 must reject with Error 19");
+
+        // Full skill reset (C483) refunds 41 -> 0 and 18 -> free Lv1 cleanly without Error 19
+        var resetPlan = LocalSkillResetRules.Reset(0, 20, withPaid18, 0, skillCatalog);
+        Check.True(resetPlan.Skills.Any(s => s.Id == 18 && s.Level == 1), "Reset must retain free grant skill 18 at Lv1");
+        Check.True(resetPlan.Skills.All(s => s.Id != 41), "Reset must refund paid prerequisite skill 41");
+        Check.Equal((ushort)500, resetPlan.Sp);
+
+        // 2. FirstAwakening 7123 (110CN): room (4,0) 76425 has 0 blocking spawns while BossX/BossY aligns to (7,0) with layered 100008696
+        var r4 = new LocalDungeonRoom(4, 0, 76425, [new(109015611, 50, 3, false) { Dummy = true }, new(63821, 50, 0, false)], 1 | 4);
+        var r5 = new LocalDungeonRoom(5, 0, 57790, [], 1 | 4);
+        var r6 = new LocalDungeonRoom(6, 0, 57791, [], 1 | 4);
+        var layer100008696 = new LocalDungeonRoom(7, 0, 100008696, [new(109015887, 50, 3, true), new(109015476, 50, 0, false)], 0);
+        var r7 = new LocalDungeonRoom(7, 0, 57792, [new(65455, 50, 0, true)], 4) { CinematicLayer = layer100008696 };
+        var def7123 = new LocalDungeonDefinition(7123, 50, 0, 7, 0, r4)
+        {
+            Rooms = [r4, r5, r6, r7],
+            ResourceHash = new string('E', 64),
+            QuestConnections = ImmutableHashSet.Create((ushort)3362),
+            Client110RelaxedStory = true,
+            DisableDrops = true,
+            DisableExperience = true,
+            UsesOrdinaryRewards = false
+        };
+
+        await using var f = await LocalGmGameTests.New("110cn-7123-boss-align");
+        var selected = f.Account.Selected! with
+        {
+            Level = 50,
+            Gameplay = f.Account.Selected!.Gameplay with { Initialized = true }
+        };
+        using (var w = await f.Store.PrepareGameplayChangeAsync(f.Account, f.Assets, selected, f.Assets, default))
+        {
+            w.Commit();
+            f.Account = w.ProposedAccount;
+            f.Assets = w.ProposedAssets;
+        }
+        var run = new LocalDungeonState(f.Account.OwnerGuid, f.Account.Epoch, f.Account.Selected!.Id,
+            LocalDungeonPhase.Loading, 7, [7123], def7123)
+        {
+            RunId = Guid.NewGuid(),
+            Room = r4,
+            ActorFirst = 402,
+            RewardLevel = 50,
+            Visited = ImmutableHashSet.Create(((byte)4, (byte)0)),
+            MonsterExperienceTotals = [0, 0, 0, 0]
+        };
+        f.Apply(new CommandEffect("Seed", new SeedRunOutcome(f.Account, f.Assets, run)));
+        var nav = new LocalDungeonExecutor(f.Store, new FixedTownRoutes(), new FixedDungeonCatalog(def7123),
+            new FoundationExecutor(), f.Store, new StaticQuestCatalog([]), clientDelegatedCombat: true);
+
+        async Task<LocalDungeonOutcome> RunNav(SessionCommand cmd)
+            => (LocalDungeonOutcome)f.Apply(await nav.ExecuteAsync(cmd, f.Context, default)).Outcome!;
+
+        // Loading room (4,0) 76425 must clear (4,0) WITHOUT prematurely setting DungeonCleared
+        var loaded4 = await RunNav(new LocalDungeonLoadedCommand());
+        Check.Equal(LocalDungeonStatus.Loaded, loaded4.Result);
+        Check.True(!f.Run!.DungeonCleared, "7123 room (4,0) 76425 must NOT prematurely trigger DungeonCleared");
+        Check.True(f.Run!.ClearedRooms.Contains((4, 0)), "7123 room (4,0) 76425 must mark cleared so MOVE MAP (5,0) is allowed");
+
+        // Movie 630 finishes and ACT sends MOVE MAP (5,0) -> must succeed instead of rejecting with settlement error
+        var move5 = await RunNav(new LocalDungeonMoveCommand(5, 0) { Sequence = 10 });
+        Check.Equal(LocalDungeonStatus.RoomStarted, move5.Result);
+        Check.Equal(57790u, f.Run!.Room!.MapId);
+
+        // Walk (5,0) -> (6,0) -> (7,0) -> layered 100008696
+        Check.Equal(LocalDungeonStatus.Loaded, (await RunNav(new LocalDungeonLoadedCommand())).Result);
+        Check.Equal(LocalDungeonStatus.RoomStarted, (await RunNav(new LocalDungeonMoveCommand(6, 0) { Sequence = 11 })).Result);
+        Check.Equal(LocalDungeonStatus.Loaded, (await RunNav(new LocalDungeonLoadedCommand())).Result);
+        Check.Equal(LocalDungeonStatus.RoomStarted, (await RunNav(new LocalDungeonMoveCommand(7, 0) { Sequence = 12 })).Result);
+        Check.Equal(LocalDungeonStatus.Loaded, (await RunNav(new LocalDungeonLoadedCommand())).Result);
+
+        // Base room (7,0) clear must NOT prematurely clear dungeon while layered 100008696 still holds real Boss 109015887
+        Check.True(LocalWisdomStory.Layer(def7123, r7), "7123 room (7,0) must qualify as a 110CN story combat layer");
+        Check.True(!LocalDungeonCombatRules.DungeonClearEvidence(f.Run!, r7, false), "7123 room (7,0) base must not clear dungeon before entering layer 100008696");
+
+        // Transition into layered 100008696 and verify killing real boss 109015887 triggers DungeonCleared
+        var enterLayer = await RunNav(new LocalDungeonMoveCommand(7, 0) { Layer = true, Sequence = 13 });
+        Check.Equal(LocalDungeonStatus.RoomStarted, enterLayer.Result);
+        Check.Equal(LocalDungeonStatus.Loaded, (await RunNav(new LocalDungeonLoadedCommand())).Result);
+        Check.True(f.Run!.InCinematicLayer && LocalWisdomStory.Loaded(f.Run!), "7123 layered 100008696 must be active and loaded");
+        ushort layerBossActor = LocalDungeonNavigation.ActorBase(f.Run! with { Room = layer100008696 });
+        var afterBossKill = f.Run! with { DeadActors = f.Run!.DeadActors.Add(layerBossActor) };
+        Check.True(LocalDungeonCombatRules.IsDungeonClearedAfterRoomClear(f.Run!, afterBossKill, layer100008696, true, false),
+            "Killing real Boss 109015887 in layered 100008696 at aligned (7,0) must trigger DungeonCleared");
     }
 
     private sealed record AccountFlagSeedCommand(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalChannelState? Channel = null) : SessionCommand;

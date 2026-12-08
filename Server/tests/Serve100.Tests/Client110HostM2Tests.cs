@@ -35,6 +35,8 @@ public static class Client110HostM2Tests
             OrdinaryBagCargoMoveSkipsFullN13AndReplaysWithN14);
         yield return ("110CN Host M2 C1421 reuses cached assets and C19 only emits N1360 when registered buff slots change",
             BuffRegistrationCacheAndSelectiveN1360);
+        yield return ("110CN Host M2 N19 orders single-key commands before hold-key '&' commands and preserves 1024B N376 tail",
+            SkillCommandRegistrationOrderAnd1024Locks);
     }
 
     private static readonly string ResourceHashA = new('A', 64);
@@ -513,9 +515,9 @@ public static class Client110HostM2Tests
         Check.Bytes([1], ack439.Body);
 
         var savedLocks = h.Session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.Gameplay.CommandLocks;
-        Check.True(savedLocks.HasValue, "C439 must persist first 512B command lock snapshot");
-        Check.Equal(512, savedLocks!.Value.Length);
-        Check.Bytes(flags1024.AsSpan(0, 512).ToArray(), savedLocks.Value.ToArray());
+        Check.True(savedLocks.HasValue, "C439 must persist full 1024B command lock snapshot");
+        Check.Equal(Client110SkillsMailPackets.CommandLockBytes, savedLocks!.Value.Length);
+        Check.Bytes(flags1024, savedLocks.Value.ToArray());
 
         // 2. C331 valid manual command save -> strict 1B ACK331 [1] (not 100-cap normalized list!)
         h.Sent.Clear();
@@ -1380,5 +1382,135 @@ public static class Client110HostM2Tests
             10040099 => new LocalPlayerMailAttachmentPolicy(10040099, ResourceHashA, LocalMailAttachmentRule.Sealed),
             _ => null
         };
+    }
+
+    private static async Task SkillCommandRegistrationOrderAnd1024Locks()
+    {
+        // 1. Verify binary 5B PVF token classification matches client CCommandChecker priority buckets:
+        //    plain single-step (0) < hold-key '&' single-step (1) < multi-step/passive (2).
+        static byte[] BuildBinarySkl(params (byte Token, string Text)[] tokens)
+        {
+            var raw = new byte[tokens.Length * 5];
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                raw[i * 5] = tokens[i].Token;
+                BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(i * 5 + 1), i);
+            }
+            return raw;
+        }
+        static byte Classify(params (byte Token, string Text)[] tokens) =>
+            Serve100.Infrastructure.Resources.PvfResourceProvider.DecodeSkillCommandRegistrationOrder(
+                BuildBinarySkl(tokens), id => tokens[id].Text);
+
+        Check.Equal((byte)0, Classify((3, "[command]"), (5, "(SKILL)"), (3, "[/command]")));
+        Check.Equal((byte)1, Classify((3, "[command]"), (5, "(RIGHT)"), (7, "&"), (5, "(SKILL)"), (3, "[/command]")));
+        Check.Equal((byte)1, Classify((3, "[command]"), (5, "(DOWN)"), (7, "&"), (5, "(JUMP)"), (3, "[/command]")));
+        Check.Equal((byte)2, Classify((3, "[command]"), (5, "(LEFT)"), (7, ","), (5, "(RIGHT)"), (7, ","), (5, "(SKILL)"), (3, "[/command]")));
+        Check.Equal((byte)2, Classify((3, "[type]"), (6, "[passive]")));
+
+        // 2. Verify N19 emits plain single-step skills (11, 46, 190) before hold-key '&' skills (5, 8, 169),
+        //    and multi-step/passive skills (68) last, preventing single-key r8b=1 preemption.
+        var catalog = new CommandOrderSkillCatalog();
+        var skills = ImmutableArray.Create(
+            new LocalLearnedSkill(5, 1, 18),   // HardAttack: (UP) & (SKILL) -> tier 1
+            new LocalLearnedSkill(8, 1, 45),   // TripleSlash: (RIGHT) & (SKILL) -> tier 1
+            new LocalLearnedSkill(11, 1, 19),  // DashAttackMultiHit: (ATTACK) -> tier 0
+            new LocalLearnedSkill(46, 1, 42),  // UpperSlash: (SKILL) -> tier 0
+            new LocalLearnedSkill(68, 1, 7),   // ChargeCrash: multi-step -> tier 2
+            new LocalLearnedSkill(169, 1, 20), // BackStep: (DOWN) & (JUMP) -> tier 1
+            new LocalLearnedSkill(190, 1, 21)  // QuickStanding: (JUMP) -> tier 0
+        );
+        await using var h = new HostHarness();
+        h.SeedCharacter(id: 1, name: "SwordMaster", job: 0, level: 110, growType: 1, initialized: true);
+        await h.EnterTownReadyAsync();
+        var baseChar = h.Session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!;
+        var character = baseChar with { Gameplay = baseChar.Gameplay with { Skills = skills } };
+
+        byte[] n19 = LocalSkillsModule.SkillsBody(character, catalog);
+        ushort[] wireIds = ReadFirstTreeSkillIds(n19);
+        Check.Equal("11,46,190,5,8,169,68", string.Join(",", wireIds));
+
+        // 3. Verify 1024B stored locks preserve bytes 512..1023 verbatim, while 512B legacy snapshots still zero-extend.
+        byte[] stored1024 = new byte[1024];
+        stored1024[186] = 0;
+        stored1024[530] = 0x34;
+        stored1024[531] = 0x12;
+        byte[] notice1024 = Client110SkillsMailPackets.CommandLockNoticeFromStored(stored1024);
+        Check.Equal(1028, notice1024.Length);
+        Check.Equal((byte)0x34, notice1024[4 + 530]);
+        Check.Equal((byte)0x12, notice1024[4 + 531]);
+
+        byte[] stored512 = new byte[512];
+        stored512[256] = 46;
+        byte[] notice512 = Client110SkillsMailPackets.CommandLockNoticeFromStored(stored512);
+        Check.Equal(1028, notice512.Length);
+        Check.Equal((byte)46, notice512[4 + 256]);
+        Check.Equal((byte)0, notice512[4 + 530]);
+    }
+
+    private static ushort[] ReadFirstTreeSkillIds(byte[] n19Body)
+    {
+        // Skip 4-byte length prefix; decode outer message field 2 (first tree) -> repeated field 3 -> field 2 (skillId).
+        var ids = new List<ushort>();
+        int at = 4;
+        static ulong ReadVarint(byte[] buf, ref int p)
+        {
+            ulong v = 0; int shift = 0;
+            while (true) { byte b = buf[p++]; v |= (ulong)(b & 0x7F) << shift; if ((b & 0x80) == 0) return v; shift += 7; }
+        }
+        while (at < n19Body.Length)
+        {
+            ulong tag = ReadVarint(n19Body, ref at);
+            int field = (int)(tag >> 3), wire = (int)(tag & 7);
+            if (wire == 0) { ReadVarint(n19Body, ref at); continue; }
+            int len = (int)ReadVarint(n19Body, ref at);
+            if (field == 2 && ids.Count == 0)
+            {
+                int end = at + len;
+                while (at < end)
+                {
+                    ulong t2 = ReadVarint(n19Body, ref at);
+                    int f2 = (int)(t2 >> 3), w2 = (int)(t2 & 7);
+                    if (w2 == 0) { ReadVarint(n19Body, ref at); continue; }
+                    int l2 = (int)ReadVarint(n19Body, ref at);
+                    int e2 = at + l2;
+                    if (f2 == 3)
+                    {
+                        while (at < e2)
+                        {
+                            ulong t3 = ReadVarint(n19Body, ref at);
+                            int f3 = (int)(t3 >> 3), w3 = (int)(t3 & 7);
+                            if (w3 == 0)
+                            {
+                                ulong val = ReadVarint(n19Body, ref at);
+                                if (f3 == 2) ids.Add((ushort)val);
+                            }
+                            else { int l3 = (int)ReadVarint(n19Body, ref at); at += l3; }
+                        }
+                    }
+                    else at = e2;
+                }
+                break;
+            }
+            at += len;
+        }
+        return [.. ids];
+    }
+
+    private sealed class CommandOrderSkillCatalog : ILocalSkillCatalog
+    {
+        private static LocalSkillDefinition Def(ushort id, byte order) => new(
+            id, true, 1, 1, [10], [], [], [], [], [10], [], 0, ResourceHashA)
+        { CommandRegistrationOrder = order };
+
+        public LocalSkillDefinition? Get(byte job, ushort id) => id switch
+        {
+            11 or 46 or 190 => Def(id, 0),
+            5 or 8 or 169 => Def(id, 1),
+            68 => Def(id, 2),
+            _ => null
+        };
+
+        public ImmutableArray<LocalLearnedSkill> Initial(byte job) => [];
     }
 }

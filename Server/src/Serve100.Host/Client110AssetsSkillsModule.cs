@@ -122,9 +122,9 @@ public static class Client110AssetsSkillsModule
         ArgumentNullException.ThrowIfNull(character);
 
         var displayed = LocalSkillBuilds.Display(character, LocalSkillBuilds.IsDuel(context.Session.Snapshot.Get<LocalChannelState>()));
-        byte[] legacyLocks = displayed.Gameplay.CommandLocks?.ToArray() ?? EmptyCommandLocks();
+        byte[] storedLocks = displayed.Gameplay.CommandLocks?.ToArray() ?? EmptyCommandLocks();
         await NoticeAsync(context, seq, Client110SkillsMailPackets.CommandLockNoticeOpcode,
-            Client110SkillsMailPackets.CommandLockNoticeFromLegacy(legacyLocks), token);
+            Client110SkillsMailPackets.CommandLockNoticeFromStored(storedLocks), token);
         await LocalSkillsModule.ProjectAsync(context, seq, character, token, rebuildCombos: true);
     }
 
@@ -208,7 +208,7 @@ public static class Client110AssetsSkillsModule
             if (displayed.Gameplay.CommandLocks is { } configuration && LocalSkillsPackets.HasAttackTypeOverride(configuration.AsSpan()))
             {
                 await NoticeAsync(context, packet.Sequence, Client110SkillsMailPackets.CommandLockNoticeOpcode,
-                    Client110SkillsMailPackets.CommandLockNoticeFromLegacy(configuration.AsSpan()), token);
+                    Client110SkillsMailPackets.CommandLockNoticeFromStored(configuration.AsSpan()), token);
             }
         }
     }
@@ -1154,8 +1154,7 @@ public static class Client110AssetsSkillsModule
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             byte[] flags1024 = Client110SkillsMailPackets.ReadCommandLockSave(packet.Body);
-            var legacy512 = ImmutableArray.Create(flags1024, 0, Client110SkillsMailPackets.LegacyCommandLockBytes);
-            var result = await context.Session.SubmitAsync(new LocalSkillCommandLockCommand(legacy512), token);
+            var result = await context.Session.SubmitAsync(new LocalSkillCommandLockCommand(ImmutableArray.Create(flags1024)), token);
             var outcome = result.Outcome as LocalGameplayOutcome
                 ?? throw new ProtocolException("Skill command lock executor returned an unexpected result");
             await context.RecordResultAsync("Client110SkillCommandLocks" + outcome.Result, JsonSerializer.Serialize(new
@@ -1351,7 +1350,8 @@ public static class Client110AssetsSkillsModule
                 : packet.Opcode == 28
                     ? LocalSkillsPackets.SlotAccepted(tree, source, destination)
                     : outcome.Training is { } training
-                        ? LocalSkillsPackets.TrainingAccepted(training.Tree, training.Sp, training.Tp, SkillWireRows(training.Changed), training.Mode)
+                        ? LocalSkillsPackets.TrainingAccepted(training.Tree, training.Sp, training.Tp,
+                            LocalSkillsModule.OrderRows(training.Changed, outcome.Account.Selected?.Job ?? 0, context.SkillCatalog), training.Mode)
                         : throw new ProtocolException("Skill outcome omitted the committed training projection");
 
             await ReplyAsync(context, packet.Opcode, packet.Sequence, body, token);

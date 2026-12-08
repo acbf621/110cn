@@ -86,22 +86,36 @@ public static class Client110AttendanceEventsModule
             return;
 
         var now = clock();
+        var activeSet = GetActiveEventSet(festival, battlePass, now);
+        bool autoAttend2370 = activeSet.Contains(Client110AttendanceEventPackets.DailyAttendanceEventId)
+            && catalog.Daily2370 is { AutoSendDailyReward: true };
         int addSec = ConsumeOnlineSeconds(context.Session, account, now);
         Client110AttendanceEventsState state = Client110AttendanceEventsState.Empty;
+        bool mailDelivered = false;
+        LocalAccountSnapshot effectiveAccount = account;
         try
         {
             var effect = await context.Session.SubmitAsync(
-                new Client110AttendanceEventsCommand(sequence, Client110AttendanceOperation.Sync, AddOnlineSeconds: addSec), token);
+                new Client110AttendanceEventsCommand(
+                    sequence,
+                    Client110AttendanceOperation.Sync,
+                    Arg0: autoAttend2370 ? 1 : 0,
+                    AddOnlineSeconds: addSec),
+                token);
             if (effect.Outcome is Client110AttendanceEventsOutcome outcome)
+            {
                 state = outcome.State;
+                mailDelivered = outcome.Accepted && outcome.MailDelivered;
+                if (outcome.Account is { } updatedAcc)
+                    effectiveAccount = updatedAcc;
+            }
         }
         catch (NotSupportedException)
         {
             state = Client110AttendanceEventsRules.NormalizeForTime(null, catalog, battlePass?.Invoke(), now, addSec);
         }
 
-        var activeSet = GetActiveEventSet(festival, battlePass, now);
-        var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(4);
+        var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(5);
 
         if (activeSet.Contains(Client110AttendanceEventPackets.DailyAttendanceEventId) && catalog.Daily2370 is { } dailyCfg)
         {
@@ -125,7 +139,7 @@ public static class Client110AttendanceEventsModule
         }
 
         frames.Add((0, Client110AttendanceEventPackets.EventCenterNoticeOpcode,
-            ToEventCenterNotice(state, catalog, battlePass?.Invoke(), account, activeSet, now)));
+            ToEventCenterNotice(state, catalog, battlePass?.Invoke(), effectiveAccount, activeSet, now)));
 
         if (state.GetCharacterFatigueMileage(account.Selected.Id) is uint fatigueMileage and > 0)
         {
@@ -134,6 +148,8 @@ public static class Client110AttendanceEventsModule
         }
 
         await Client110FestivalItemsModule.SendAllAsync(context, sequence, frames, token);
+        if (mailDelivered)
+            await TrySendMailAlarmAsync(context, sequence, token);
     }
 
     internal static async ValueTask<RouteResult> HandleHoneyTime680Async(
@@ -760,15 +776,19 @@ public static class Client110AttendanceEventsModule
                 return 2;
             return daily.AccumulatedDays >= config.AccumulateRewards[index].RequiredDays ? 1 : 0;
         }
+        int totalDays = Math.Clamp(config?.TotalDays ?? 21, 1, 35);
+        int highlightDayIndex = todayAttended
+            ? Math.Clamp(daily.AccumulatedDays - 1, 0, totalDays - 1)
+            : (daily.AccumulatedDays >= totalDays ? 0 : Math.Clamp(daily.AccumulatedDays, 0, totalDays - 1));
         return new Client110DailyAttendance2370Notice(
             AccumulatedDays: daily.AccumulatedDays,
             Tier0State: TierState(0),
             Tier1State: TierState(1),
             Tier2State: TierState(2),
             Tier3State: TierState(3),
-            DisplayParam: 0,
+            DisplayParam: todayAttended ? 1 : 0,
             TodayAttended: todayAttended,
-            ExtraFlag: 0);
+            ExtraFlag: highlightDayIndex);
     }
 
     public static Client110HoneyTimeNotice ToHoneyTimeNotice(Client110AttendanceEventsState state)

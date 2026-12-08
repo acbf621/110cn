@@ -4287,6 +4287,8 @@ public static partial class Client110BakalRaidModule
                     if (raid.BakalHpUnlockGrade > 0)
                         raid.BakalHpUnlockGrade--;
                     raid.Symbols[SymbolBakalHpUnlockGrade] = raid.BakalHpUnlockGrade;
+                    if (TryGetDragonAwakenSymbolByDungeon(dungeonId, out uint awakenSym))
+                        raid.Symbols[awakenSym] = 0u;
                     if (raid.IsHard && TryGetCounterWeaponSymbolByDungeon(dungeonId, out uint counterSym))
                         raid.Symbols[counterSym] = 1u;
                     if (TryGetDragonAwakenTimerKey(dungeonId, out sbyte aKey, out uint aSlot))
@@ -5355,8 +5357,9 @@ public static partial class Client110BakalRaidModule
                     }
                 }
 
-                // 提前进入未苏醒的龙房（100003150/3151/3152）立即唤醒该龙
-                if (TryGetDragonAwakenSymbolByDungeon(dungeonId, out uint awakenSym)
+                // 提前进入未苏醒的龙房（100003150/3151/3152）立即唤醒该龙；已击杀空房禁止再次置位污染符号
+                if (!raid.ClearedDungeons.Contains(dungeonId)
+                    && TryGetDragonAwakenSymbolByDungeon(dungeonId, out uint awakenSym)
                     && (!raid.Symbols.TryGetValue(awakenSym, out uint prevAwaken) || prevAwaken == 0u))
                 {
                     raid.Symbols[awakenSym] = 1u;
@@ -5705,7 +5708,8 @@ public static partial class Client110BakalRaidModule
                             if (actorKey <= ushort.MaxValue && peerRun.RunId == afterRun?.RunId
                                 && peerRun.Room?.MapId == currentRoom?.MapId)
                                 peerNotices.AddRange(BuildDragonLadyCleanupNotices(peerRun, peerCombat.Run, (ushort)actorKey, 0));
-                            peerNotices.Add(EncodeNotice(31, 0, Client110DungeonPackets.DungeonClearedNoticeN31()));
+                            if (!Client110DungeonModule.SuppressDungeonClearNoticeN31(peerCombat.Run.Definition?.Id))
+                                peerNotices.Add(EncodeNotice(31, 0, Client110DungeonPackets.DungeonClearedNoticeN31()));
                         }
                         if (peerNotices.Count > 0)
                             peer.TrySendBatchChunked(peerNotices, () => peer.Session.Snapshot.Active);

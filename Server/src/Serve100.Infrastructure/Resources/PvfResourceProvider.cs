@@ -346,6 +346,52 @@ public sealed class PvfResourceProvider : IResourceProvider
         if(result.Count!=required.Count)throw new InvalidDataException("Required native create-variable set is incomplete");
         return result.ToImmutable();
     }
+    internal byte ReadSkillCommandRegistrationOrder(string resourcePath,int maximumBytes)
+    {
+        int limit=EffectiveScriptBudget(maximumBytes);
+        using var read=Acquire();var archive=read.Archive;
+        int index=Entry(archive,resourcePath,limit);
+        byte[] raw=Raw(archive,index);
+        if(archive.Items[index].DataType==1 && raw.Length%5==0)
+            return DecodeSkillCommandRegistrationOrder(raw,archive.ResolveString);
+        return ClassifySkillCommandText(Text(archive,index,limit));
+    }
+    internal static byte DecodeSkillCommandRegistrationOrder(byte[] raw,Func<int,string> resolve)
+    {
+        if(raw.Length%5!=0)return 2;
+        bool inCommand=false,hasKey=false,hasHold=false;
+        for(int at=0;at<raw.Length;at+=5)
+        {
+            byte token=raw[at];
+            int value=BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(at+1));
+            if(token==3)
+            {
+                string tag=resolve(value);
+                if(string.Equals(tag,"[command]",StringComparison.OrdinalIgnoreCase))inCommand=true;
+                else if(inCommand)break;
+                continue;
+            }
+            if(!inCommand)continue;
+            if(token==5)hasKey=true;
+            else if(token==7)
+            {
+                string op=resolve(value);
+                if(op.IndexOfAny([',','!','~'])>=0)return 2;
+                if(op.IndexOf('&')>=0)hasHold=true;
+            }
+        }
+        return !hasKey ? (byte)2 : hasHold ? (byte)1 : (byte)0;
+    }
+    internal static byte ClassifySkillCommandText(string text)
+    {
+        var blocks=LocalGameplayResourceText.Blocks(text,"command");
+        if(blocks.Length==0)return 2;
+        string body=blocks[0].Trim();
+        if(body.Length==0||body.Contains("{5=``}",StringComparison.Ordinal))return 2;
+        if(body.IndexOfAny([',','!','~'])>=0)return 2;
+        if(body.IndexOf('&')>=0)return 1;
+        return 0;
+    }
     internal string ReadDungeonMapText(string resourcePath,int maximumBytes)
     {
         int limit = EffectiveScriptBudget(maximumBytes);

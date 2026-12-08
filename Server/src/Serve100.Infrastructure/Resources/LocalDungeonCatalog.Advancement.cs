@@ -68,6 +68,12 @@ public sealed partial class LocalDungeonCatalog
                             var selectable=flags.Select((v,i)=>(v,i)).Where(x=>x.v=="1").Select(x=>(byte)x.i).ToImmutableArray();
                             if(!selectable.IsEmpty)definition=definition with {SelectableDifficulties=selectable};
                         }
+                        // 110CN 一觉 7123 的 [boss map] 指向 (4,0) 剧情房 76425（无阻塞怪，播完 Movie 630 后 MOVE MAP 进 5,0），
+                        // 而真正的通关目标 [clear map] 100008696 与真 Boss 109015887 挂在 (7,0) 的 CinematicLayer 上。
+                        // 对齐 BossX/BossY 到 (7,0)，避免 (4,0) 刚进房就被空 Boss 房规则提前结算、导致切往 (5,0) 被拒黑屏。
+                        var targetRoom=definition.Rooms.FirstOrDefault(room=>room.MapId==target||room.CinematicLayer?.MapId==target);
+                        if(targetRoom is not null&&(targetRoom.X!=definition.BossX||targetRoom.Y!=definition.BossY))
+                            definition=definition with {BossX=targetRoom.X,BossY=targetRoom.Y};
                     }
                     if(id is 100000194 or 100000325||id==7123&&!isClient110)definition=AwakeningActors(definition,maps);
                     if(id==7123&&!isClient110)definition=FirstAwakeningTransfer(definition,maps);

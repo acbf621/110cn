@@ -229,7 +229,11 @@ public static partial class Client110FestivalItemsModule
         if (combinedEventIds.Count > 0)
         {
             await SendNoticeAsync(context, Client110FestivalItemsPackets.EventVisibilityOpcode, packet.Sequence,
-                Client110FestivalItemsPackets.EventVisibility108(combinedEventIds, battlePassEndsAt), token);
+                Client110FestivalItemsPackets.EventVisibility108(
+                    combinedEventIds,
+                    battlePassEndsAt,
+                    dailyAttendanceDoubleDaysMmdd: Client110FestivalItemsPackets.UpcomingSundayMmdd(now)),
+                token);
         }
 
         var collectBoxBodies = BuildCollectBoxProjectionPackets(account, character, catalog, collectBoxes, now);

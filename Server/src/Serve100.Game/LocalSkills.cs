@@ -20,6 +20,11 @@ public sealed record LocalSkillDefinition(ushort Id,bool Active,int RequiredLeve
         : throw new InvalidDataException("Skill rank or TP cost is invalid");
     public LocalSkillQuestDiscount? QuestDiscount { get; init; }
     public ImmutableDictionary<int,bool> ThirdAwakeningRequirements { get; init; }=ImmutableDictionary<int,bool>.Empty;
+    // Client CCommandChecker::AddCommand (r8b=1 for single-command skills) inserts before
+    // the first incompatible single-step command when CompareCommand returns 0. Register
+    // plain single-step commands (0) first, hold-key '&' single-step commands (1) second,
+    // and multi-step/passive skills (2) last so single-key Z/X/C skills never preempt '&' skills.
+    public byte CommandRegistrationOrder { get; init; }=2;
     public int Cap(byte level,byte growType,bool skillMaster=false)
     {
         int grow=growType&15,stage=growType>>4;
@@ -71,6 +76,7 @@ public interface ILocalSkillCatalog
     // Dark knight (job 9) combination defaults from the matching PVF; null for
     // every other profession and for synthetic catalogs used by rule tests.
     LocalComboPreset? ComboPreset(byte job)=>null;
+    byte CommandRegistrationOrder(byte job,ushort id)=>Get(job,id)?.CommandRegistrationOrder??2;
     byte MaxJob=>15;
 }
 public sealed record LocalAdvancementSkillGrant(ushort Id,byte Level,byte RequiredLevel,byte Awakening);
@@ -201,6 +207,7 @@ public static class LocalSkillsRules
         var grants=catalog.AdvancementGrants(job,level,profile.Progression.GrowType).ToDictionary(g=>g.Id,g=>g.Level);
         var next=profile.Skills.ToList();var changed=ImmutableArray.CreateBuilder<LocalLearnedSkill>();
         var reserved=profile.Skills.Select(s=>s.Slot).ToHashSet();
+        var purchased=new HashSet<ushort>();
         foreach(var entry in request.Entries)
         {
             var definition=catalog.Get(job,entry.Id) ?? throw new LocalSkillRuleException("Skill is absent from character job",21);
@@ -219,6 +226,7 @@ public static class LocalSkillsRules
             }
             else
             {
+                purchased.Add(entry.Id);
                 if(!definition.Available(profile))throw new LocalSkillRuleException("Third awakening skill requirement is not met",217);
                 if(rank>definition.Cap(level,profile.Progression.GrowType,skillMaster))throw new LocalSkillRuleException("Skill exceeds character level/profession maximum",217);
                 for(int i=before+1;i<=rank;i++)
@@ -232,9 +240,18 @@ public static class LocalSkillsRules
         }
         // Final-set validation permits buying a prerequisite and its dependent together,
         // and prevents refunding a prerequisite while keeping its dependent.
+        // Native free grants (e.g. Soul Bender job0 branch2 grants skill18 Lv1 without
+        // purchase prerequisite41) remain valid at or below their free level unless
+        // this request actively purchases ranks in them.
         foreach(var row in next)
         {
             var definition=catalog.Get(job,row.Id) ?? throw new LocalSkillRuleException("Saved skill is absent from character job",7);
+            if(!purchased.Contains(row.Id))
+            {
+                int freeLevel=Math.Max(Math.Max(definition.FreeLevel,grants.GetValueOrDefault(row.Id)),
+                    LocalAutomaticAwakeningRules.FreeLevel(definition,level,profile,skillMaster));
+                if(row.Level<=freeLevel)continue;
+            }
             foreach(var required in definition.Prerequisites)
                 if(!next.Any(s=>s.Id==required.Id && s.Level>=required.Level))throw new LocalSkillRuleException("Required skill is not learned",19);
         }

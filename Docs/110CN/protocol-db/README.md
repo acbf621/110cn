@@ -1,14 +1,14 @@
 # 110CN 协议与函数知识库 (`dnf110_knowledge.db`)
 
-> 生成时间：`2026-12-08T02:23:17Z` | 构建耗时：`1.8s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
+> 生成时间：`2026-12-08T09:55:06Z` | 构建耗时：`2.04s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
 
 ## 1. 数据总览
 
 | 维度 | 数量 | 说明 |
 | :--- | ---: | :--- |
 | **协议总记录 (`packets`)** | **4188** | C2S: 1321 / ACK: 1156 / NOTI: 1711 |
-| **客户端函数 (`functions`)** | **708** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
-| **关键流程/避坑 (`flows`)** | **138** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
+| **客户端函数 (`functions`)** | **720** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
+| **关键流程/避坑 (`flows`)** | **141** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
 | **DNF.exe 二进制直扫** | C2S 1297 / ACK 1147 / NOTI 1708 | 附官方枚举名表 CMD 2163 + NOTI 2475 |
 | **C2S 服务端对接状态** | implemented 422 / silent 24 / missing 875 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
 | **协议验证层级** | curated 771 / index_asset 111 / auto_binary 3301 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
@@ -167,6 +167,10 @@ python build_knowledge_db.py --no-cache
   - 关联包：`C2061, N27, N28, N29`
 - **`bakal_door_spawn_and_c45_room_extension_passthrough`** (`bakal_legion`) — **巴卡尔跨图过门 C2061 门坐标落位与同副本 C45 18B RoomExtension 透传铁律**
   - 避坑：1) 丢弃 C2061 的 SpawnPixelX/Y/WidthX/Y 会导致客户端首房 N29 收到 spawnX/Y=-1，走 0x49f6e84->0x39e18a0 回落目标图默认出生点(常见表现为从下面门走出却落到下个房间的最右边)。2) 若对已被服务端重定向改房的 C2061 强套旧房间像素坐标会导致落点越界/卡墙，必须校验 actualRoom==(req.StartRoomX, req.StartRoomY)。
+- **`bakal_dragon_awaken_symbol_clear_and_no_n31_ironrule`** (`bakal_legion`) — **巴卡尔三龙觉醒符号清零与非终结图严禁下发 N31 铁律**
+  - 流程：1) 击杀三巨龙(邪龙 100003151 / 冰龙 100003150 / 狂龙 100003152)后，清零对应觉醒符号 205/206/207 并通过 N570 广播，且再次路过已击杀空龙房(ClearedDungeons.Contains)时绝不再写回 1u；2) 巴卡尔团本 15 张原生声明 [ignore default dungeon clear] 的非终结图(100003150..100003164)在单人战斗投影、多人镜像队友与 C117 确认路径统一抑制下
+  - 避坑：① 漏清 205/206/207 或路过空龙房误置 1u，会导致 0xe7a782 持续施加区域负面效果且 0x1205bb0/0x122ad4b 大地图污染特效残留；② 100003159(恶斗之狱-雷之埃克莱尔 109014469)召唤的无敌隐藏血条小怪 109014475(电光龙托内尔，[hp destroy] 0/[hide hp gauge] 1)依赖 Tonnerre/Action/Common/Proc.act 以 [CHECK TIME EX] 100 [TI
+  - 关联包：`N570, N31, C39, N38, C117`
 - **`bakal_dragon_lady_buff_and_hidden_mobs`** (`bakal`) — **巴卡尔三龙女拿Buff与隐身龙人杂兵阻挡铁律**
   - 流程：大地图图标与重生倒计时N583统一对齐真实[boss map]槽位(100003153斯万=slot2/100007461(1,0), 100003155司特茨=slot28/100007473(1,0), 100003159埃克莱尔=slot35/100007489(0,1)) -> LocalDungeonCatalog.ClearBakalHiddenDragonBlocking解除三龙女与走廊图4种[init visible hide]龙人杂兵(109014490/1
   - 避坑：四种龙人杂兵.mob全带[init visible hide]不可见不可击杀，若BlocksRoom=true既锁死过渡门又阻塞击杀Boss后的清图发Buff；MapLocationId与TimerKeySwan/Steich/EclairRespawn槽位不可错配到(0,0)或走廊格
@@ -195,7 +199,3 @@ python build_knowledge_db.py --no-cache
   - 流程：1) 进城/入团/重连 N2 Mode0 必须在倒数第 26 字节(0x43073ed->0x43073fa Set4b4)写入 character.ServerGroup(110CN=1)，使 [MyUser+0x4b4] 与 N578 成员 MatchRaw04(=1) 一致；2) 新入团或重连收到 N578(Action=0) 后，IsMeInRaid(0x39a2d80) 校验通过并调用 SetMyRaidId(0x39af5e0)，战况表(0x11f0fb0/0x1
   - 避坑：1) 致命坑：N2 Mode0 尾部 0x43073ed 若沿用 100 级写死 U8(0)，会导致 110CN 全客户端 214 处 GetServerGroup() 读 0，使 N578(0) 认领 100% 失败，同时触发队员看不到战况表、N574(2) 被丢弃、巴卡尔/四龙顶部 Boss 血条为空、且直到有人触发 N578(Action=3) 才突然恢复的假象；2) 严禁在第 1 次 C120(SpecialLobby Ready=false) 就消费 Disconn
   - 关联包：`N2, N578, N2309, N574, C120, C121, C654, C2071`
-- **`bakal_multiplayer_c2061_direct_move_zero_blackscreen`** (`bakal_legion`) — **巴卡尔多人 C2061 零黑屏进图、C45 过门与攻城怪房间实体注入**
-  - 流程：1) 小队长发 C2061(45B，跳13B)；2) 服务端校验小队长、1500ms 切营地冷却、正殿再入场冷却、[PARTY MAX]=1 互斥及 8 张核心图 (0,0) 死房覆盖，并按当前三条走廊活跃攻城怪(12->109014471 brute / 13->109014479 steel dragon)构造 ExtraMonstersByMapId(NativeSpawnIndex=10000, Level=140, Type=3, team=100)；3) 若分队 
-  - 避坑：1) DNF.exe 0x49fbda0 -> 0x49f2b40(0x49f3493) 多人过门硬铁律：门框人数阈值 threshold = floor(N*0.5 + 1.0)（2人队必须2人都进门框，3人至少2人，4人至少3人，不足返回3永不发C45）；仅 Host([g_Party+0x120]==MySlot, 0x4a5abd0) 发 C45；任意成员 g_Party+0x1e0(0x4a57930) 或 +0x1d8(0x4a579a0) 非0均拦截 C45；N
-  - 关联包：`C2061, ACK2061, N2, N3, N9, N11, N26, N27, N28, N29, C37, C39, C45, C72, C2072, N570, N571, N572, N2293, N2294, N2298`

@@ -53,6 +53,24 @@
       "wire_layout": "opaque telemetry payload, no ACK",
       "notes": "云服真实玩家触发的手柄遥测日志上报，expects_ack=0，在 110CN 桥接层静默观察。",
       "verified_source": "cloud events.jsonl b2892cb8d0664f4ea52faf844dfcb655 (2026-12-07) + Server/src/Serve100.Host/Client110BridgeModule.cs"
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1198,
+      "name_cn": "110CN 神界见面礼每日签到状态(Event 2370, 37B)",
+      "name_en": "NOTI_EVENT_DAILY_ATTENDANCE_2370",
+      "domain": "event_mall",
+      "crypto_slot": 8,
+      "block_size": 8,
+      "logical_len": "37B (slot 8, bs=8)",
+      "expects_ack": 0,
+      "client_rvas": ["0x2cf6910", "0x2dde090", "0x2dde110", "0x2dde530", "0x4353f0d"],
+      "server_status": "implemented",
+      "server_handler": "Client110AttendanceEventsModule",
+      "wire_layout": "I32(2370) + U8(0) + I32(accDays -> +0x480) + I32[4](tierStates 0/1/2) + I32(todayProgress -> +0x478) + I32(todayAttended -> +0x4c8/+0x498) + I32(highlightDayIndex -> +0x4cc)",
+      "notes": "【2026-12-08 反汇编与 PVF 实证】1) event/chn_event/chn_dailyattendanceanytimeevent.evt 配置 [auto send daily reward]=1，对应 UI EventDailyAttendanceWindow(3weeks).xui 仅有 1 个按钮 ID=701(领取累积奖励 C1288 action=1)，无每日签到按钮；服务端必须在角色每日首次进城 Sync(Arg0=1) 自动完成当日签到（UTC+8 周日自动双倍 +2 天，单轮末日不跨轮清空掩码）并通过系统邮件发放奖励+推送 N99；2) N108 (0x4353f0d -> 0x2dde090) 对 Event 2370 下发的 int_data[0] 写入 this+0x47c(每日任务目标次数=1，而非总天数 21，21 由客户端从 .evt 读取写入 this+0x4d4)，int_data[1..10] 为最多 10 个双倍签到日 MMDD(如 1213)；3) N1198 +0x19 写入 this+0x478(今日完成次数)，+0x21 写入 this+0x4cc(当日高亮格子 0-based 索引，决定格子框选与已签状态切换)。",
+      "verified_source": "DNF.exe RVA 0x4353f0d/0x2dde090/0x2cf6fbb/0x2dde110/0x2dde530 + Script.pvf chn_dailyattendanceanytimeevent.evt & EventDailyAttendanceWindow(3weeks).xui + Client110BattlePassAndAttendanceTests (2026-12-08)"
     }
   ],
   "flows": [

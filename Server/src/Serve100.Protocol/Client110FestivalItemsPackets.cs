@@ -243,11 +243,31 @@ public static class Client110FestivalItemsPackets
     // U16(count) + count * [U16(eventId) + U32(0) + U32(0) + U32(0) + U8(0)]
     // + U8(paramCount) + paramCount * [U16(eventId) + 12 * I32(params)].
     // 始终携带 Event 2413 (700/100ms 拍卖行冷却防崩)；当战令激活时自动包含 Event 2520 及其截止时间参数；
-    // 当每日签到 Event 2370 激活时附带其赛季总天数参数 (int_data[0]=21)。
+    // 当每日签到 Event 2370 激活时 (0x4353f0d -> 0x2dde090)：int_data[0] 写入每日任务目标次数(this+0x47c)，
+    // int_data[1..10] 写入最多 10 个双倍签到日(MMDD，如 1213 表示 12 月 13 日)。
+    public static int[] UpcomingSundayMmdd(DateTimeOffset now, int count = 10)
+    {
+        int clamped = Math.Clamp(count, 0, 10);
+        if (clamped == 0)
+            return [];
+        var cn = now.ToOffset(TimeSpan.FromHours(8));
+        var serviceDate = cn.Hour < 6 ? cn.Date.AddDays(-1) : cn.Date;
+        int daysUntilSunday = ((int)DayOfWeek.Sunday - (int)serviceDate.DayOfWeek + 7) % 7;
+        var nextSunday = serviceDate.AddDays(daysUntilSunday);
+        int[] result = new int[clamped];
+        for (int i = 0; i < clamped; i++)
+        {
+            var d = nextSunday.AddDays(i * 7);
+            result[i] = d.Month * 100 + d.Day;
+        }
+        return result;
+    }
+
     public static byte[] EventVisibility108(
         IReadOnlyList<ushort> eventIds,
         uint? battlePassEndsAt = null,
-        int dailyAttendanceTotalDays = 21)
+        int dailyAttendanceTargetCount = 1,
+        IReadOnlyList<int>? dailyAttendanceDoubleDaysMmdd = null)
     {
         ArgumentNullException.ThrowIfNull(eventIds);
         bool includeBattlePassParam = battlePassEndsAt is > 0 and <= int.MaxValue;
@@ -293,8 +313,11 @@ public static class Client110FestivalItemsPackets
         if (hasDailyAttendanceId)
         {
             writer.U16(Client110AttendanceEventPackets.DailyAttendanceEventId)
-                .I32(Math.Clamp(dailyAttendanceTotalDays, 1, 35))
-                .Raw(new byte[44]);
+                .I32(Math.Clamp(dailyAttendanceTargetCount, 0, 999));
+            int doubleCount = dailyAttendanceDoubleDaysMmdd is null ? 0 : Math.Min(10, dailyAttendanceDoubleDaysMmdd.Count);
+            for (int i = 0; i < 10; i++)
+                writer.I32(i < doubleCount ? dailyAttendanceDoubleDaysMmdd![i] : 0);
+            writer.I32(0);
         }
         return writer.Bytes();
     }

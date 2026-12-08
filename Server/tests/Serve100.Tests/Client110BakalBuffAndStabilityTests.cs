@@ -83,6 +83,10 @@ internal static class Client110BakalBuffAndStabilityTests
             BakalClearCountAndPalaceDirectExitErosionSyncAsync);
         yield return ("110CN Bakal N570 sends delta-only symbol broadcasts after start (Symbol 107 placed last on start, never replayed on anger ticks or HP updates)",
             BakalN570DeltaBroadcastPreventsNpcAlertReplayAsync);
+        yield return ("110CN Bakal killing dragon lords (3150/3151/3152) clears awaken symbols 205/206/207, suppresses N31, and re-entering cleared room never re-awakens",
+            BakalDragonLordKillClearsAwakenSymbolAndReenterStaysClearedAsync);
+        yield return ("110CN Bakal Eclair (100003159) solo/party kill cleans hidden dragons without emitting N31 on C39/peer-mirror/C117",
+            BakalEclairKillSuppressesN31WhileCleaningHiddenDragonsAsync);
     }
 
     private static Task DragonLadyHiddenMobsUnblockedAndSlotsAlignedAsync()
@@ -2722,5 +2726,326 @@ internal static class Client110BakalBuffAndStabilityTests
         Check.True(!angerDelta.ContainsKey(Client110BakalRaidModule.SymbolSparazziAwaken));
         Check.True(!angerDelta.ContainsKey(Client110BakalRaidModule.SymbolSkasaAwaken));
         Check.True(!angerDelta.ContainsKey(Client110BakalRaidModule.SymbolHismaAwaken));
+    }
+
+    private static async Task BakalDragonLordKillClearsAwakenSymbolAndReenterStaysClearedAsync()
+    {
+        var clock = new ControllableBakalClock(DateTimeOffset.FromUnixTimeSeconds(1_760_040_000));
+        static LocalDungeonDefinition MakeDragonDef(uint dungeonId, uint mapId, uint bossCode)
+        {
+            var room = new LocalDungeonRoom(0, 0, mapId,
+                [new LocalDungeonMonster(bossCode, 140, 3, BlocksRoom: true) { NativeSpawnIndex = 10000u }], Gates: 0x0);
+            return new LocalDungeonDefinition(dungeonId, 1, 1, 0, 0, room)
+            {
+                Rooms = [room],
+                ResourceHash = SampleHash,
+                SelectableDifficulties = [0, 1, 2, 3, 4],
+                DisableDrops = true,
+                DisableClearReward = true,
+                DisableExperience = true,
+                UsesOrdinaryRewards = false,
+                UsesOrdinaryMonsterDrops = false,
+                ExperienceMultiplier = 0
+            };
+        }
+
+        var dragons = new (uint DungeonId, uint MapId, uint BossCode, uint AwakenSymbol)[]
+        {
+            (100003151u, 100007451u, 109014470u, Client110BakalRaidModule.SymbolSparazziAwaken), // 邪龙 205
+            (100003150u, 100007440u, 109014476u, Client110BakalRaidModule.SymbolSkasaAwaken),    // 冰龙 206
+            (100003152u, 100007456u, 109014477u, Client110BakalRaidModule.SymbolHismaAwaken),    // 狂龙 207
+        };
+        var dungeons = new MultiCatalog(dragons.Select(d => MakeDragonDef(d.DungeonId, d.MapId, d.BossCode)).ToArray());
+        var towns = new CampTownRoutes();
+        var quests = new EmptyQuests();
+        var templates = new RewardTemplates();
+        foreach (uint id in Client110BakalRaidModule.DefaultRewardPool)
+            templates.Add(new LocalItemTemplate(id, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 1000, 0, 1, 0xFFFF, SampleHash));
+        const string sampleChannelScript =
+            "[server]\n0\n"
+            + "19 `普通频道` 22 `[elven_guard]` 0 0 0 0 0 1 100 0 0 0 0 ``\n"
+            + "501 `自由决斗场` 13 `[pvp]` 0 0 0 0 0 1 100 0 0 0 0 ``\n"
+            + "252 `排位决斗场` 8 `[pvp]` 0 0 0 0 0 50 90 0 0 0 0 ``\n"
+            + "[/server]\n";
+        var catalog = LocalChannelCatalog.Parse(sampleChannelScript, includeSpecialLobbies: true, includeRaids: true, includeClient110: true);
+        var options = new Client110BakalRaidOptions(
+            StrictGates: false,
+            Clock: clock,
+            UseAuthenticInitialConsumables: true,
+            ItemTemplates: templates,
+            EnableInvaderWaveTimer: false,
+            EnableAuctionTimer: false);
+        var coordinator = new Client110BakalRaidModule.Client110BakalRaidCoordinator(options);
+        using var entryModule = new LocalEntryModule(new Client110BakalRaidTests.InMemoryBakalMailStore(), catalog.ChannelScriptFor(true), () => 28045, catalog);
+        var bakalRoutes = Client110BakalRaidModule.Routes(Client110DungeonModule.Routes(entryModule.Routes(), quests), options, coordinator)
+            .Where(kv => kv.Key is { Transport: TransportKind.Game, Direction: PacketDirection.ClientToServer, Class: 1 })
+            .ToDictionary(kv => kv.Key.Opcode, kv => kv.Value);
+
+        var stats = new LocalCharacterStats(new Dictionary<string, long>
+        {
+            ["hp_max"] = 10000, ["mp_max"] = 8000, ["strength"] = 500, ["vitality"] = 500,
+            ["intelligence"] = 500, ["spirit"] = 500, ["fire_resistance"] = 10, ["water_resistance"] = 10,
+            ["dark_resistance"] = 10, ["light_resistance"] = 10, ["inventory_limit"] = 50000,
+            ["hp_regen_speed"] = 10, ["mp_regen_speed"] = 10, ["move_speed"] = 1000,
+            ["attack_speed"] = 1000, ["cast_speed"] = 1000, ["hit_recovery"] = 500,
+            ["jump_power"] = 100, ["weight"] = 1000
+        }.ToImmutableDictionary());
+        var profile = new LocalGameplayProfile([new LocalLearnedSkill(1, 1, 0)], new LocalProgressionState(0, 50, 0, 1, 156, 156, 20261129, 10000, 8000), LocalQuestState.Empty, Initialized: true);
+        var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
+        ICommandExecutor chain = new LocalEntryExecutor(store, new LocalEntryTests.SyntheticTemplates(), towns, quests);
+        chain = new LocalAssetsExecutor(store, chain, templates);
+        chain = new LocalDungeonExecutor(store, towns, dungeons, chain, store, quests, clientDelegatedCombat: true);
+        chain = new LocalDungeonCombatExecutor(store, quests, new SyntheticProg(), new FixedExp(), chain, enabled: true);
+        chain = new LocalRevivalExecutor(store, chain);
+        chain = new LocalDungeonSettlementExecutor(store, store, chain);
+        chain = new SeedChain(chain);
+        await using var session = new GameSession(66, chain);
+        var outbound = new List<WirePacket>();
+        var allContexts = new List<RouteContext>();
+        var ch = new LocalCharacter(8805, 0, "DragonSlayer", 0, 110, 1700000000, 1, stats, 152, 1, 480, 240, 0, 0, SampleHash) { Gameplay = profile };
+        var assets = new LocalAssetsSnapshot(session.Id, 1, ch.Id, ch.Revision, []) { Gold = 500_000, Coin = 20 };
+        var account = new LocalAccountSnapshot("cloud:8805", session.Id, 1, LocalEntryPhase.Selected, [ch], ch);
+        var chan = new LocalChannelState(LocalChannelKind.SpecialLobby, Ready: true, Position: new LocalTownPoint(152, 1, 480, 240, 0)) { SpecialChannelId = Client110BakalRaidPackets.ChannelId };
+        var peerState = new LocalPartyPeerState(account.OwnerGuid, account.Epoch, new LocalPartyPeerEndpoint(0x0100007Fu, 0x0100007Fu, 18805, 1, 1400), 1);
+        store.Seed(account, assets);
+        await session.SubmitAsync(new LocalSeedCommand(account, assets, chan, peerState));
+        var ctx = new RouteContext(
+            session,
+            (raw, _) => { outbound.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        {
+            AuthenticatedAccount = account.Account,
+            ChannelId = Client110BakalRaidPackets.ChannelId,
+            Client110Bridge = true,
+            NativePeerKey = 8805u,
+            OnlinePeers = () => allContexts,
+            FindOnlinePeer = id => allContexts.FirstOrDefault(c => c.Session.Id == id)
+        };
+        allContexts.Add(ctx);
+
+        ValueTask<RouteResult> SendAsync(ushort op, byte[] body, ushort seq)
+            => bakalRoutes[op].HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, op, seq, false, body, []), ctx, CancellationToken.None);
+
+        await SendAsync(656, new PacketWriter().U8(8).Block("DragonClearTest"u8).U8(0).U8(0).U8(0).U8(0).U8(0).Bytes(), 1);
+        await SendAsync(661, new PacketWriter(12).U32(0).U32(8805).U32(1).Bytes(), 2);
+        await SendAsync(658, [], 3);
+
+        ushort seq = 10;
+        foreach (var dragon in dragons)
+        {
+            outbound.Clear();
+            byte[] enterBody = new PacketWriter(45).Raw(new byte[13]).I32((int)dragon.DungeonId).U32(0).I32(0).I32(0).I32(0).I32(0).I32(0).I32(0).Bytes();
+            Check.Equal("Client110BakalDirectMoveAccepted", (await SendAsync(2061, enterBody, seq++)).Outcome);
+            await SendAsync(37, new byte[8], seq++);
+
+            var enterSymbols = outbound.Where(f => f.Class == 0 && f.Opcode == 570)
+                .SelectMany(f => ParseN570Symbols(f.Body))
+                .GroupBy(kv => kv.Key).ToDictionary(g => g.Key, g => g.Last().Value);
+            if (enterSymbols.TryGetValue(dragon.AwakenSymbol, out uint awakenedVal))
+                Check.Equal(1u, awakenedVal);
+
+            outbound.Clear();
+            var run = ctx.Session.Snapshot.Get<LocalDungeonState>()!;
+            ushort bossActor = LocalDungeonNavigation.SceneActorBase(run);
+            var killRes = await SendAsync(39, BuildDeathC39(bossActor, 8805), seq++);
+            Check.Equal("LocalDungeonCombatAccepted", killRes.Outcome);
+
+            // 击杀对应三龙必须广播 N570 将该龙觉醒符号(205/206/207)清零，并抑制 N31 防止冻结副本时钟
+            Check.True(!outbound.Any(f => f.Class == 0 && f.Opcode == 31),
+                $"Bakal dragon lord {dragon.DungeonId} must suppress N31");
+            var clearSymbols = outbound.Where(f => f.Class == 0 && f.Opcode == 570)
+                .SelectMany(f => ParseN570Symbols(f.Body))
+                .GroupBy(kv => kv.Key).ToDictionary(g => g.Key, g => g.Last().Value);
+            Check.True(clearSymbols.TryGetValue(dragon.AwakenSymbol, out uint clearedVal) && clearedVal == 0u,
+                $"Dragon {dragon.DungeonId} kill must reset awaken symbol {dragon.AwakenSymbol} to 0");
+        }
+
+        // 再次路过已击杀的邪龙空房(100003151)：严禁把觉醒符号 205 重新置回 1
+        outbound.Clear();
+        byte[] reenterSparazzi = new PacketWriter(45).Raw(new byte[13]).I32(100003151).U32(0).I32(0).I32(0).I32(0).I32(0).I32(0).I32(0).Bytes();
+        Check.Equal("Client110BakalDirectMoveAccepted", (await SendAsync(2061, reenterSparazzi, seq++)).Outcome);
+        var reenterSymbols = outbound.Where(f => f.Class == 0 && f.Opcode == 570)
+            .SelectMany(f => ParseN570Symbols(f.Body))
+            .GroupBy(kv => kv.Key).ToDictionary(g => g.Key, g => g.Last().Value);
+        Check.True(!reenterSymbols.TryGetValue(Client110BakalRaidModule.SymbolSparazziAwaken, out uint reawakened) || reawakened == 0u,
+            "Re-entering a cleared dragon lord dungeon must never re-set awaken symbol 205");
+    }
+
+    private static async Task BakalEclairKillSuppressesN31WhileCleaningHiddenDragonsAsync()
+    {
+        // 边界守卫：100003150..100003164 抑制 N31；100003149(正殿) 与 100003165(最后一击) 保留 N31
+        Check.True(!Client110DungeonModule.SuppressDungeonClearNoticeN31(100003149u));
+        Check.True(Client110DungeonModule.SuppressDungeonClearNoticeN31(100003150u));
+        Check.True(Client110DungeonModule.SuppressDungeonClearNoticeN31(100003159u));
+        Check.True(Client110DungeonModule.SuppressDungeonClearNoticeN31(100003164u));
+        Check.True(!Client110DungeonModule.SuppressDungeonClearNoticeN31(100003165u));
+
+        var clock = new ControllableBakalClock(DateTimeOffset.FromUnixTimeSeconds(1_760_050_000));
+        var startRoom = new LocalDungeonRoom(0, 0, 100007488u,
+        [
+            new LocalDungeonMonster(109014800u, 140, 0, BlocksRoom: false),
+            new LocalDungeonMonster(109014491u, 140, 0, BlocksRoom: false)
+        ], Gates: 0x8);
+        var bossRoom = new LocalDungeonRoom(0, 1, 100007489u,
+        [
+            new LocalDungeonMonster(109014801u, 140, 0, BlocksRoom: false),
+            new LocalDungeonMonster(109014491u, 140, 0, BlocksRoom: false),
+            new LocalDungeonMonster(109014525u, 140, 0, BlocksRoom: false),
+            new LocalDungeonMonster(109014469u, 140, 3, BlocksRoom: true) { NativeSpawnIndex = 10000u }
+        ], Gates: 0x4);
+        var eclairDef = new LocalDungeonDefinition(100003159u, 1, 1, 0, 1, startRoom)
+        {
+            Rooms = [startRoom, bossRoom],
+            ResourceHash = SampleHash,
+            SelectableDifficulties = [0, 1, 2, 3, 4],
+            DisableDrops = true,
+            DisableClearReward = true,
+            DisableExperience = true,
+            UsesOrdinaryRewards = false,
+            UsesOrdinaryMonsterDrops = false,
+            ExperienceMultiplier = 0
+        };
+        var dungeons = new MultiCatalog([eclairDef]);
+        var towns = new CampTownRoutes();
+        var quests = new EmptyQuests();
+        var templates = new RewardTemplates();
+        foreach (uint id in Client110BakalRaidModule.DefaultRewardPool)
+            templates.Add(new LocalItemTemplate(id, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 1000, 0, 1, 0xFFFF, SampleHash));
+        const string sampleChannelScript =
+            "[server]\n0\n"
+            + "19 `普通频道` 22 `[elven_guard]` 0 0 0 0 0 1 100 0 0 0 0 ``\n"
+            + "501 `自由决斗场` 13 `[pvp]` 0 0 0 0 0 1 100 0 0 0 0 ``\n"
+            + "252 `排位决斗场` 8 `[pvp]` 0 0 0 0 0 50 90 0 0 0 0 ``\n"
+            + "[/server]\n";
+        var catalog = LocalChannelCatalog.Parse(sampleChannelScript, includeSpecialLobbies: true, includeRaids: true, includeClient110: true);
+        var options = new Client110BakalRaidOptions(
+            StrictGates: false,
+            Clock: clock,
+            UseAuthenticInitialConsumables: true,
+            ItemTemplates: templates,
+            EnableInvaderWaveTimer: false,
+            EnableAuctionTimer: false);
+        var coordinator = new Client110BakalRaidModule.Client110BakalRaidCoordinator(options);
+        using var entryModule = new LocalEntryModule(new Client110BakalRaidTests.InMemoryBakalMailStore(), catalog.ChannelScriptFor(true), () => 28046, catalog);
+        var bakalRoutes = Client110BakalRaidModule.Routes(Client110DungeonModule.Routes(entryModule.Routes(), quests), options, coordinator)
+            .Where(kv => kv.Key is { Transport: TransportKind.Game, Direction: PacketDirection.ClientToServer, Class: 1 })
+            .ToDictionary(kv => kv.Key.Opcode, kv => kv.Value);
+
+        var stats = new LocalCharacterStats(new Dictionary<string, long>
+        {
+            ["hp_max"] = 10000, ["mp_max"] = 8000, ["strength"] = 500, ["vitality"] = 500,
+            ["intelligence"] = 500, ["spirit"] = 500, ["fire_resistance"] = 10, ["water_resistance"] = 10,
+            ["dark_resistance"] = 10, ["light_resistance"] = 10, ["inventory_limit"] = 50000,
+            ["hp_regen_speed"] = 10, ["mp_regen_speed"] = 10, ["move_speed"] = 1000,
+            ["attack_speed"] = 1000, ["cast_speed"] = 1000, ["hit_recovery"] = 500,
+            ["jump_power"] = 100, ["weight"] = 1000
+        }.ToImmutableDictionary());
+        var profile = new LocalGameplayProfile([new LocalLearnedSkill(1, 1, 0)], new LocalProgressionState(0, 50, 0, 1, 156, 156, 20261129, 10000, 8000), LocalQuestState.Empty, Initialized: true);
+        var allContexts = new List<RouteContext>();
+        var framesBySession = new Dictionary<Guid, List<WirePacket>>();
+
+        async Task<(GameSession Session, RouteContext Context)> CreateMemberAsync(ushort charId, string name, int seedId)
+        {
+            var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
+            ICommandExecutor chain = new LocalEntryExecutor(store, new LocalEntryTests.SyntheticTemplates(), towns, quests);
+            chain = new LocalAssetsExecutor(store, chain, templates);
+            chain = new LocalDungeonExecutor(store, towns, dungeons, chain, store, quests, clientDelegatedCombat: true);
+            chain = new LocalDungeonCombatExecutor(store, quests, new SyntheticProg(), new FixedExp(), chain, enabled: true);
+            chain = new LocalRevivalExecutor(store, chain);
+            chain = new LocalDungeonSettlementExecutor(store, store, chain);
+            chain = new SeedChain(chain);
+            var session = new GameSession(seedId, chain);
+            var sent = new List<WirePacket>();
+            framesBySession[session.Id] = sent;
+            var ch = new LocalCharacter(charId, 0, name, 0, 110, 1700000000, 1, stats, 152, 2, 480, 240, 0, 0, SampleHash) { Gameplay = profile };
+            var assets = new LocalAssetsSnapshot(session.Id, 1, ch.Id, ch.Revision, []) { Gold = 500_000, Coin = 20 };
+            var account = new LocalAccountSnapshot($"cloud:{charId}", session.Id, 1, LocalEntryPhase.Selected, [ch], ch);
+            var chan = new LocalChannelState(LocalChannelKind.SpecialLobby, Ready: true, Position: new LocalTownPoint(152, 2, 480, 240, 0))
+            {
+                SpecialChannelId = Client110BakalRaidPackets.ChannelId,
+                PendingPlacement = false
+            };
+            var peerState = new LocalPartyPeerState(account.OwnerGuid, account.Epoch, new LocalPartyPeerEndpoint(0x0100007Fu, 0x0100007Fu, (ushort)(10000 + charId), 1, 1400), 1);
+            store.Seed(account, assets);
+            await session.SubmitAsync(new LocalSeedCommand(account, assets, chan, peerState));
+            var ctx = new RouteContext(
+                session,
+                (raw, _) => { sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+                (_, _) => ValueTask.CompletedTask)
+            {
+                AuthenticatedAccount = account.Account,
+                ChannelId = Client110BakalRaidPackets.ChannelId,
+                Client110Bridge = true,
+                NativePeerKey = charId,
+                OnlinePeers = () => allContexts,
+                FindOnlinePeer = id => allContexts.FirstOrDefault(c => c.Session.Id == id),
+                TrySendBatch = (batch, guard) =>
+                {
+                    if (!guard()) return false;
+                    foreach (var raw in batch)
+                        sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                    return true;
+                }
+            };
+            allContexts.Add(ctx);
+            return (session, ctx);
+        }
+
+        var (leadSession, leadCtx) = await CreateMemberAsync(8806, "EclairLead", 67);
+        var (mateSession, mateCtx) = await CreateMemberAsync(8807, "EclairMate", 68);
+        await using var _s1 = leadSession;
+        await using var _s2 = mateSession;
+
+        ValueTask<RouteResult> SendAsync(RouteContext ctx, ushort op, byte[] body, ushort seq)
+            => bakalRoutes[op].HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, op, seq, false, body, []), ctx, CancellationToken.None);
+
+        // 1) 建团、双人编入红队、开团、直入 100003159 恶斗之狱 Boss 房 (0,1)
+        await SendAsync(leadCtx, 656, new PacketWriter().U8(8).Block("EclairN31Test"u8).U8(0).U8(0).U8(0).U8(0).U8(0).Bytes(), 1);
+        await SendAsync(mateCtx, 10, new PacketWriter(15).U16(8806).U8(10).U32(100).U32(60000).U32(0).Bytes(), 1);
+        await SendAsync(leadCtx, 11, new PacketWriter(7).U16(8807).U8(10).U32(0u).Bytes(), 2);
+        await SendAsync(leadCtx, 661, new PacketWriter(12).U32(0).U32(8806).U32(1).Bytes(), 3);
+        await SendAsync(leadCtx, 661, new PacketWriter(12).U32(0).U32(8807).U32(1).Bytes(), 4);
+        await SendAsync(leadCtx, 658, new byte[4], 5);
+
+        byte[] enterEclairBoss = new PacketWriter(45).Raw(new byte[13]).I32(100003159).U32(0).I32(0).I32(1).I32(0).I32(0).I32(0).I32(0).Bytes();
+        Check.Equal("Client110BakalDirectMoveAccepted", (await SendAsync(leadCtx, 2061, enterEclairBoss, 6)).Outcome);
+        await SendAsync(leadCtx, 37, new byte[8], 7);
+        await SendAsync(mateCtx, 37, new byte[8], 7);
+
+        // 2) 队长击杀 109014469 雷之埃克莱尔：双方均收到 Boss N38 + 2 只隐身龙人清理 N38，但绝不发 N31
+        foreach (var list in framesBySession.Values) list.Clear();
+        var leadRun = leadCtx.Session.Snapshot.Get<LocalDungeonState>()!;
+        ushort firstActor = LocalDungeonNavigation.SceneActorBase(leadRun);
+        ushort bossActor = checked((ushort)(firstActor + 3));
+        Check.Equal("LocalDungeonCombatAccepted", (await SendAsync(leadCtx, 39, BuildDeathC39(bossActor, 8806), 7)).Outcome);
+
+        foreach (var (role, frames) in new[] { ("Leader", framesBySession[leadCtx.Session.Id]), ("Follower", framesBySession[mateCtx.Session.Id]) })
+        {
+            Check.True(!frames.Any(f => f.Class == 0 && f.Opcode == 31),
+                $"{role} must NOT receive N31 when killing Eclair (100003159) so Dungeon+0x148 timer keeps running for Tonnerre");
+            var n38Actors = frames.Where(f => f.Class == 0 && f.Opcode == 38)
+                .Select(f => BinaryPrimitives.ReadUInt16LittleEndian(f.Body.AsSpan(0, 2)))
+                .ToHashSet();
+            Check.True(n38Actors.Contains(bossActor), $"{role} must receive boss N38");
+            Check.True(n38Actors.Contains(checked((ushort)(firstActor + 1))), $"{role} must receive hidden dragon 109014491 cleanup N38");
+            Check.True(n38Actors.Contains(checked((ushort)(firstActor + 2))), $"{role} must receive hidden dragon 109014525 cleanup N38");
+        }
+
+        // 3) 即使客户端随后补发 C117，Settlement 确认路径也必须继续抑制 N31
+        framesBySession[leadCtx.Session.Id].Clear();
+        byte[] c117 = new byte[Client110DungeonPackets.BossConfirmationRequestBytes];
+        BinaryPrimitives.WriteUInt16LittleEndian(c117, 8806);
+        BinaryPrimitives.WriteUInt16LittleEndian(c117.AsSpan(2), bossActor);
+        await SendAsync(leadCtx, 117, c117, 8);
+        Check.True(!framesBySession[leadCtx.Session.Id].Any(f => f.Class == 0 && f.Opcode == 31),
+            "C117 confirmation on Bakal non-terminal dungeon 100003159 must also suppress N31");
+    }
+
+    private static byte[] BuildDeathC39(ushort actor, ushort owner)
+    {
+        var raw = new byte[Client110DungeonPackets.MonsterKillBaseBytes + 4];
+        BinaryPrimitives.WriteUInt32LittleEndian(raw, actor);
+        BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(4), owner);
+        return raw;
     }
 }

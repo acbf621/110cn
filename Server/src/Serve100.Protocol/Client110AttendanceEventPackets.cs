@@ -95,14 +95,14 @@ public static class Client110AttendanceEventPackets
     public static byte[] DailyAttendanceRejected3(ushort errorCode = 0)
         => Client110FestivalItemsPackets.Rejected3B(errorCode);
 
-    // N1198 (slot 8, bs=8B, RVA 0x2cf6910 -> 0x2dde110): Event 2370 总长 37B:
+    // N1198 (slot 8, bs=8B, RVA 0x2cf6910 -> 0x2dde110 -> 0x2dde530): Event 2370 总长 37B:
     //   +0x00 I32(2370)
     //   +0x04 U8(0 = 32B短载荷)
-    //   +0x05 I32(accumulatedDays)
+    //   +0x05 I32(accumulatedDays -> this+0x480)
     //   +0x09..+0x18 I32[4](tierStates[0..3]: 0未达成/1可领/2已领)
-    //   +0x19 I32(displayParam)
-    //   +0x1D I32(todayAttended != 0)
-    //   +0x21 I32(extraFlag)
+    //   +0x19 I32(todayProgress -> this+0x478, 今日已完成任务次数)
+    //   +0x1D I32(todayAttended != 0 -> this+0x4c8/0x498)
+    //   +0x21 I32(highlightDayIndex -> this+0x4cc, 当日目标格子 0-based 索引)
     public static byte[] DailyAttendanceNotice1198(Client110DailyAttendance2370Notice state)
     {
         ArgumentNullException.ThrowIfNull(state);

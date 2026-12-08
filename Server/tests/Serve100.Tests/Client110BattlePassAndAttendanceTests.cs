@@ -15,6 +15,7 @@ internal static class Client110BattlePassAndAttendanceTests
     {
         yield return ("110CN BattlePass permanent N108, Repeat arg=3, N1851 claimableCount/weeklyCap, ClaimAll, C1772 community and C507(243)", BattlePass110FullRulesAndWire);
         yield return ("110CN Daily Attendance 2370 (N1198/C1288), HoneyTime 313 (N1294/C680 45B/7B), Weekly 2208 (N1084/C1107/C681 45B/47B) and EventCenter (C2153/N2451)", AttendanceAndEventCenterRulesAndWire);
+        yield return ("110CN Daily Attendance 2370 auto-send on town entry, Sunday double attend, N108 MMDD double days and N1198 highlight fields", DailyAttendance2370AutoSendAndSundayDouble);
         yield return ("110CN C507(149) AccountCargoUpgrade voucher and C507(308) FatigueMileage + N2171 4B rules and wire", ActivityRewardsAction149And308RulesAndWire);
         yield return ("110CN real Script.pvf probe for BattlePass 50-level weekly caps and 2370/313/2208 .evt catalogs", RealPvfProbe);
         yield return ("110CN real Script.pvf probe for all 8 activity reward fixes (A1/A2/B1/B2/B3/C/D/E)", RealPvfActivityRewardsAllEightFixesProbe);
@@ -298,6 +299,117 @@ internal static class Client110BattlePassAndAttendanceTests
             new HashSet<ushort> { 2370, 313, 2208 }, now);
         Check.True(n2451.Length >= 8);
         Check.True(ecPlan.Next.EventCenter.DismissedRedDots.Contains(2370u));
+
+        return Task.CompletedTask;
+    }
+
+    private static Task DailyAttendance2370AutoSendAndSundayDouble()
+    {
+        // 2026-12-08 为周二 (UTC+8)
+        var tuesday = new DateTimeOffset(2026, 12, 8, 17, 0, 0, TimeSpan.FromHours(8));
+        var (account, assets, templates) = BuildSampleActor(tuesday);
+
+        var dailyRewards = Enumerable.Range(0, 21)
+            .Select(i => new Client110EventRewardGrant(490033665u + (uint)(i % 7), 1))
+            .ToImmutableArray();
+        var rewardMap = dailyRewards.Select(r => r.TemplateId)
+            .Concat([490033672u, 490033732u, 490033733u])
+            .Distinct()
+            .ToImmutableDictionary(id => id, MakeStackableTemplate);
+
+        var catalog = new Client110AttendanceEventCatalogData(
+            Daily2370: new Client110DailyAttendanceConfig(
+                AutoSendDailyReward: true,
+                DailyRewards: dailyRewards,
+                AccumulateRewards:
+                [
+                    new(5, new(490033672u, 1)),
+                    new(10, new(490033732u, 1)),
+                    new(15, new(490033733u, 1))
+                ]),
+            HoneyTime313: null,
+            Weekly2208: null,
+            RewardTemplates: rewardMap);
+
+        // 1. 工作日首次进城 Sync(Arg0=1)：自动签到第 1 天，邮件直发，普通背包不变
+        var p1 = Client110AttendanceEventsRules.Plan(
+            account, assets, null,
+            new Client110AttendanceEventsCommand(1, Client110AttendanceOperation.Sync, Arg0: 1),
+            catalog, null, templates, tuesday);
+        Check.True(p1.MailDelivered, "Auto-send daily 2370 must deliver reward via system mail");
+        Check.Equal(1, p1.Next.Daily2370.AccumulatedDays);
+        Check.Equal(1, p1.Character.Gameplay.Mailbox.Mails.Length);
+        Check.Equal(490033665u, p1.Character.Gameplay.Mailbox.Mails[0].Attachments[0].Asset.Template.TemplateId);
+        Check.True(!LocalItemRules.All(p1.Assets).Any(i => i.Template.TemplateId == 490033665u));
+
+        // 校验 N1198 37B：+0x05=1, +0x19=1(todayProgress), +0x1D=1(todayAttended), +0x21=0(highlightDayIndex)
+        byte[] n1198Day1 = Client110AttendanceEventPackets.DailyAttendanceNotice1198(
+            Client110AttendanceEventsModule.ToDaily2370Notice(p1.Next, catalog.Daily2370, tuesday));
+        Check.Equal(37, n1198Day1.Length);
+        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(n1198Day1.AsSpan(0x05, 4)));
+        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(n1198Day1.AsSpan(0x19, 4)));
+        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(n1198Day1.AsSpan(0x1D, 4)));
+        Check.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(n1198Day1.AsSpan(0x21, 4)));
+
+        // 同日再次进城 Sync(Arg0=1) 幂等无变更
+        var accAfter1 = account with { Selected = p1.Character, Characters = [p1.Character] };
+        var assetsAfter1 = Materialize(p1.Assets);
+        var p1Repeat = Client110AttendanceEventsRules.Plan(
+            accAfter1, assetsAfter1, p1.Next,
+            new Client110AttendanceEventsCommand(2, Client110AttendanceOperation.Sync, Arg0: 1),
+            catalog, null, templates, tuesday.AddMinutes(30));
+        Check.True(!p1Repeat.MailDelivered && !p1Repeat.AssetsChanged);
+        Check.Equal(1, p1Repeat.Next.Daily2370.AccumulatedDays);
+
+        // 2. 星期日 (2026-12-13) 进城 Sync(Arg0=1)：周日双倍签到 +2 天、发 2 封独立邮件
+        var sunday = new DateTimeOffset(2026, 12, 13, 10, 0, 0, TimeSpan.FromHours(8));
+        var pSun = Client110AttendanceEventsRules.Plan(
+            accAfter1, assetsAfter1, p1.Next,
+            new Client110AttendanceEventsCommand(3, Client110AttendanceOperation.Sync, Arg0: 1),
+            catalog, null, templates, sunday);
+        Check.True(pSun.MailDelivered);
+        Check.Equal(3, pSun.Next.Daily2370.AccumulatedDays);
+        Check.Equal(3, pSun.Character.Gameplay.Mailbox.Mails.Length);
+        Check.Equal(490033666u, pSun.Character.Gameplay.Mailbox.Mails[1].Attachments[0].Asset.Template.TemplateId);
+        Check.Equal(490033667u, pSun.Character.Gameplay.Mailbox.Mails[2].Attachments[0].Asset.Template.TemplateId);
+
+        byte[] n1198Sun = Client110AttendanceEventPackets.DailyAttendanceNotice1198(
+            Client110AttendanceEventsModule.ToDaily2370Notice(pSun.Next, catalog.Daily2370, sunday));
+        Check.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(n1198Sun.AsSpan(0x05, 4)));
+        Check.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(n1198Sun.AsSpan(0x21, 4))); // 高亮第 3 格(0-based=2)
+
+        // 3. 第 20 天逢周日：只签到第 21 天不跨轮清空已领掩码，次日才自动开新一轮
+        var day20State = pSun.Next with { Daily2370 = new Client110DailyAttendance2370State(Client110AttendanceEventsRules.DayPeriod(tuesday), 20, 0b111u) };
+        var accSun = account with { Selected = pSun.Character, Characters = [pSun.Character] };
+        var assetsSun = Materialize(pSun.Assets);
+        var pDay21 = Client110AttendanceEventsRules.Plan(
+            accSun, assetsSun, day20State,
+            new Client110AttendanceEventsCommand(4, Client110AttendanceOperation.Sync, Arg0: 1),
+            catalog, null, templates, sunday);
+        Check.Equal(21, pDay21.Next.Daily2370.AccumulatedDays);
+        Check.Equal(0b111u, pDay21.Next.Daily2370.AccumulateClaimedMask);
+        Check.Equal(4, pDay21.Character.Gameplay.Mailbox.Mails.Length);
+
+        var monday = sunday.AddDays(1);
+        var accDay21 = account with { Selected = pDay21.Character, Characters = [pDay21.Character] };
+        var pNextCycle = Client110AttendanceEventsRules.Plan(
+            accDay21, Materialize(pDay21.Assets), pDay21.Next,
+            new Client110AttendanceEventsCommand(5, Client110AttendanceOperation.Sync, Arg0: 1),
+            catalog, null, templates, monday);
+        Check.Equal(1, pNextCycle.Next.Daily2370.AccumulatedDays);
+        Check.Equal(0u, pNextCycle.Next.Daily2370.AccumulateClaimedMask);
+
+        // 4. 校验 N108 下发 2370 参数段：int_data[0]=1(目标次数), int_data[1..10]=周日 MMDD (含 1213)
+        int[] sundays = Client110FestivalItemsPackets.UpcomingSundayMmdd(tuesday);
+        Check.Equal(10, sundays.Length);
+        Check.Equal(1213, sundays[0]);
+        Check.Equal(1220, sundays[1]);
+        byte[] n108 = Client110FestivalItemsPackets.EventVisibility108([2370], dailyAttendanceDoubleDaysMmdd: sundays);
+        int paramBase = 2 + 15 + 1 + Client110FestivalItemsPackets.EventParamEntryBytes; // 跳过 2413 参数段
+        Check.Equal((ushort)2370, BinaryPrimitives.ReadUInt16LittleEndian(n108.AsSpan(paramBase, 2)));
+        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(n108.AsSpan(paramBase + 2, 4)));
+        Check.Equal(1213, BinaryPrimitives.ReadInt32LittleEndian(n108.AsSpan(paramBase + 6, 4)));
+        Check.Equal(1220, BinaryPrimitives.ReadInt32LittleEndian(n108.AsSpan(paramBase + 10, 4)));
 
         return Task.CompletedTask;
     }

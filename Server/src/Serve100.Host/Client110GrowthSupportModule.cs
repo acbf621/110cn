@@ -125,7 +125,10 @@ public static class Client110GrowthSupportModule
         if (combinedEventIds.Count > 0)
         {
             frames.Add((0, Client110FestivalItemsPackets.EventVisibilityOpcode,
-                Client110FestivalItemsPackets.EventVisibility108(combinedEventIds, battlePassEndsAt)));
+                Client110FestivalItemsPackets.EventVisibility108(
+                    combinedEventIds,
+                    battlePassEndsAt,
+                    dailyAttendanceDoubleDaysMmdd: Client110FestivalItemsPackets.UpcomingSundayMmdd(now))));
         }
 
         bool active368 = activeIds.Contains(Client110GrowthSupportPackets.LevelupEventId) && catalog.Levelup368 is not null;
