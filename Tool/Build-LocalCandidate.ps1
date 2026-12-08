@@ -219,30 +219,108 @@ function Get-LocalCandidateManifestDigest($Records) {
     finally { $algorithm.Dispose() }
 }
 
+function Test-LocalCandidateGitRepo([string]$Repository) {
+    $gitCmd = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $gitCmd) { return $null }
+    if (!(Test-Path -LiteralPath (Join-Path $Repository '.git'))) { return $null }
+    $result = Invoke-LocalCandidateNative $gitCmd.Source @('-C', $Repository, '-c', 'core.quotepath=false', 'rev-parse', '--show-toplevel', '--verify', 'HEAD') $Repository
+    if ($result.ExitCode -ne 0) { return $null }
+    $identity = $result.Stdout.TrimEnd("`r", "`n") -split '\r?\n'
+    if ($identity.Count -lt 2) { return $null }
+    $gitRoot = [IO.Path]::GetFullPath($identity[0]).TrimEnd('\', '/')
+    if (![string]::Equals($gitRoot, $Repository, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+    $commit = $identity[1]
+    if ($commit -notmatch '^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$') { return $null }
+    return [pscustomobject]@{ GitRoot = $gitRoot; SourceCommit = $commit }
+}
+
+function Test-LocalCandidateNonGitExcludedFile([string]$Relative) {
+    $name = [IO.Path]::GetFileName($Relative)
+    if ($name -match '(?i)\.(pvf|npk|pcap|pcapng|dmp|dump)$') { return $true }
+    return $false
+}
+
+function Add-LocalCandidateNonGitDirectory([string]$Repository, [string]$Directory, $Names) {
+    if (![IO.Directory]::Exists($Directory)) { return }
+    $stack = New-Object 'Collections.Generic.Stack[string]'
+    $stack.Push($Directory)
+    $excludedDirs = @('.git', 'Work', 'runtime', 'artifacts', 'bin', 'obj', 'dist', '.vs', '__pycache__',
+        'private-inputs', 'private-client', 'private-launcher', 'private-evidence', 'Handoff', 'client-start', 'LocalTools', 'logs')
+    while ($stack.Count -gt 0) {
+        $current = $stack.Pop()
+        foreach ($sub in [IO.Directory]::EnumerateDirectories($current)) {
+            $leaf = [IO.Path]::GetFileName($sub)
+            if ($leaf -in $excludedDirs) { continue }
+            $stack.Push($sub)
+        }
+        foreach ($file in [IO.Directory]::EnumerateFiles($current)) {
+            $relative = $file.Substring($Repository.Length + 1).Replace('\', '/')
+            if ((Test-LocalCandidateSourcePath $relative) -and !(Test-LocalCandidateNonGitExcludedFile $relative)) {
+                [void]$Names.Add($relative)
+            }
+        }
+    }
+}
+
+function Get-LocalCandidateNonGitPaths([string]$Repository, [string[]]$Scope) {
+    $names = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    if (!$Scope -or $Scope.Count -eq 0 -or ($Scope -contains '.')) {
+        Add-LocalCandidateNonGitDirectory $Repository $Repository $names
+    } else {
+        foreach ($entry in $Scope) {
+            if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+            if ($entry.StartsWith(':(top,glob)', [StringComparison]::Ordinal)) {
+                $pattern = $entry.Substring(':(top,glob)'.Length)
+                foreach ($file in [IO.Directory]::EnumerateFiles($Repository, $pattern, [IO.SearchOption]::TopDirectoryOnly)) {
+                    $relative = $file.Substring($Repository.Length + 1).Replace('\', '/')
+                    if ((Test-LocalCandidateSourcePath $relative) -and !(Test-LocalCandidateNonGitExcludedFile $relative)) {
+                        [void]$names.Add($relative)
+                    }
+                }
+                continue
+            }
+            $normalized = $entry.Replace('\', '/').Trim('/')
+            $target = Join-Path $Repository $normalized
+            if ([IO.Directory]::Exists($target)) {
+                Add-LocalCandidateNonGitDirectory $Repository $target $names
+            } elseif ([IO.File]::Exists($target)) {
+                if ((Test-LocalCandidateSourcePath $normalized) -and !(Test-LocalCandidateNonGitExcludedFile $normalized)) {
+                    [void]$names.Add($normalized)
+                }
+            }
+        }
+    }
+    [string[]]$paths = @($names)
+    [Array]::Sort($paths, [StringComparer]::Ordinal)
+    return $paths
+}
+
 function Get-LocalCandidateSourceState([string]$Repository, [string[]]$Scope = @('.')) {
     $repositoryPath = [IO.Path]::GetFullPath($Repository).TrimEnd('\', '/')
     if (![IO.Directory]::Exists($repositoryPath)) { throw ('Repository does not exist: ' + $repositoryPath) }
     Assert-LocalCandidateNoReparse $repositoryPath $repositoryPath
-    $identity = (Invoke-LocalCandidateGit $repositoryPath @('rev-parse', '--show-toplevel', '--verify', 'HEAD')).TrimEnd("`r", "`n") -split '\r?\n'
-    $gitRoot = $identity[0]
-    if (![string]::Equals([IO.Path]::GetFullPath($gitRoot).TrimEnd('\', '/'), $repositoryPath, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'The build Root must be the exact Git repository root, not a directory inside another checkout.'
+    $gitInfo = Test-LocalCandidateGitRepo $repositoryPath
+    if ($null -ne $gitInfo) {
+        $commit = $gitInfo.SourceCommit
+        $text = Invoke-LocalCandidateGit $repositoryPath (@('ls-files', '--cached', '--others', '--exclude-standard', '-z', '--') + $Scope)
+        $names = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+        foreach ($name in $text.Split([char[]]@([char]0), [StringSplitOptions]::RemoveEmptyEntries)) {
+            $relative = $name.Replace('\', '/')
+            if (Test-LocalCandidateSourcePath $relative) { [void]$names.Add($relative) }
+        }
+        [string[]]$paths = @($names)
+        [Array]::Sort($paths, [StringComparer]::Ordinal)
+        $hasGitRepo = $true
+    } else {
+        $commit = $null
+        [string[]]$paths = @(Get-LocalCandidateNonGitPaths $repositoryPath $Scope)
+        $hasGitRepo = $false
     }
-    $commit = $identity[1]
-    if ($commit -notmatch '^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$') { throw 'A committed Git HEAD is required for the detached candidate.' }
-    $text = Invoke-LocalCandidateGit $repositoryPath (@('ls-files', '--cached', '--others', '--exclude-standard', '-z', '--') + $Scope)
-    $names = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-    foreach ($name in $text.Split([char[]]@([char]0), [StringSplitOptions]::RemoveEmptyEntries)) {
-        $relative = $name.Replace('\', '/')
-        if (Test-LocalCandidateSourcePath $relative) { [void]$names.Add($relative) }
-    }
-    [string[]]$paths = @($names)
-    [Array]::Sort($paths, [StringComparer]::Ordinal)
     $algorithm = New-LocalCandidateSha256
     try { $records = [Serve100.Tools.LocalCandidateFileReader]::ReadSourceFiles($repositoryPath, $paths, $algorithm) }
     finally { $algorithm.Dispose() }
     $digest = Get-LocalCandidateManifestDigest $records
-    return [pscustomobject]@{ Root = $repositoryPath; SourceCommit = $commit; SourceDigest = $digest; Files = $records }
+    return [pscustomobject]@{ Root = $repositoryPath; HasGitRepo = $hasGitRepo; SourceCommit = $commit; SourceDigest = $digest; Files = $records }
 }
 
 # The deployment snapshot remains repository-wide. Only the server build cache
@@ -330,8 +408,13 @@ function Copy-LocalCandidateSource($Initial, [string]$Candidate) {
     # Reuse this private checkout across retries; never restart compilation for
     # a main-checkout edit after a complete snapshot has already been frozen.
     $known = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-    $names = Invoke-LocalCandidateGit $Candidate @('ls-files', '--cached', '-z', '--', '.')
-    foreach ($name in $names.Split([char[]]@([char]0), [StringSplitOptions]::RemoveEmptyEntries)) { [void]$known.Add($name.Replace('\', '/')) }
+    $candidatePath = [IO.Path]::GetFullPath($Candidate).TrimEnd('\', '/')
+    if ($null -ne (Test-LocalCandidateGitRepo $candidatePath)) {
+        $names = Invoke-LocalCandidateGit $candidatePath @('ls-files', '--cached', '-z', '--', '.')
+        foreach ($name in $names.Split([char[]]@([char]0), [StringSplitOptions]::RemoveEmptyEntries)) { [void]$known.Add($name.Replace('\', '/')) }
+    } elseif ([IO.Directory]::Exists($candidatePath)) {
+        foreach ($existing in Get-LocalCandidateNonGitPaths $candidatePath @('.')) { [void]$known.Add($existing) }
+    }
     $sourceRoot = $Initial.Root
     for ($attempt = 1; $attempt -le 5; $attempt++) {
         try {
@@ -577,7 +660,11 @@ try {
     $run = Get-LocalCandidateChildPath $builds $runName
     [IO.Directory]::CreateDirectory($run) | Out-Null
     $candidate = Get-LocalCandidateChildPath $run 'source'
-    [void](Invoke-LocalCandidateGit $initial.Root @('worktree', 'add', '--detach', $candidate, $initial.SourceCommit))
+    if ($initial.HasGitRepo) {
+        [void](Invoke-LocalCandidateGit $initial.Root @('worktree', 'add', '--detach', $candidate, $initial.SourceCommit))
+    } else {
+        [IO.Directory]::CreateDirectory($candidate) | Out-Null
+    }
     Assert-LocalCandidateNoReparse $run $candidate
 
     $initial = Copy-LocalCandidateSource $initial $candidate

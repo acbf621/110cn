@@ -81,7 +81,7 @@ internal sealed partial class MySqlStateStore : ILocalPlayerMailStore
         =>PrepareGameplayChangeCore(expected,before,expected.Selected!,plan.Assets,null,token,battlePassMission:plan);
     public ValueTask<IPreparedLocalAssetsWrite> PrepareBattlePassClaimAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,
         LocalBattlePassPlan plan,ILocalItemTemplates templates,CancellationToken token)
-        =>PrepareGameplayChangeCore(expected,before,expected.Selected!,plan.Assets,null,token,battlePass:plan,battlePassTemplates:templates);
+        =>PrepareGameplayChangeCore(expected,before,plan.Character??expected.Selected!,plan.Assets,null,token,battlePass:plan,battlePassTemplates:templates);
     public ValueTask<IPreparedLocalAssetsWrite> PrepareCommunicatorAsync(LocalAccountSnapshot expected,
         LocalAssetsSnapshot before,LocalCommunicatorPlan plan,CancellationToken token)
         =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,plan);

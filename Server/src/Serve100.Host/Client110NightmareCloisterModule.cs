@@ -235,6 +235,7 @@ public static class Client110NightmareCloisterModule
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
+            Guid beforeRunId = context.Session.Snapshot.Get<LocalDungeonState>()?.RunId ?? Guid.Empty;
             var result = await inner.HandleAsync(packet, context, token);
             if (!context.Client110Bridge || !catalog.IsEnabled)
                 return result;
@@ -242,7 +243,9 @@ public static class Client110NightmareCloisterModule
             var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
             var dungeon = context.Session.Snapshot.Get<LocalDungeonState>();
             uint dungeonId = dungeon?.Definition?.Id ?? 0u;
-            if (account?.Selected is not null && dungeonId != 0u && catalog.IsNightmareDungeon(dungeonId))
+            bool startedNewRun = dungeon is not null && dungeon.RunId != Guid.Empty && dungeon.RunId != beforeRunId;
+            if (account?.Selected is not null && dungeonId != 0u && catalog.IsNightmareDungeon(dungeonId)
+                && (startedNewRun || runRegistry.GetRun(account.Account) is null))
             {
                 var offerCards = catalog.DrawOfferBuffCards();
                 var run = runRegistry.StartRun(account.Account, dungeonId, clock(), offerCards);

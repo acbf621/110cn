@@ -754,15 +754,27 @@ public static partial class LocalClient110GrowthRules
         return (o0, o1, o2);
     }
 
-    private static byte RollBakalFlameOption(Client110BakalWeaponRules rules, byte opt0, byte opt1, byte currentOpt2, uint seed)
+    private static byte RollBakalFlameOption(
+        Client110BakalWeaponRules rules,
+        byte opt0,
+        byte opt1,
+        byte currentOpt2,
+        uint seed,
+        IReadOnlySet<byte>? excluded = null)
     {
         byte ban0 = rules.NormalToUpgradeConflict.TryGetValue(opt0, out byte c0) ? c0 : (byte)0;
         byte ban1 = rules.NormalToUpgradeConflict.TryGetValue(opt1, out byte c1) ? c1 : (byte)0;
         var candidates = new List<byte>(rules.UpgradeOptionPool.Length);
         foreach (byte id in rules.UpgradeOptionPool)
         {
-            if (id != 0 && id != ban0 && id != ban1 && id != currentOpt2)
+            if (id != 0 && id != ban0 && id != ban1 && id != currentOpt2
+                && (excluded is null || !excluded.Contains(id)))
                 candidates.Add(id);
+        }
+        if (candidates.Count == 0 && excluded is { Count: > 0 })
+        {
+            foreach (byte id in rules.UpgradeOptionPool)
+                if (id != 0 && id != ban0 && id != ban1 && id != currentOpt2) candidates.Add(id);
         }
         if (candidates.Count == 0)
         {
@@ -1063,32 +1075,19 @@ public static partial class LocalClient110GrowthRules
         if (opt2 == 0)
             throw new InvalidDataException("Unlock 3rd dragon flame option before auto-rolling");
 
-        var wanted = cmd.TargetOptionIds.Where(x => x is >= 101 and <= 255).Select(x => (byte)x).ToHashSet();
-        uint maxAttempts = Math.Min(cube.Count, 200u);
-        uint consumed = 0;
-        byte finalOpt2 = opt2;
+        // 110CN DNF.exe 0x00875027 -> 0x00879580 -> 0x00875fe0 实证：
+        // 龙焰晶体窗口 0x60d 点「属性变更」经保底排除窗 0x9f4 发 C1903(subType=1, kind=2)，
+        // 每次仅消耗 1 个龙焰晶体，80×U32 为玩家勾选的排除词条列表，结果暂存 PendingBakalRoll，
+        // 不直接覆盖武器 Raw119，由客户端收到 ACK2091 后在右侧「变更后属性」展示并经 C2092 二选一。
+        var excluded = cmd.TargetOptionIds.Where(x => x is >= 101 and <= 255).Select(x => (byte)x).ToHashSet();
         uint rng = (uint)(seed == 0 ? 1 : Math.Abs(seed));
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        byte candidateOpt2 = RollBakalFlameOption(rules, opt0, opt1, opt2, rng, excluded);
 
-        for (uint i = 0; i < maxAttempts; i++)
-        {
-            rng ^= rng << 13;
-            rng ^= rng >> 17;
-            rng ^= rng << 5;
-            consumed++;
-            finalOpt2 = RollBakalFlameOption(rules, opt0, opt1, finalOpt2, rng);
-            if (wanted.Count == 0 || wanted.Contains(finalOpt2))
-                break;
-        }
-
-        byte[] raw = weapon.Raw119.ToArray();
-        raw[FusionOptionOffset] = opt0;
-        raw[FusionOptionOffset + 1] = opt1;
-        raw[FusionOptionOffset + 2] = finalOpt2;
-        var updated = weapon with { Raw119 = raw.ToImmutableArray() };
-
-        var debits = ImmutableArray.Create(new LocalAssetDebit(cube.InstanceId, consumed, cube));
+        var debits = ImmutableArray.Create(new LocalAssetDebit(cube.InstanceId, 1u, cube));
         var next = LocalAssetMutations.PlanChange(account, before, debits, [], new());
-        next = LocalItemRules.WithItems(next, LocalItemRules.All(next).Select(r => r.InstanceId == weapon.InstanceId ? updated : r));
         ValidatePlannedAssets(account, character, next);
         return new LocalClient110GrowthPlan(
             cmd, now, seed, character, next,
@@ -1097,8 +1096,8 @@ public static partial class LocalClient110GrowthRules
                 ResultList = cmd.WeaponList,
                 CandidateOption0 = opt0,
                 CandidateOption1 = opt1,
-                CandidateOption2 = finalOpt2,
-                AutoRollValue = finalOpt2
+                CandidateOption2 = candidateOpt2,
+                AutoRollValue = candidateOpt2
             },
             catalog);
     }

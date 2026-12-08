@@ -72,6 +72,9 @@ public sealed record LocalEndgameAdmissionCommand(
     bool RequireFullFatigue=false) : LocalCommerceCommand(0)
 {
     public LocalCommerceOwnerScope? ExpectedScope { get; init; }
+    /// <summary>高优先大类门票（如强化入场券），大类内再按限时优先 > 候选序 > 栏位序消耗。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<uint> PriorityTicketIds { get; init; } = default;
 }
 public sealed record LocalCommerceOwnerScope(string Account, Guid Owner, long Epoch, ushort CharacterId, long SelectionGeneration)
 {
@@ -780,14 +783,38 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                         .Where(r=>r.Location==0 && r.Template.Kind==LocalItemKind.Stackable && !r.Attributes.Locked
                             && r.Count>0 && (r.Attributes.ExpiresAt is null || r.Attributes.ExpiresAt>admissionUnix))
                         .OrderBy(r=>r.Slot).ToArray();
+                    var refreshedBefore=admission.FatigueCost>0
+                        ?LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression,admissionNow)
+                        :character.Gameplay.Progression;
+                    bool fatigueAvailable=admission.FatigueCost==0
+                        ||(refreshedBefore.Fatigue>0 && (!admission.RequireFullFatigue || refreshedBefore.Fatigue>=admission.FatigueCost));
+                    bool IsFreeFatigueTicket(uint id)=>!admission.FreeFatigueTicketIds.IsDefaultOrEmpty && admission.FreeFatigueTicketIds.Contains(id);
+                    bool IsPriorityTicket(uint id)=>!admission.PriorityTicketIds.IsDefaultOrEmpty && admission.PriorityTicketIds.Contains(id);
+                    LocalItemAsset? PickBestTicket(ImmutableArray<uint> candidates,bool requireFreeFatigue)
+                    {
+                        LocalItemAsset? best=null;
+                        (int PriorityTier,int HasExp,long ExpAt,int OrderIdx,ushort Slot) bestKey=default;
+                        for(int idx=0;idx<candidates.Length;idx++)
+                        {
+                            uint candidateId=candidates[idx];
+                            if(requireFreeFatigue && !IsFreeFatigueTicket(candidateId))continue;
+                            int priorityTier=IsPriorityTicket(candidateId)?0:1;
+                            foreach(var row in bagRows)
+                            {
+                                if(row.Template.TemplateId!=candidateId)continue;
+                                var key=(priorityTier,row.Attributes.ExpiresAt.HasValue?0:1,row.Attributes.ExpiresAt??long.MaxValue,idx,row.Slot);
+                                if(best is null || key.CompareTo(bestKey)<0){best=row;bestKey=key;}
+                            }
+                        }
+                        return best;
+                    }
                     if(!admission.RequiredTicketIds.IsDefaultOrEmpty)
                     {
-                        LocalItemAsset? hit=null;
-                        foreach(uint candidateId in admission.RequiredTicketIds)
-                        {
-                            hit=bagRows.FirstOrDefault(r=>r.Template.TemplateId==candidateId);
-                            if(hit is not null)break;
-                        }
+                        // 0 疲劳时优先筛选免疲劳必需门票；若仍未命中再回退普通必需门票（随后由疲劳校验报 19）
+                        var hit=!fatigueAvailable && !admission.FreeFatigueTicketIds.IsDefaultOrEmpty
+                            ?PickBestTicket(admission.RequiredTicketIds,requireFreeFatigue:true)
+                                ??PickBestTicket(admission.RequiredTicketIds,requireFreeFatigue:false)
+                            :PickBestTicket(admission.RequiredTicketIds,requireFreeFatigue:false);
                         if(hit is null)
                             return Failure(LocalCommerceStatus.Rejected,"Required entry ticket unavailable",18);
                         admissionDebits.Add(new(hit.InstanceId,1,hit));
@@ -795,27 +822,24 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     }
                     else if(!admission.OptionalTicketIds.IsDefaultOrEmpty)
                     {
-                        foreach(uint candidateId in admission.OptionalTicketIds)
+                        // 0 疲劳时优先从可选门票中挑选免疲劳门票兜底放行
+                        var hit=!fatigueAvailable && !admission.FreeFatigueTicketIds.IsDefaultOrEmpty
+                            ?PickBestTicket(admission.OptionalTicketIds,requireFreeFatigue:true)
+                            :PickBestTicket(admission.OptionalTicketIds,requireFreeFatigue:false);
+                        if(hit is not null)
                         {
-                            var hit=bagRows.FirstOrDefault(r=>r.Template.TemplateId==candidateId);
-                            if(hit is not null)
-                            {
-                                admissionDebits.Add(new(hit.InstanceId,1,hit));
-                                consumedTicketId=hit.Template.TemplateId;
-                                break;
-                            }
+                            admissionDebits.Add(new(hit.InstanceId,1,hit));
+                            consumedTicketId=hit.Template.TemplateId;
                         }
                     }
-                    bool freeFatigue=consumedTicketId!=0 && !admission.FreeFatigueTicketIds.IsDefaultOrEmpty
-                        && admission.FreeFatigueTicketIds.Contains(consumedTicketId);
+                    bool freeFatigue=consumedTicketId!=0 && IsFreeFatigueTicket(consumedTicketId);
                     ushort effectiveFatigue=freeFatigue?(ushort)0:admission.FatigueCost;
                     if(effectiveFatigue>0)
                     {
-                        var refreshed=LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression,admissionNow);
-                        if(refreshed.Fatigue==0 || (admission.RequireFullFatigue && refreshed.Fatigue<effectiveFatigue))
+                        if(!fatigueAvailable)
                             return Failure(LocalCommerceStatus.Rejected,"Insufficient fatigue for endgame entry",19);
-                        var charged=LocalProgressionRules.ChargeFatigue(refreshed,admissionNow,entry:true,cost:effectiveFatigue);
-                        chargedFatigue=checked((ushort)(refreshed.Fatigue-charged.Fatigue));
+                        var charged=LocalProgressionRules.ChargeFatigue(refreshedBefore,admissionNow,entry:true,cost:effectiveFatigue);
+                        chargedFatigue=checked((ushort)(refreshedBefore.Fatigue-charged.Fatigue));
                         nextCharacter=character with {Gameplay=character.Gameplay with {Progression=charged}};
                     }
                     if(admissionDebits.Count>0 || chargedFatigue>0)

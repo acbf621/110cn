@@ -76,10 +76,16 @@ const GmBatch = (() => {
     const next = rows.map(row => replacements.get(row.request.requestId) || row);
     const ids = new Set(rows.map(row => row.request.requestId));
     for (const row of batch) if (!ids.has(row.request.requestId)) next.push(row);
-    storage.setItem(storageKey, JSON.stringify(next));
+    const trimmed = next.length > 300 ? next.slice(next.length - 300) : next;
+    storage.setItem(storageKey, JSON.stringify(trimmed));
+  }
+  function removeRecords(storage, predicate) {
+    const rows = read(storage).filter(row => !predicate(row));
+    storage.setItem(storageKey, JSON.stringify(rows));
+    return rows.length;
   }
   function targets(characters, kind) {
-    if (!characters.length || characters.length > 100) throw Error('请选择 1–100 个角色。');
+    if (!characters.length || characters.length > 10000) throw Error('请先选择至少 1 个角色。');
     const seenCharacters = new Set(), seenAccounts = new Set(), selected = [];
     for (const row of characters) {
       if (!Number.isSafeInteger(row.characterId) || row.characterId < 1 || row.characterId > 65535) throw Error('角色编号无效。');
@@ -169,29 +175,29 @@ const GmBatch = (() => {
     }
     const effectiveTemplateId = goldOnly ? 0 : options.templateId;
     const effectiveCount = goldOnly ? 0 : options.count;
+    const repeat = kind === 'mail' && Number.isSafeInteger(options.repeat) && options.repeat > 1 ? Math.min(20, options.repeat) : 1;
     const batchId = uuid(), created = new Date().toISOString();
-    return selected.map(row => {
-      const duplicate = existing.find(record => record.request.sourceIdentity === sourceIdentity && kindOf(record) === kind && pending(record) &&
-        (kind === 'credit'
-          ? (String(record.account) === String(row.account) || record.request.characterId === row.characterId) && record.request.amount === options.amount
-          : record.request.characterId === row.characterId && record.request.templateId === effectiveTemplateId));
-      if (duplicate) throw Error(`${row.name} 有相同${kind === 'credit' ? '点券' : goldOnly ? '纯金币邮件' : '物品'}的待核对请求，请先重试原请求。`);
-      let requestId = uuid();
-      if (kind === 'credit') requestId = '3157' + row.characterId.toString(16).padStart(4,'0') + requestId.slice(8);
-      const request = {characterId:row.characterId, requestId, sourceIdentity};
-      if (kind === 'credit') request.amount = options.amount;
-      else {
-        request.templateId = effectiveTemplateId;
-        request.count = effectiveCount;
-        Object.assign(request, mailExtras.extras);
+    const out = [];
+    for (const row of selected) {
+      for (let copy = 0; copy < repeat; copy++) {
+        let requestId = uuid();
+        if (kind === 'credit') requestId = '3157' + row.characterId.toString(16).padStart(4,'0') + requestId.slice(8);
+        const request = {characterId:row.characterId, requestId, sourceIdentity};
+        if (kind === 'credit') request.amount = options.amount;
+        else {
+          request.templateId = effectiveTemplateId;
+          request.count = effectiveCount;
+          Object.assign(request, mailExtras.extras);
+        }
+        if (weiyang) request.weiyang = freezeCopy(weiyang);
+        const record = {kind, batchId, account:row.account, request:Object.freeze(request), target:`${row.name} · #${row.characterId} · ${row.account ?? '账号未知'}`,
+          name:kind === 'credit' ? '点券' : (goldOnly ? `纯金币邮件 (${options.gold.toLocaleString()})` : options.name), created, status:'prepared'};
+        if (weiyang) record.configuration = weiyangSummary(options.weiyangCatalog,options.templateId,weiyang);
+        else if (mailExtras.summary) record.configuration = mailExtras.summary;
+        out.push(record);
       }
-      if (weiyang) request.weiyang = freezeCopy(weiyang);
-      const record = {kind, batchId, account:row.account, request:Object.freeze(request), target:`${row.name} · #${row.characterId} · ${row.account ?? '账号未知'}`,
-        name:kind === 'credit' ? '点券' : (goldOnly ? `纯金币邮件 (${options.gold.toLocaleString()})` : options.name), created, status:'prepared'};
-      if (weiyang) record.configuration = weiyangSummary(options.weiyangCatalog,options.templateId,weiyang);
-      else if (mailExtras.summary) record.configuration = mailExtras.summary;
-      return record;
-    });
+    }
+    return out;
   }
   function summarize(batch, completed = 0) {
     const summary = {total:batch.length, completed, confirmed:0, queued:0, unknown:0, rejected:0, prepared:0};
@@ -213,15 +219,14 @@ const GmBatch = (() => {
     if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0;
     return typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
   }
-  async function sendBatch(batch, {storage, send, sendMailBatch, onProgress = () => {}}) {
-    if (!batch.length || (!sendMailBatch && batch.length > 100)) throw Error('每批只能处理 1–100 个请求。');
+  async function sendBatch(batch, {storage, send, sendMailBatch, sendCreditBatch, onProgress = () => {}}) {
+    if (!batch.length) throw Error('没有可发送的请求。');
     for (const record of batch) record.request = freezeCopy(record.request);
-    // This single durable write includes every target before the first POST.
-    // A failed write rejects the batch and no target is submitted.
     persist(storage, batch);
     let completed = 0;
     onProgress(summarize(batch, completed));
-    const applyMailResult = (record, previous, result) => {
+    const applyResult = (record, previous, result) => {
+      const isCredit = kindOf(record) === 'credit';
       if (!result || !result.success || !result.readBack) {
         const rejected = ['Rejected','Forbidden','LeaseLost','PersistenceFailure'].includes(result?.status);
         record.status = ['confirmed','queued'].includes(previous) ? previous
@@ -230,7 +235,8 @@ const GmBatch = (() => {
         return;
       }
       if (result.queued === true && result.status === 'Queued') record.status = 'queued';
-      else if (!result.queued && ['Granted','Replay'].includes(result.status) && validMailId(result.messageId)) record.status = 'confirmed';
+      else if (!result.queued && ['Granted','Replay'].includes(result.status) &&
+        (isCredit ? Number.isSafeInteger(result.currentCera) : validMailId(result.messageId))) record.status = 'confirmed';
       else {
         record.status = ['confirmed','queued'].includes(previous) ? previous : 'unknown';
         record.error = '服务端回执不完整，需核对原请求。';
@@ -238,7 +244,9 @@ const GmBatch = (() => {
       }
       record.result = result; delete record.error;
     };
-    if (sendMailBatch && batch.every(row => kindOf(row) === 'mail')) {
+    const batchSender = sendMailBatch && batch.every(row => kindOf(row) === 'mail') ? sendMailBatch
+      : sendCreditBatch && batch.every(row => kindOf(row) === 'credit') ? sendCreditBatch : null;
+    if (batchSender) {
       for (let offset = 0; offset < batch.length; offset += 100) {
         const chunk = batch.slice(offset, offset + 100);
         const previousStates = chunk.map(record => {
@@ -248,10 +256,10 @@ const GmBatch = (() => {
         });
         persist(storage, chunk);
         try {
-          const response = await sendMailBatch(chunk.map(record => record.request));
+          const response = await batchSender(chunk.map(record => record.request));
           const list = Array.isArray(response?.results) ? response.results : null;
           if (!list || list.length !== chunk.length) throw Error('批量回执数量与请求不一致。');
-          for (let i = 0; i < chunk.length; i++) applyMailResult(chunk[i], previousStates[i], list[i]);
+          for (let i = 0; i < chunk.length; i++) applyResult(chunk[i], previousStates[i], list[i]);
         } catch (error) {
           for (let i = 0; i < chunk.length; i++) {
             const prev = previousStates[i];
@@ -266,32 +274,24 @@ const GmBatch = (() => {
       }
       return summarize(batch, completed);
     }
-    if (batch.length > 100) throw Error('每批只能处理 1–100 个请求。');
     for (const record of batch) {
       const previous = record.status;
       record.status = ['confirmed','queued'].includes(previous) ? previous : 'submitted';
-      persist(storage, [record]); // Never send when the recovery record cannot be saved.
+      persist(storage, [record]);
       try {
         const result = await send(kindOf(record) === 'credit' ? '/api/s9a1/credit' : '/api/s9a1/grant', record.request);
-        if (!result.success || !result.readBack) throw Error('服务端未确认保存结果。');
-        if (result.queued === true && result.status === 'Queued') record.status = 'queued';
-        else if (!result.queued && ['Granted','Replay'].includes(result.status) &&
-          (kindOf(record) === 'credit' ? Number.isSafeInteger(result.currentCera) : validMailId(result.messageId))) record.status = 'confirmed';
-        else throw Error('服务端回执不完整，需核对原请求。');
-        record.result = result; delete record.error;
+        applyResult(record, previous, result);
       } catch (error) {
         record.status = ['confirmed','queued'].includes(previous) ? previous
           : error.rejected && !['unknown','submitted'].includes(previous) ? 'rejected' : 'unknown';
         record.error = error.message;
       }
-      // If receipt persistence fails, stop this batch. Its original inputs still
-      // exist on disk, so recovery always retries the same operation.
       persist(storage, [record]);
       onProgress(summarize(batch, ++completed));
     }
     return summarize(batch, completed);
   }
-  return {storageKey, kindOf, pending, sourceFor, belongs, randomUuid, read, targets, createBatch, summarize, parseReply, sendBatch, slotNames, mountingLabels, weiyangTemplate, validateWeiyang, weiyangSummary};
+  return {storageKey, kindOf, pending, sourceFor, belongs, randomUuid, read, removeRecords, targets, createBatch, summarize, parseReply, sendBatch, slotNames, mountingLabels, weiyangTemplate, validateWeiyang, weiyangSummary};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GmBatch;
 
@@ -502,6 +502,149 @@ function renderFavs() {
   }
 }
 
+// ===== 免弹窗快发偏好 & 表格多选 & 快速批量粘贴 =====
+const FAST_KEY = 's9a1-gm-fast-v1';
+const selectedTableItems = new Map();
+function isFastMode() {
+  const cb = $('fast-no-confirm');
+  return cb ? cb.checked : true;
+}
+function fastConfirm(message) {
+  return isFastMode() ? true : confirm(message);
+}
+function initFastToggle() {
+  const cb = $('fast-no-confirm');
+  if (!cb) return;
+  try {
+    const saved = localStorage.getItem(FAST_KEY);
+    if (saved === '0') cb.checked = false;
+    else cb.checked = true;
+  } catch { cb.checked = true; }
+  cb.onchange = () => {
+    try { localStorage.setItem(FAST_KEY, cb.checked ? '1' : '0'); } catch {}
+  };
+}
+function updateTableBatchBar() {
+  const bar = $('table-batch-bar');
+  if (!bar) return;
+  const n = selectedTableItems.size;
+  bar.hidden = n === 0;
+  if ($('table-sel-count')) $('table-sel-count').textContent = `已勾选 ${n} 项物品`;
+  if ($('table-send-selected')) $('table-send-selected').disabled = !canDeliver() || !selectedIds.size || n === 0;
+  if ($('table-cart-selected')) $('table-cart-selected').disabled = busy || n === 0;
+  const allCb = $('items-check-all');
+  if (allCb) {
+    const rowCbs = [...($('items')?.querySelectorAll('input[data-row-check]') || [])].filter(c => !c.disabled);
+    allCb.checked = rowCbs.length > 0 && rowCbs.every(c => c.checked);
+  }
+}
+
+function parsePasteLines(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  const merged = new Map();
+  const badLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/#.*$/, '').replace(/\/\/.*$/, '').trim();
+    if (!line) continue;
+    const m = line.match(/^(\d+)(?:[\s,，:：×xX*]+(\d+))?$/);
+    if (!m) { badLines.push(`第 ${i + 1} 行无法识别：${line}`); continue; }
+    const id = Number(m[1]);
+    const qty = m[2] ? Number(m[2]) : 1;
+    if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(qty) || qty < 1 || qty > 1000000) {
+      badLines.push(`第 ${i + 1} 行数值超限：${line}`); continue;
+    }
+    merged.set(id, Math.min(1000000, (merged.get(id) || 0) + qty));
+  }
+  return { entries: [...merged.entries()].map(([itemId, count]) => ({ itemId, count })), badLines };
+}
+
+async function resolveAndRunPaste(sendImmediately) {
+  const raw = $('paste-items-input')?.value || '';
+  const statusEl = $('paste-status');
+  const { entries, badLines } = parsePasteLines(raw);
+  if (badLines.length) {
+    const msg = badLines.slice(0, 4).join('；') + (badLines.length > 4 ? ` 等 ${badLines.length} 处错误` : '');
+    if (statusEl) statusEl.textContent = msg;
+    show(msg, true);
+    return;
+  }
+  if (!entries.length) { show('请先在文本框中粘贴至少一行「物品ID 数量」。', true); return; }
+  if (entries.length > 200) { show('单次批量粘贴最多支持 200 种物品。', true); return; }
+  try {
+    if (statusEl) statusEl.textContent = `正在解析 ${entries.length} 种物品…`;
+    const res = await api('/api/s9a1/items/resolve', { ids: entries.map(e => e.itemId) });
+    const byId = new Map((res.items || []).map(it => [it.itemId, it]));
+    const missing = res.missing || [];
+    const unsupported = [];
+    const resolved = [];
+    for (const entry of entries) {
+      const item = byId.get(entry.itemId);
+      if (!item) continue;
+      if (item.kind === 'odd' || item.tag === 'odd' || item.mailUnsupportedReason) {
+        unsupported.push(`${item.name}(#${item.itemId})`);
+        continue;
+      }
+      const maxQty = item.kind === 'equipment' ? 20 : 1000000;
+      const count = Math.min(maxQty, entry.count);
+      resolved.push({ itemId: item.itemId, name: item.name, kind: item.kind, tag: item.tag || '', count });
+    }
+    const notes = [];
+    if (missing.length) notes.push(`未找到 ID：${missing.slice(0, 8).join(', ')}${missing.length > 8 ? '…' : ''}`);
+    if (unsupported.length) notes.push(`需走定制入口：${unsupported.slice(0, 5).join('、')}`);
+    if (!resolved.length) {
+      const msg = notes.join('；') || '没有可发送的有效物品。';
+      if (statusEl) statusEl.textContent = msg;
+      show(msg, true);
+      return;
+    }
+    if (statusEl) statusEl.textContent = `已解析 ${resolved.length} 种物品` + (notes.length ? `（${notes.join('；')}）` : '');
+    if (!sendImmediately) {
+      for (const r of resolved) addToCart(r, r.count, true);
+      renderCart();
+      show(`已将 ${resolved.length} 种物品加入待发清单` + (notes.length ? `；${notes.join('；')}` : ''));
+      return;
+    }
+    await sendItemsBatch(resolved, '快速粘贴批量发物');
+  } catch (error) {
+    if (statusEl) statusEl.textContent = error.message;
+    show(error.message, true);
+  }
+}
+
+async function sendItemsBatch(entries, titleLabel = '批量发物') {
+  if (!canDeliver() || !entries.length) return false;
+  const targets = selectedCharacters();
+  if (!targets.length) throw Error('请先在左侧勾选至少 1 个角色。');
+  const batchId = GmBatch.randomUuid(), all = [];
+  for (const entry of entries) {
+    const isEquip = entry.kind === 'equipment';
+    const maxQty = isEquip ? 20 : 1000000;
+    if (!Number.isSafeInteger(entry.count) || entry.count < 1 || entry.count > maxQty)
+      throw Error(`「${entry.name}」数量无效（${isEquip ? '装备 1–20 件' : '1–1,000,000'}）。`);
+    const extras = readMailExtras(entry);
+    if (extras.forge > 0 && entry.tag !== 'weapon')
+      throw Error(`「${entry.name}」不是武器，不能携带锻造等级；请先将锻造归 0。`);
+    const sub = GmBatch.createBatch({
+      kind: 'mail',
+      characters: targets,
+      sourceIdentity: state.sourceIdentity,
+      templateId: entry.itemId,
+      count: isEquip ? 1 : entry.count,
+      repeat: isEquip ? entry.count : 1,
+      name: entry.name,
+      ...extras
+    });
+    for (const row of sub) { row.batchId = batchId; all.push(row); }
+  }
+  const preview = entries.slice(0, 6).map(e => `${e.name} (#${e.itemId}) × ${e.count}`).join('\n')
+    + (entries.length > 6 ? `\n…另 ${entries.length - 6} 种物品` : '');
+  const advLine = $('mail-advanced-summary')?.textContent !== '默认普通邮件'
+    ? `\n高级设置：${$('mail-advanced-summary').textContent}` : '';
+  if (!fastConfirm(`【${titleLabel}】向 ${targets.length} 个角色并发发送 ${entries.length} 种物品（共 ${all.length} 封邮件）？\n${preview}${advLine}\n收件角色：${targets.slice(0, 5).map(r => r.name).join('、')}${targets.length > 5 ? ` 等 ${targets.length} 人` : ''}`)) return false;
+  await runBatch(all, { useMailBatch: all.length >= 2 });
+  return true;
+}
+
 // ===== 110CN 批量待发清单（购物车，支持携带高级邮件与装备打造参数）=====
 function renderCart() {
   const panel = $('cart-panel'), list = $('cart-items'), pill = $('cart-pill');
@@ -515,22 +658,24 @@ function renderCart() {
   const advText = $('mail-advanced-summary')?.textContent || '默认普通邮件';
   if ($('cart-extra-hint')) {
     $('cart-extra-hint').textContent = advText === '默认普通邮件'
-      ? '一键并发发送给所有已勾选角色，无需逐条等待。'
+      ? '一键并发发送给所有已勾选角色，无需逐条等待（装备支持 1–20 件自动拆分并发）。'
       : `发送时将自动应用当前高级设置：${advText}（装备打造仅对装备类物品生效）。`;
   }
   list.replaceChildren();
   batchCart.forEach((entry, index) => {
+    const isEquip = entry.kind === 'equipment';
+    const maxQty = isEquip ? 20 : 1000000;
     const chip = document.createElement('span');
     chip.className = 's9-cart-chip';
     const label = document.createElement('span');
     label.textContent = `${entry.name} (#${entry.itemId})`;
     const qty = document.createElement('input');
-    qty.type = 'number'; qty.min = '1'; qty.max = entry.kind === 'equipment' ? '1' : '1000000';
+    qty.type = 'number'; qty.min = '1'; qty.max = String(maxQty);
     qty.value = String(entry.count);
-    qty.disabled = entry.kind === 'equipment' || busy;
+    qty.disabled = busy;
     qty.onchange = () => {
       const n = Number(qty.value);
-      if (!Number.isSafeInteger(n) || n < 1 || n > 1000000 || (entry.kind === 'equipment' && n !== 1)) { qty.value = String(entry.count); return; }
+      if (!Number.isSafeInteger(n) || n < 1 || n > maxQty) { qty.value = String(entry.count); return; }
       entry.count = n;
     };
     const remove = document.createElement('button');
@@ -542,44 +687,28 @@ function renderCart() {
   updateSendButtons();
 }
 
-function addToCart(item, count) {
-  if (item.mailUnsupportedReason) { show(item.mailUnsupportedReason, true); return; }
-  if (!Number.isSafeInteger(count) || count < 1 || count > 1000000 || (item.kind === 'equipment' && count !== 1)) {
-    show('请输入有效数量；装备每次一件。', true); return;
+function addToCart(item, count, silent = false) {
+  if (item.mailUnsupportedReason) { if (!silent) show(item.mailUnsupportedReason, true); return; }
+  const isEquip = item.kind === 'equipment';
+  const maxQty = isEquip ? 20 : 1000000;
+  if (!Number.isSafeInteger(count) || count < 1 || count > maxQty) {
+    if (!silent) show(isEquip ? '装备单次数量须为 1–20 件。' : '请输入 1–1,000,000 的有效数量。', true);
+    return;
   }
   const existing = batchCart.find(row => row.itemId === item.itemId);
-  if (existing && item.kind !== 'equipment') existing.count = Math.min(1000000, existing.count + count);
-  else if (!existing) batchCart.push({ itemId: item.itemId, name: item.name, kind: item.kind, tag: item.tag || '', count });
-  else { show(`${item.name} 已在批量待发清单中（装备每次 1 件）。`); return; }
-  renderCart();
-  show(`已加入待发清单：${item.name} × ${count}（当前共 ${batchCart.length} 种物品）`);
+  if (existing) existing.count = Math.min(maxQty, existing.count + count);
+  else batchCart.push({ itemId: item.itemId, name: item.name, kind: item.kind, tag: item.tag || '', count });
+  if (!silent) {
+    renderCart();
+    show(`已加入待发清单：${item.name} × ${count}（当前共 ${batchCart.length} 种物品）`);
+  }
 }
 
 async function sendCartBatch() {
   if (!canDeliver() || !batchCart.length) return;
   try {
-    const targets = selectedCharacters();
-    if (!targets.length) throw Error('请先在左侧勾选至少 1 个角色。');
-    const existing = records(), batchId = GmBatch.randomUuid(), all = [];
-    for (const entry of batchCart) {
-      const extras = readMailExtras(entry);
-      if (extras.forge > 0 && entry.tag !== 'weapon')
-        throw Error(`清单中的「${entry.name}」不是武器，不能携带锻造等级；请先将锻造归 0。`);
-      const sub = GmBatch.createBatch({
-        kind: 'mail', characters: targets, sourceIdentity: state.sourceIdentity,
-        templateId: entry.itemId, count: entry.count, name: entry.name,
-        existing: existing.concat(all), ...extras
-      });
-      for (const row of sub) { row.batchId = batchId; all.push(row); }
-    }
-    const preview = batchCart.slice(0, 6).map(e => `${e.name} (#${e.itemId}) × ${e.count}`).join('\n')
-      + (batchCart.length > 6 ? `\n…另 ${batchCart.length - 6} 种物品` : '');
-    const advLine = $('mail-advanced-summary')?.textContent !== '默认普通邮件'
-      ? `\n高级设置：${$('mail-advanced-summary').textContent}` : '';
-    if (!confirm(`向 ${targets.length} 个角色并发批量发送 ${batchCart.length} 种物品（共 ${all.length} 封邮件）？\n${preview}${advLine}\n收件角色：${targets.slice(0, 5).map(r => r.name).join('、')}${targets.length > 5 ? ` 等 ${targets.length} 人` : ''}`)) return;
-    await runBatch(all, { useMailBatch: true });
-    batchCart = [];
-    renderCart();
+    const sent = await sendItemsBatch(batchCart, '清单批量发放');
+    if (sent) { batchCart = []; renderCart(); }
   } catch (error) { show(error.message, true); }
 }
 
@@ -685,11 +814,6 @@ function renderCharacters(preserveScroll = true) {
     check.checked = selectedIds.has(row.characterId);
     check.disabled = !canSelectCharacters();
     check.onchange = () => {
-      if (check.checked && selectedIds.size >= 100) {
-        check.checked = false;
-        show('每批最多选择 100 个角色，请先清除部分选择。', true);
-        return;
-      }
       if (check.checked) {
         selectedIds.add(row.characterId);
         if (!focusedCharId) setFocusedCharacter(row.characterId, false);
@@ -767,7 +891,7 @@ function setFocusedCharacter(charId, loadNow = true) {
 
 function updateSelectionStats() {
   const accounts = new Set(selectedCharacters().map(row => row.account).filter(a => a !== undefined && a !== null && String(a).trim() !== ''));
-  if ($('selection-count')) $('selection-count').textContent = `已选 ${selectedIds.size} / 100 角色 · ${accounts.size} 账号`;
+  if ($('selection-count')) $('selection-count').textContent = `已选 ${selectedIds.size} 角色 · ${accounts.size} 账号`;
 }
 
 function updateSendButtons() {
@@ -797,6 +921,9 @@ function updateSendButtons() {
 
   if ($('cart-send')) $('cart-send').disabled = !ready || !selectedIds.size || !batchCart.length;
   if ($('cart-clear')) $('cart-clear').disabled = busy || !batchCart.length;
+  if ($('paste-send-now')) $('paste-send-now').disabled = !ready || !selectedIds.size || !state?.ready;
+  if ($('paste-add-cart')) $('paste-add-cart').disabled = busy || !state?.ready;
+  updateTableBatchBar();
 
   const chapterReady = state?.clientVersion === '110' && questChapters.length > 0;
   if ($('quest-chapter-panel')) $('quest-chapter-panel').hidden = state?.clientVersion !== '110';
@@ -1036,6 +1163,19 @@ async function search(at = 0) {
     tbody.replaceChildren();
     for (const item of result.items) {
       const tr = document.createElement('tr');
+      const custom = item.kind === 'odd' || item.tag === 'odd' || !!item.mailUnsupportedReason;
+      const isEquip = item.kind === 'equipment';
+      const maxQty = custom ? 1 : (isEquip ? 20 : 1000000);
+
+      const selTd = document.createElement('td');
+      const rowCb = document.createElement('input');
+      rowCb.type = 'checkbox';
+      rowCb.dataset.rowCheck = String(item.itemId);
+      rowCb.disabled = custom;
+      rowCb.checked = !custom && selectedTableItems.has(item.itemId);
+      selTd.append(rowCb);
+      tr.append(selTd);
+
       const favTd = document.createElement('td');
       const star = document.createElement('span');
       star.setAttribute('role', 'button');
@@ -1076,16 +1216,29 @@ async function search(at = 0) {
 
       const stackTd = document.createElement('td');
       stackTd.className = 's9-num';
-      stackTd.textContent = item.kind === 'equipment' ? '1' : (item.stackLimit > 0 ? String(item.stackLimit) : '—');
+      stackTd.textContent = isEquip ? '1(多件拆封)' : (item.stackLimit > 0 ? String(item.stackLimit) : '—');
       tr.append(stackTd);
 
-      const custom = item.kind === 'odd' || item.tag === 'odd' || !!item.mailUnsupportedReason;
       const quantity = document.createElement('input');
       quantity.type = 'number'; quantity.min = '1';
-      quantity.max = item.kind === 'equipment' || custom ? '1' : '1000000';
-      quantity.value = '1';
-      quantity.disabled = item.kind === 'equipment' || custom;
+      quantity.max = String(maxQty);
+      quantity.value = String(selectedTableItems.get(item.itemId)?.count || 1);
+      quantity.disabled = custom;
       quantity.setAttribute('aria-label', item.name + '数量');
+      quantity.onchange = () => {
+        const n = Number(quantity.value);
+        if (!Number.isSafeInteger(n) || n < 1 || n > maxQty) { quantity.value = '1'; return; }
+        if (selectedTableItems.has(item.itemId)) selectedTableItems.get(item.itemId).count = n;
+      };
+      rowCb.onchange = () => {
+        if (rowCb.checked) {
+          const n = Math.min(maxQty, Math.max(1, Number(quantity.value) || 1));
+          selectedTableItems.set(item.itemId, { itemId: item.itemId, name: item.name, kind: item.kind, tag: item.tag || '', count: n });
+        } else {
+          selectedTableItems.delete(item.itemId);
+        }
+        updateTableBatchBar();
+      };
       const qtyTd = document.createElement('td'); qtyTd.append(quantity); tr.append(qtyTd);
 
       const action = document.createElement('td');
@@ -1120,7 +1273,7 @@ async function search(at = 0) {
     }
     if (!result.items.length) {
       const tr = document.createElement('tr'), td = document.createElement('td');
-      td.colSpan = 9; td.textContent = '没有匹配物品，请调整名称、ID、分类或筛选条件。';
+      td.colSpan = 10; td.textContent = '没有匹配物品，请调整名称、ID、分类或筛选条件。';
       tr.append(td); tbody.append(tr);
     }
     const maxPage = Math.max(1, Math.ceil(total / pageSize));
@@ -1135,8 +1288,10 @@ async function createGrant(item, count) {
   if (!canDeliver()) return;
   try {
     if (item.mailUnsupportedReason) throw Error(item.mailUnsupportedReason);
-    if (!Number.isSafeInteger(count) || count < 1 || count > 1000000 || item.kind === 'equipment' && count !== 1)
-      throw Error('请输入有效数量；装备每次一件。');
+    const isEquip = item.kind === 'equipment';
+    const maxQty = isEquip ? 20 : 1000000;
+    if (!Number.isSafeInteger(count) || count < 1 || count > maxQty)
+      throw Error(isEquip ? '装备单次数量须为 1–20 件。' : '请输入 1–1,000,000 的有效数量。');
     const extras = readMailExtras(item);
     if (extras.forge > 0 && item.tag !== 'weapon')
       throw Error('锻造仅支持武器装备，请先将锻造归 0 后再发非武器装备。');
@@ -1145,14 +1300,15 @@ async function createGrant(item, count) {
       characters: selectedCharacters(),
       sourceIdentity: state.sourceIdentity,
       templateId: item.itemId,
-      count,
+      count: isEquip ? 1 : count,
+      repeat: isEquip ? count : 1,
       name: item.name,
-      existing: records(),
       ...extras
     });
     const extraLine = batch[0].configuration ? `\n附加设置：${batch[0].configuration}` : '';
-    if (!confirm(`向 ${batch.length} 个角色各发一封邮件？\n${item.name} (#${item.itemId}) × ${count} / 角色${extraLine}\n${targetPreview(batch)}\n在线角色将立即收到邮箱红点与系统提示。`)) return;
-    await runBatch(batch, { useMailBatch: batch.length >= 3 });
+    const targetCount = selectedCharacters().length;
+    if (!fastConfirm(`向 ${targetCount} 个角色发送「${item.name} (#${item.itemId}) × ${count}」（共 ${batch.length} 封邮件）？${extraLine}\n${targetPreview(batch)}`)) return;
+    await runBatch(batch, { useMailBatch: batch.length >= 2 });
   } catch (error) { show(error.message, true); }
 }
 
@@ -1168,11 +1324,10 @@ async function createGoldOnlyGrant() {
       sourceIdentity: state.sourceIdentity,
       templateId: 0,
       count: 0,
-      existing: records(),
       ...extras
     });
-    if (!confirm(`向 ${batch.length} 个角色各发一封纯金币邮件？\n每封金额：${extras.gold.toLocaleString()} 金币${batch[0].configuration ? '\n' + batch[0].configuration : ''}\n${targetPreview(batch)}`)) return;
-    await runBatch(batch, { useMailBatch: batch.length >= 3 });
+    if (!fastConfirm(`向 ${batch.length} 个角色各发一封纯金币邮件？\n每封金额：${extras.gold.toLocaleString()} 金币${batch[0].configuration ? '\n' + batch[0].configuration : ''}\n${targetPreview(batch)}`)) return;
+    await runBatch(batch, { useMailBatch: batch.length >= 2 });
   } catch (error) { show(error.message, true); }
 }
 
@@ -1184,11 +1339,10 @@ async function createCredit() {
       kind: 'credit',
       characters: selectedCharacters(),
       sourceIdentity: GmBatch.sourceFor(state, 'credit'),
-      amount,
-      existing: records()
+      amount
     });
-    if (!confirm(`已选 ${selectedIds.size} 个角色，按真实账号去重后充值 ${batch.length} 个账号？\n每个账号 ${amount.toLocaleString()} 点券 · 合计 ${(amount * batch.length).toLocaleString()} 点券\n${targetPreview(batch)}`)) return;
-    await runBatch(batch, { useMailBatch: false });
+    if (!fastConfirm(`已选 ${selectedIds.size} 个角色，按真实账号去重后批量充值 ${batch.length} 个账号？\n每个账号 ${amount.toLocaleString()} 点券 · 合计 ${(amount * batch.length).toLocaleString()} 点券\n${targetPreview(batch)}`)) return;
+    await runBatch(batch, { useCreditBatch: batch.length >= 2 });
   } catch (error) { show(error.message, true); }
 }
 
@@ -1575,6 +1729,7 @@ async function runBatch(batch, opts = {}) {
   updateSendButtons(); renderRecords();
   if ($('batch-progress')) $('batch-progress').hidden = false;
   const useMailBatch = opts.useMailBatch === true && batch.every(row => GmBatch.kindOf(row) === 'mail');
+  const useCreditBatch = opts.useCreditBatch === true && batch.every(row => GmBatch.kindOf(row) === 'credit');
   try {
     const result = await GmBatch.sendBatch(batch, {
       storage: localStorage,
@@ -1588,14 +1743,19 @@ async function runBatch(batch, opts = {}) {
           throw Error('连接的数据源已改变，请返回原数据源重试原请求。');
         return api('/api/s9a1/grant-batch', { requests });
       } : undefined,
+      sendCreditBatch: useCreditBatch ? requests => {
+        if (requests.some(request => request.sourceIdentity !== state?.creditSourceIdentity))
+          throw Error('连接的数据源已改变，请返回原数据源重试原请求。');
+        return api('/api/s9a1/credit-batch', { requests });
+      } : undefined,
       onProgress: value => { if ($('batch-progress')) $('batch-progress').textContent = progressText(value); renderRecords(); }
     });
     show(progressText(result) +
-      (result.queued ? '\n排队请求已保存，等待账号可安全处理或核对回执；可在“回执与审计”重试原请求。' : '') +
-      (result.unknown ? '\n结果不明的请求请在“回执与审计”重试原请求，勿新建相同发放。' : ''),
+      (result.queued ? '\n其中部分账号正在刷图/换线中，已自动入队等待服务端安全投递（不影响继续发新物品或点券）。' : '') +
+      (result.unknown ? '\n存在结果不明条目，可在“回执与审计”按需核对或清理。' : ''),
       !!(result.unknown || result.rejected));
   } catch (error) {
-    show(error.message + '\n本批已停止。请保留浏览器记录并重试原请求，勿重新创建。', true);
+    show(error.message + '\n本批已停止，可在“回执与审计”查看或重试。', true);
   } finally {
     busy = false;
     renderRecords();
@@ -1605,9 +1765,10 @@ async function runBatch(batch, opts = {}) {
 
 function retryBatch(batch) {
   if (!canDeliver()) return;
-  if (!confirm(`使用原始参数核对 / 重试 ${batch.length} 个请求？\n${targetPreview(batch)}\n保留原请求编号；已成功的请求不会重复发放。`)) return;
-  const canConcurrent = batch.length >= 3 && batch.every(r => GmBatch.kindOf(r) === 'mail' && !r.request?.weiyang);
-  runBatch(batch, { useMailBatch: canConcurrent }).catch(error => show(error.message, true));
+  if (!fastConfirm(`使用原始参数核对 / 重试 ${batch.length} 个请求？\n${targetPreview(batch)}\n保留原请求编号；已成功的请求不会重复发放。`)) return;
+  const canMailBatch = batch.length >= 2 && batch.every(r => GmBatch.kindOf(r) === 'mail' && !r.request?.weiyang);
+  const canCreditBatch = batch.length >= 2 && batch.every(r => GmBatch.kindOf(r) === 'credit');
+  runBatch(batch, { useMailBatch: canMailBatch, useCreditBatch: canCreditBatch }).catch(error => show(error.message, true));
 }
 
 function receiptText(record) {
@@ -1657,10 +1818,19 @@ function renderRecords() {
           ? `${first.name} · ${batch.length} 个角色`
           : `${first.name} (#${first.request.templateId}) × ${first.request.count} · ${batch.length} 个角色`;
     head.append(title);
+    const actions = document.createElement('div'); actions.className = 's9-batch-actions';
     if (retryable.length) {
-      const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = `核对 / 重试 ${retryable.length} 个未完成`;
-      retry.disabled = !canDeliver(); retry.onclick = () => retryBatch(retryable); head.append(retry);
+      const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'small'; retry.textContent = `核对 / 重试 ${retryable.length} 条`;
+      retry.disabled = !canDeliver(); retry.onclick = () => retryBatch(retryable); actions.append(retry);
     }
+    const delBatch = document.createElement('button'); delBatch.type = 'button'; delBatch.className = 's9-btn-ghost small'; delBatch.textContent = '移除记录';
+    delBatch.onclick = () => {
+      const ids = new Set(batch.map(r => r.request.requestId));
+      GmBatch.removeRecords(localStorage, r => ids.has(r.request.requestId));
+      renderRecords();
+    };
+    actions.append(delBatch);
+    head.append(actions);
     const status = document.createElement('p'); status.className = 'hint'; status.textContent = progressText(summary);
     const details = document.createElement('details'); details.open = retryable.length > 0 && batch.length <= 12;
     const toggle = document.createElement('summary'); toggle.textContent = `${batch.length} 条目标明细 · ${new Date(first.created).toLocaleString('zh-CN', { hour12: false })}`;
@@ -1793,16 +1963,57 @@ if ($('character-filter')) $('character-filter').oninput = () => renderCharacter
 if ($('filter-online-only')) $('filter-online-only').onchange = () => renderCharacters(false);
 if ($('select-visible')) $('select-visible').onclick = () => {
   if (!canSelectCharacters()) return;
-  let skipped = 0;
-  for (const row of visibleCharacters()) {
-    if (selectedIds.has(row.characterId)) continue;
-    if (selectedIds.size >= 100) { skipped++; continue; }
-    selectedIds.add(row.characterId);
-  }
+  for (const row of visibleCharacters()) selectedIds.add(row.characterId);
   renderCharacters(true);
-  if (skipped) show(`已达每批 100 个角色上限，另有 ${skipped} 个筛选角色未加入。`, true);
+  show(`已全选当前筛选的 ${selectedIds.size} 个角色（自动按批并发发送）。`);
 };
 if ($('clear-selection')) $('clear-selection').onclick = () => { if (!busy) { selectedIds.clear(); renderCharacters(true); } };
+
+// 物品表多选与快速批量粘贴
+if ($('items-check-all')) $('items-check-all').onchange = () => {
+  const checked = $('items-check-all').checked;
+  $('items')?.querySelectorAll('input[data-row-check]').forEach(cb => {
+    if (cb.disabled) return;
+    if (cb.checked !== checked) {
+      cb.checked = checked;
+      cb.onchange?.();
+    }
+  });
+  updateTableBatchBar();
+};
+if ($('table-clear-selected')) $('table-clear-selected').onclick = () => {
+  selectedTableItems.clear();
+  $('items')?.querySelectorAll('input[data-row-check]').forEach(cb => { cb.checked = false; });
+  updateTableBatchBar();
+};
+if ($('table-cart-selected')) $('table-cart-selected').onclick = () => {
+  const entries = [...selectedTableItems.values()];
+  if (!entries.length) return;
+  for (const e of entries) addToCart(e, e.count, true);
+  renderCart();
+  selectedTableItems.clear();
+  $('items')?.querySelectorAll('input[data-row-check]').forEach(cb => { cb.checked = false; });
+  updateTableBatchBar();
+  show(`已将选中的 ${entries.length} 种物品全部加入待发清单。`);
+};
+if ($('table-send-selected')) $('table-send-selected').onclick = async () => {
+  const entries = [...selectedTableItems.values()];
+  if (!entries.length) return;
+  try {
+    const sent = await sendItemsBatch(entries, '多选批量发物');
+    if (sent) {
+      selectedTableItems.clear();
+      $('items')?.querySelectorAll('input[data-row-check]').forEach(cb => { cb.checked = false; });
+      updateTableBatchBar();
+    }
+  } catch (error) { show(error.message, true); }
+};
+if ($('paste-send-now')) $('paste-send-now').onclick = () => resolveAndRunPaste(true);
+if ($('paste-add-cart')) $('paste-add-cart').onclick = () => resolveAndRunPaste(false);
+if ($('paste-clear')) $('paste-clear').onclick = () => {
+  if ($('paste-items-input')) $('paste-items-input').value = '';
+  if ($('paste-status')) $('paste-status').textContent = '';
+};
 
 // 物品筛选与搜索
 if ($('search-form')) $('search-form').onsubmit = e => { e.preventDefault(); search(0); };
@@ -1949,8 +2160,20 @@ if ($('audit-prev')) $('audit-prev').onclick = () => loadAudit(Math.max(0, audit
 if ($('audit-next')) $('audit-next').onclick = () => loadAudit(auditPage + 1).catch(err => show(err.message, true));
 if ($('audit-export-csv')) $('audit-export-csv').onclick = exportAuditCsv;
 if ($('records-hide-done')) $('records-hide-done').onchange = renderRecords;
+if ($('records-clear-done')) $('records-clear-done').onclick = () => {
+  GmBatch.removeRecords(localStorage, r => !GmBatch.pending(r));
+  renderRecords();
+  show('已清理已完成的本地回执记录。');
+};
+if ($('records-clear-all')) $('records-clear-all').onclick = () => {
+  if (!confirm('确定清空浏览器本地保存的全部发放回执记录？（不影响已发放的邮件/点券与服务端审计日志）')) return;
+  localStorage.removeItem(GmBatch.storageKey);
+  renderRecords();
+  show('已清空全部本地回执缓存。');
+};
 
 // 启动初始化
+initFastToggle();
 const initHash = typeof location !== 'undefined' && location.hash ? location.hash.slice(1) : 'pane-items';
 switchPane(initHash, false);
 renderFavs();

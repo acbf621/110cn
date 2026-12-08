@@ -1649,6 +1649,85 @@
       "client_rvas": [
         "0x3fd1390"
       ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1903,
+      "name_cn": "巴卡尔龙焰晶体排除洗练",
+      "name_en": "ENUM_CMDPACKET_COMPOUND_GACHA_ITEM",
+      "domain": "bakal_legion",
+      "logical_len": "335B",
+      "server_status": "implemented",
+      "server_handler": "Client110GrowthModule.EquipmentBook.cs::BakalWeaponAutoRoll1903Handler",
+      "wire_layout": "U8(subType=1)+U8(kind=2)+U16(weaponSlot)+Raw(8)+U32[80](excludedOptionIds)+U16(cubeSlot)+U8(weaponList) [335B]",
+      "notes": "0x60d(BakalWeaponOptionCubeWindow)点属性变更打开0x9f4排除窗,确认后发C1903(1,2)并关闭0x9f4;每次仅扣1个晶体,80项U32为排除词条池,不直接覆写武器Raw119,写入PendingBakalRoll等待C2092二选一",
+      "verified_source": "DNF.exe RVA 0x875027/0x879580/0x875fe0 + Client110EquipmentBookPackets.cs + LocalClient110Growth.EquipmentBook.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x161fdd0",
+        "0x875fe0",
+        "0x879580"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 1903,
+      "name_cn": "巴卡尔龙焰晶体排除洗练应答",
+      "name_en": "ENUM_CMDPACKET_COMPOUND_GACHA_ITEM",
+      "domain": "bakal_legion",
+      "logical_len": "成功7B;失败9B",
+      "server_status": "implemented",
+      "server_handler": "Client110GrowthModule.EquipmentBook.cs::BakalWeaponAutoRoll1903Handler",
+      "wire_layout": "成功:U8(1)+U8(subType)+U8(kind)+U32(value) [7B]; 失败:U8(0)+U16(err)+U8(subType)+U8(kind)+U32(value) [9B]",
+      "notes": "ACK1903仅查找0x9f4调0x878c40([+0xcbc]++),绝不碰0x60d界面;因此C1903(1,2)处理时必须在ACK1903之前先下发ACK2091(8B)点亮0x60d右侧变更后属性与双应用按钮",
+      "verified_source": "DNF.exe RVA 0x3f58b20/0x878c40 + Client110EquipmentBookPackets.cs + Client110GrowthModule.EquipmentBook.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x3f58b20",
+        "0x878c40"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 2091,
+      "name_cn": "巴卡尔龙焰晶体洗练结果应答",
+      "name_en": "ENUM_CMDPACKET_BAKAL_WEAPON_RANDOM_OPTION",
+      "domain": "bakal_legion",
+      "logical_len": "成功8B;失败3B",
+      "server_status": "implemented",
+      "server_handler": "Client110GrowthModule.EquipmentBook.cs::BakalWeaponFlameRoll2091Handler/BakalWeaponAutoRoll1903Handler",
+      "wire_layout": "成功:U8(1)+U32(0)+U8(opt0)+U8(opt1)+U8(candOpt2) [8B]; 失败:U8(0)+U16(err) [3B]",
+      "notes": "全客户端唯一调用0x8762b0(setRandomOptions)写入0x60d[+0x5c8]右侧变更后属性并启用应用当前[+0x6f0]/应用转换[+0x740]双按钮的ACK;C1903(1,2)与C2091共用此ACK驱动UI",
+      "verified_source": "DNF.exe RVA 0x3f702a0->0x3f70473->0x8762b0 + Client110EquipmentBookPackets.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x3f702a0",
+        "0x3f70473",
+        "0x8762b0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 2071,
+      "name_cn": "复合保底/排除词条信息同步",
+      "name_en": "ENUM_NOTIPACKET_COMPOUND_GACHA_INFO",
+      "domain": "bakal_legion",
+      "logical_len": "0x65eB (5*0x146)",
+      "server_status": "missing",
+      "server_handler": "-",
+      "wire_layout": "5组记录 x 0x146B = 0x65eB(每组含subType/kind/已排除池与可排除上限)",
+      "notes": "由0x3fd1f50分发至0x879ec0,同步0x9f4排除窗已排除词条列表与可排除上限",
+      "verified_source": "DNF.exe RVA 0x3fd1f50/0x3fd20e3/0x879ec0",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x3fd1f50",
+        "0x3fd20e3",
+        "0x879ec0"
+      ]
     }
   ],
   "functions": [
@@ -3702,6 +3781,75 @@
       ],
       "related_rvas": [
         "0x3fbf740"
+      ]
+    },
+    {
+      "flow_id": "bakal_rejoin_c2_tcp_fallback_and_camp_n9_order",
+      "domain": "bakal_legion",
+      "title": "巴卡尔断线重连 C2 端点失败降级 TCP 中继(NatType=5)与营地先 N24 后 N9 恢复铁律",
+      "sequence_summary": "1) 110CN 客户端重连登录发送 C2 若因线路抖动导致 UDP 探测失败(OuterAddress=0/Port=0)，只要具备合法 GamePeerAddress(兼容 IPv4-mapped IPv6)与 :11003 NativeTcpRelayEndpoint，服务端在 LocalPartyP2pProjection.RegisterPeerAsync 自动降级为 NatType=5/Port=0/Mtu=1400 登记并返回 ACK2 Accepted；2) 巴卡尔 TryBuildPartyP2pFrames / BuildPartyRosterSignature / C658 开团前检统一经 TryResolveMemberEndpoint 兜底，即使个别重连成员尚未有 LocalPartyPeerState 也可自动走 TCP 中继下发 N11->N9->N11->N26->N153；3) TryRestoreDisconnectedMemberAsync 严格先 TeleportToCampAsync(N23/N24 切入主营地 Area 2)再调用 PublishPartyRosterIfSafeAsync 恢复小队列表。",
+      "pitfalls": "① 若 C2 仅因 UDP 探测失败返回 LocalPartyPeerRejected，客户端本次会话不再重发 C2，会导致该成员 LocalPartyPeerState 永久为 null；② TryBuildPartyP2pFrames 原实现遇到任一队员无 LocalPartyPeerState 即返回 false，导致全分队跳过 N9(重连后左上角小队不恢复)、队员误以为单人进图报 Only party leader may lead direct move、点组队报 Client110BakalOrdinaryPartyBlocked，且队长 C2061 永久被 Subparty P2P endpoints not ready 锁死；③ 严禁对 100 级客户端放宽非法 C2 校验，TCP 中继降级严格限定 Client110Bridge && NativeTcpRelayEndpoint != null。",
+      "verified_source": "云服实机日志 RunId=0e54b701a5534a26bf50fbfcc5694b35 (2026-12-08T12:08:26Z..12:10:58Z cloud:15/cloud:6/cloud:50) + LocalPartyP2pProjection.cs + Client110BakalRaidModule.Coordinator.WireAndModels.cs + Client110BakalRaidModule.Coordinator.Lobby.cs + Client110BakalBuffAndStabilityTests.cs",
+      "related_opcodes": [
+        "C2",
+        "ACK2",
+        "C660",
+        "N23",
+        "N24",
+        "N11",
+        "N9",
+        "N26",
+        "N153",
+        "C2061"
+      ]
+    },
+    {
+      "flow_id": "bakal_flame_cube_c1903_ack2091_flow",
+      "domain": "bakal_legion",
+      "title": "巴卡尔龙焰晶体(0x60d)点击属性变更走C1903+ACK2091双应答驱动二选一铁律",
+      "sequence_summary": "0x60d点属性变更(+0x6d0) -> 打开0x9f4排除窗 -> 确认(0x879580)发C1903(335B,subType=1,kind=2,80xU32排除池)并关闭0x9f4 -> 服务端仅扣1个晶体、不改武器Raw119、存PendingBakalRoll -> 按序回发N14(晶体槽)+ACK2091(8B)+ACK1903(7B) -> ACK2091(0x3f702a0->0x8762b0)渲染0x60d右侧变更后属性并启用双应用按钮 -> 玩家点应用发C2092(apply=0/1)落盘",
+      "pitfalls": "1)仅回ACK1903绝不会刷新0x60d右侧属性或点亮双应用按钮,因为ACK1903(0x3f58b20)只找已关闭的0x9f4,唯一写0x60d[+0x5c8]的是ACK2091(0x3f702a0->0x8762b0);2)C1903(1,2)不能一次扣光晶体循环连洗也不能直接覆写武器Raw119,必须单次扣1晶体并保留PendingBakalRoll由C2092落盘",
+      "verified_source": "DNF.exe 静态反汇编 + Client110GrowthModule.EquipmentBook.cs + LocalClient110Growth.EquipmentBook.cs",
+      "related_opcodes": [
+        "C1903",
+        "ACK1903",
+        "C2091",
+        "ACK2091",
+        "C2092",
+        "ACK2092",
+        "N2071",
+        "N14"
+      ],
+      "related_rvas": [
+        "0x875027",
+        "0x875fe0",
+        "0x8762b0",
+        "0x878c40",
+        "0x879580",
+        "0x3f58b20",
+        "0x3f702a0",
+        "0x3fd1f50"
+      ]
+    },
+    {
+      "flow_id": "nightmare_cloister_c16_n2410_flow",
+      "domain": "events_misc",
+      "title": "噩梦回廊单人C16进图下发N2410且按RunId去重防C72误重抽",
+      "sequence_summary": "Town 181 C15(仅开选图器,Definition=null) -> C16(真正入图400002174,生成新RunId) -> WrapStartDungeon挂[15,16,72]检测到RunId变化(或RunRegistry无活跃局) -> 抽9张非18候选卡并下发N2410(12B) -> 第4/9/14层弹出选卡窗0xe2发C2093有效卡号",
+      "pitfalls": "1)单人进噩梦回廊400002174走C16而非C15,若WrapStartDungeon仅挂GameKey(15)会100%漏发N2410,导致客户端mgr+0x288全0、第4/9/14层选卡全发C2093 BuffCardIndex=0被拒;2)挂载[15,16,72]必须记录beforeRunId仅在新开RunId变化时发N2410,避免C72 ChoicePreview误重抽",
+      "verified_source": "云服2026-12-08实机日志 + GameplayRoutes.cs + Client110NightmareCloisterModule.cs",
+      "related_opcodes": [
+        "C15",
+        "C16",
+        "C72",
+        "N2410",
+        "C2093",
+        "ACK2093"
+      ],
+      "related_rvas": [
+        "0x446560",
+        "0x440950",
+        "0x43db8e"
       ]
     }
   ]

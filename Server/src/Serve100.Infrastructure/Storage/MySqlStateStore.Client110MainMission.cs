@@ -163,10 +163,14 @@ internal sealed partial class MySqlStateStore : IClient110MainMissionStore
             var expected = Client110MainMissionPlans.Create(account, before, current, plan.Request, catalog,
                 plan.At, plan.Seed, accountFame, plan.Channel);
             if (!Client110MainMissionPlans.Same(expected.Next, plan.Next) ||
-                !LocalItemRules.SameAssets(expected.Assets, plan.Assets) || expected.Fame != plan.Fame || accountFame != plan.AccountFame)
+                !LocalItemRules.SameAssets(expected.Assets, plan.Assets) || expected.Fame != plan.Fame || accountFame != plan.AccountFame
+                || expected.MailDelivered != plan.MailDelivered
+                || (plan.MailDelivered && !LocalAssetsRules.SameAccountFacts(
+                    account with { Characters = [expected.Character ?? character], Selected = expected.Character ?? character },
+                    account with { Characters = [plan.Character ?? character], Selected = plan.Character ?? character })))
                 throw new InvalidDataException("Main Mission plan differs from persisted selection");
             coreStarted = true;
-            prepared = await PrepareGameplayChangeCore(account, before, character, plan.Assets, null, token, sharedWrite: write);
+            prepared = await PrepareGameplayChangeCore(account, before, plan.Character ?? character, plan.Assets, null, token, sharedWrite: write);
             var nextAccount = actual.With(character.Id, plan.Next);
             await SaveReturnValueAsync(write, key, nextAccount, token);
             if (_returnCatalog is { } returns && plan.Request.Operation is Client110MainMissionOperation.DailyClaim or Client110MainMissionOperation.WeeklyClaim)

@@ -119,6 +119,8 @@ public static class Client110RuntimeFixesTests
             Client110CloudLog20261208FullChainFixes);
         yield return ("110CN Soul Bender free grant skill18 exempts prerequisite41 at free rank (train/reset) and FirstAwakening 7123 aligns BossX=7 so room(4,0) does not settle early",
             Client110SoulBenderSkillPrerequisiteAndFirstAwakening7123BossAlign);
+        yield return ("110CN 20261208 Bakal flame C1903->ACK2091+ACK1903, Bakal cross-room BP proof, Nightmare C16 N2410, C1395 target=0, BP/MainMission full-bag mail, [trade] nametag & 110CN C36 routes",
+            Client110CloudLog20261208BakalCubeAndFullFixes);
     }
 
     private static Task CodecTrimsLiveCapturedC283C469C684AndPreservesInvalidShapes()
@@ -9006,6 +9008,453 @@ public static class Client110RuntimeFixesTests
         var afterBossKill = f.Run! with { DeadActors = f.Run!.DeadActors.Add(layerBossActor) };
         Check.True(LocalDungeonCombatRules.IsDungeonClearedAfterRoomClear(f.Run!, afterBossKill, layer100008696, true, false),
             "Killing real Boss 109015887 in layered 100008696 at aligned (7,0) must trigger DungeonCleared");
+    }
+
+    private static async Task Client110CloudLog20261208BakalCubeAndFullFixes()
+    {
+        string hash = new('A', 64);
+        var now = new DateTimeOffset(2026, 12, 8, 20, 0, 0, TimeSpan.FromHours(8));
+
+        // 1) 主问题：龙焰晶体 C1903(subType=1,kind=2) Host 端到端 -> 仅扣 1 晶体、不覆写 Raw119、必按序下发 ACK2091(8B)+ACK1903(7B)，随后 C2092(apply=1) 落盘
+        {
+            var weaponTpl = new LocalItemTemplate(101001067u, LocalItemKind.Weapon, 9, 64, 12, 1, 50, 105, ushort.MaxValue, hash)
+            {
+                WeaponQualification = LocalWeaponQualification.None
+            };
+            var cubeTpl = new LocalItemTemplate(10340761u, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 10000, 0, 1, ushort.MaxValue, hash);
+            var weaponRaw = new byte[119];
+            BinaryPrimitives.WriteUInt32LittleEndian(weaponRaw.AsSpan(2), weaponTpl.TemplateId);
+            BinaryPrimitives.WriteUInt32LittleEndian(weaponRaw.AsSpan(6), 12345);
+            BinaryPrimitives.WriteUInt16LittleEndian(weaponRaw.AsSpan(11), 50);
+            weaponRaw[0x72] = 10;
+            weaponRaw[0x73] = 2;
+            weaponRaw[0x74] = 101;
+            var weaponItem = new LocalItemAsset(Guid.NewGuid(), weaponTpl, 1, 0, 9, new LocalItemAttributes(12345, 50), weaponRaw.ToImmutableArray(), ImmutableArray<byte>.Empty);
+            var cubeRaw = new byte[119];
+            BinaryPrimitives.WriteUInt32LittleEndian(cubeRaw.AsSpan(2), cubeTpl.TemplateId);
+            BinaryPrimitives.WriteUInt32LittleEndian(cubeRaw.AsSpan(6), 5u);
+            var cubeItem = new LocalItemAsset(Guid.NewGuid(), cubeTpl, 5, 0, 125, new LocalItemAttributes(0, 0), cubeRaw.ToImmutableArray(), ImmutableArray<byte>.Empty);
+
+            var conflict = ImmutableDictionary<byte, byte>.Empty.Add(1, 101).Add(2, 102).Add(10, 110);
+            var bakalRules = new Client110BakalWeaponRules(
+                [101001062u], [101001061u], [101001063u],
+                ImmutableDictionary<int, uint>.Empty.Add(1, 101001067u),
+                [101001067u],
+                [], [],
+                [1, 2, 10, 20],
+                [101, 102, 110, 120, 181],
+                conflict,
+                [10343706u],
+                [10340761u],
+                181);
+            var growthCatalog = new MinimalBakalGrowthCatalog(bakalRules, weaponTpl, cubeTpl);
+            var store = new InMemoryBakalGrowthStore();
+
+            var growthExec = new LocalClient110GrowthExecutor(
+                store,
+                growthCatalog,
+                new AccountFlagSeedExecutor(),
+                () => now.ToUnixTimeSeconds(),
+                () => 123);
+            await using var session = new GameSession(16, growthExec);
+            var ownerGuid = session.Id;
+            var ch = new LocalCharacter(1, 0, "BakalHero", 0, 110, 1, 1,
+                new LocalCharacterStats(ImmutableDictionary<string, long>.Empty), 38, 0, 100, 100, 5, 0, hash)
+            {
+                Gameplay = LocalGameplayProfile.Empty with
+                {
+                    Initialized = true,
+                    Progression = LocalProgressionState.Empty with { Hp = 1000 }
+                }
+            };
+            var account = new LocalAccountSnapshot(LocalAccountSnapshot.LocalAccount, ownerGuid, 1, LocalEntryPhase.TownReady, [ch], ch);
+            var assets = LocalItemRules.WithItems(new LocalAssetsSnapshot(ownerGuid, 1, 1, 1, []) { Gold = 1_000_000L }, [weaponItem, cubeItem]);
+            store.Seed(ownerGuid, assets);
+            await session.SubmitAsync(new AccountFlagSeedCommand(account, assets));
+
+            var sent = new List<WirePacket>();
+            var ctx = new RouteContext(session, (raw, _) =>
+            {
+                sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+
+            var handlers = Client110GrowthModule.BuildCommandHandlers();
+            // 构造 335B C1903: U8(subType=1)+U8(kind=2)+U16(weaponSlot=9)+Raw(8)+U32[80](excluded[0]=120)+U16(cubeSlot=125)+U8(weaponList=0)
+            var c1903Body = new byte[335];
+            c1903Body[0] = 1;
+            c1903Body[1] = 2;
+            BinaryPrimitives.WriteUInt16LittleEndian(c1903Body.AsSpan(2, 2), 9);
+            BinaryPrimitives.WriteUInt32LittleEndian(c1903Body.AsSpan(12, 4), 120u);
+            BinaryPrimitives.WriteUInt16LittleEndian(c1903Body.AsSpan(332, 2), 125);
+            c1903Body[334] = 0;
+
+            var r1903 = await handlers[Client110EquipmentBookPackets.BakalAutoRollOpcode].HandleAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110EquipmentBookPackets.BakalAutoRollOpcode, 10, false, c1903Body, c1903Body),
+                ctx, default);
+            Check.True(r1903.Outcome == "Client110BakalAutoRollSucceeded", $"Expected Client110BakalAutoRollSucceeded, got {r1903.Outcome}: {r1903.Detail}");
+            int idx2091 = sent.FindIndex(p => p.Class == 1 && p.Opcode == Client110EquipmentBookPackets.BakalWeaponFlameRollOpcode);
+            int idx1903 = sent.FindIndex(p => p.Class == 1 && p.Opcode == Client110EquipmentBookPackets.BakalAutoRollOpcode);
+            Check.True(idx2091 >= 0 && idx1903 > idx2091, "C1903 must emit ACK2091 before ACK1903");
+            var ack2091 = sent[idx2091];
+            var ack1903 = sent[idx1903];
+            Check.Equal(8, ack2091.Body.Length);
+            Check.Equal((byte)1, ack2091.Body[0]);
+            byte rolledOpt2 = ack2091.Body[7];
+            Check.True(rolledOpt2 == 181, $"Excluded 120 + current 101 + conflict(102,110) leaves only 181, got {rolledOpt2}");
+            Check.Equal(7, ack1903.Body.Length);
+            Check.Equal((uint)rolledOpt2, BinaryPrimitives.ReadUInt32LittleEndian(ack1903.Body.AsSpan(3, 4)));
+            var midAssets = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+            Check.Equal(4u, LocalItemRules.All(midAssets).Single(i => i.Slot == 125).Count);
+            Check.Equal((byte)101, LocalItemRules.All(midAssets).Single(i => i.Slot == 9).Raw119[0x74]);
+            Check.True(session.Snapshot.Get<LocalBakalPendingRoll>() is { CandidateOption2: 181 });
+
+            // 紧接 C2092(apply=1) 正式落盘: Raw(13) + U16(slot=9) + U32(itemId=101001067) + U8(applyFlag=1) = 20B
+            sent.Clear();
+            var c2092Body = new byte[20];
+            BinaryPrimitives.WriteUInt16LittleEndian(c2092Body.AsSpan(13, 2), 9);
+            BinaryPrimitives.WriteUInt32LittleEndian(c2092Body.AsSpan(15, 4), 101001067u);
+            c2092Body[19] = 1;
+            var r2092 = await handlers[Client110EquipmentBookPackets.BakalWeaponFlameApplyOpcode].HandleAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110EquipmentBookPackets.BakalWeaponFlameApplyOpcode, 11, false, c2092Body, c2092Body),
+                ctx, default);
+            Check.Equal("Client110BakalWeaponFlameApplySucceeded", r2092.Outcome);
+            Check.Equal((byte)181, LocalItemRules.All(session.Snapshot.Get<LocalAssetsSnapshot>()!).Single(i => i.Slot == 9).Raw119[0x74]);
+        }
+
+        // 2) P0：巴卡尔三龙/守门将跨房击杀战令战斗证明放行，普通副本跨房仍拦截
+        {
+            var owner = Guid.NewGuid();
+            var c = new LocalCharacter(1, 0, "BakalBP", 0, 110, 0, 0, new(ImmutableDictionary<string, long>.Empty), 38, 0, 0, 0, 0, 0, hash)
+            {
+                Gameplay = LocalGameplayProfile.Empty with { Initialized = true, Progression = LocalProgressionState.Empty with { Hp = 100 } }
+            };
+            var account = new LocalAccountSnapshot("local", owner, 1, LocalEntryPhase.TownReady, [c], c);
+            var before = new LocalAssetsSnapshot(owner, 1, 1, 0, []);
+            var startRoom = new LocalDungeonRoom(0, 1, 1001, []);
+            var bossRoom = new LocalDungeonRoom(1, 1, 1002, [new(200, 110, 3)]);
+            var bakalDef = new LocalDungeonDefinition(100003150, 1, 0, 1, 1, startRoom)
+            {
+                ResourceHash = hash,
+                Rooms = ImmutableArray.Create(startRoom, bossRoom)
+            };
+            var bakalRun = new LocalDungeonState(owner, 1, 1, LocalDungeonPhase.Ready, 0, [], bakalDef)
+            {
+                RunId = Guid.NewGuid(),
+                RewardLevel = 110,
+                Room = startRoom,
+                InitializedRooms = ImmutableHashSet.Create(((byte)0, (byte)1))
+            };
+            ushort bossActor = LocalDungeonNavigation.ActorBase(bakalRun with { Room = bossRoom });
+            var afterBakalRun = bakalRun with { DeadActors = bakalRun.DeadActors.Add(bossActor), ClearedRooms = bakalRun.ClearedRooms.Add((1, 1)), DungeonCleared = true, ClearElapsedMilliseconds = 500 };
+            var raw = new byte[74];
+            BinaryPrimitives.WriteUInt32LittleEndian(raw, bossActor);
+            BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(4), c.Id);
+            var cmd = new LocalDungeonDeathCommand(bossActor, c.Id, raw.ToImmutableArray());
+            string key = LocalDungeonCombatRules.DeathKey(bakalRun, bossRoom, bossActor);
+            string input = LocalDungeonCombatRules.Input(account, bakalRun, bossRoom, bossActor, bossRoom.Monsters[0], cmd, new string('B', 64), 0);
+            string resultJson = System.Text.Json.JsonSerializer.Serialize(new LocalDungeonDeathReceiptResult(bossActor, 0, true, true, [1002], 500, [0, 0, 0, 0]));
+            var next = before with { Receipts = before.Receipts.Add(key, new LocalRewardReceipt(key, input, resultJson)) };
+            var proof = new LocalBattlePassCombatProof(bakalRun, afterBakalRun, bossRoom, bossActor, new LocalGameplayRulesTests.QuestCatalog());
+            Check.True(proof.Events(account, before, next).Length >= 1, "Bakal cross-room boss kill must pass BattlePass combat proof");
+
+            // 普通副本跨房击杀依然严格拦截
+            var normalDef = bakalDef with { Id = 10u };
+            var normalRun = bakalRun with { Definition = normalDef };
+            var normalAfter = afterBakalRun with { Definition = normalDef };
+            string normalKey = LocalDungeonCombatRules.DeathKey(normalRun, bossRoom, bossActor);
+            string normalInput = LocalDungeonCombatRules.Input(account, normalRun, bossRoom, bossActor, bossRoom.Monsters[0], cmd, new string('B', 64), 0);
+            var normalNext = before with { Receipts = before.Receipts.Add(normalKey, new LocalRewardReceipt(normalKey, normalInput, resultJson)) };
+            var normalProof = new LocalBattlePassCombatProof(normalRun, normalAfter, bossRoom, bossActor, new LocalGameplayRulesTests.QuestCatalog());
+            Check.Throws<InvalidDataException>(() => normalProof.Events(account, before, normalNext));
+        }
+
+        // 3) P0：噩梦回廊 C16 进图触发 N2410，且同 RunId 下 C72 预览不重抽/不重复发 N2410
+        {
+            var buffCards = ImmutableDictionary.CreateBuilder<sbyte, Client110NightmareBuffCardConfig>();
+            for (sbyte id = 1; id <= 12; id++) buffCards[id] = new(id, 0, [10210 + id], 25000);
+            var nmCat = new Client110NightmareCloisterCatalogData(
+                WeeklyDungeonIds: [400002174u], MaxClearFloorCount: 16, WeeklyGrowthPointLimit: 120,
+                ClearStageBonusPoint: 1000, CounterRateBonusPoint: 10, TimeBonusPoint: 10, DungeonTimeoutSeconds: 600,
+                BuffCards: buffCards.ToImmutable(), GrowthRequiredPoints: [10], RankRewards: [new(1, 0, 0)],
+                MaxCardCount: 32, MaxStepLevel: 10, StepLevelUpExp: [1500], BookMissions: [], BookExpRewards: [],
+                RewardTemplates: ImmutableDictionary<uint, LocalItemTemplate>.Empty);
+            var registry = new Client110NightmareCloisterRunRegistry();
+            var ownerGuid = Guid.NewGuid();
+            var ch = new LocalCharacter(1, 0, "NmHero", 0, 110, 1, 1, new(ImmutableDictionary<string, long>.Empty), 181, 0, 100, 100, 5, 0, hash);
+            var acc = new LocalAccountSnapshot("nm-acc", ownerGuid, 1, LocalEntryPhase.TownReady, [ch], ch);
+            var assets = new LocalAssetsSnapshot(ownerGuid, 1, 1, 1, []);
+            var nmRoom = new LocalDungeonRoom(0, 0, 2001, []);
+            var nmDef = new LocalDungeonDefinition(400002174u, 1, 0, 0, 0, nmRoom) { ResourceHash = hash };
+            var nmRun = new LocalDungeonState(ownerGuid, 1, 1, LocalDungeonPhase.Ready, 0, [], nmDef) { RunId = Guid.NewGuid() };
+
+            await using var nmSession = new GameSession(8, new InlineSeedRunExecutor());
+            await nmSession.SubmitAsync(new SeedRunCommand(acc, assets, null));
+            var nmSent = new List<WirePacket>();
+            var nmCtx = new RouteContext(nmSession, (raw, _) =>
+            {
+                nmSent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+
+            var wrappedC16 = Client110NightmareCloisterModule.WrapStartDungeon(
+                new LambdaHandler(async (_, c, t) =>
+                {
+                    await c.Session.SubmitAsync(new SeedRunCommand(acc, assets, nmRun), t);
+                    return new RouteResult("LocalDungeonStarted");
+                }),
+                nmCat, registry, () => now);
+            await wrappedC16.HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 16, 1, false, [], []), nmCtx, default);
+            Check.Equal(1, nmSent.Count(p => p.Class == 0 && p.Opcode == Client110NightmareCloisterPackets.DungeonInfoNoticeOpcode));
+            var n2410 = nmSent.Single(p => p.Class == 0 && p.Opcode == Client110NightmareCloisterPackets.DungeonInfoNoticeOpcode);
+            Check.Equal(12, n2410.Body.Length);
+            Check.True(n2410.Body.Take(9).All(b => b > 0), "N2410 must contain 9 non-zero buff card ids");
+            var firstCards = registry.GetRun("nm-acc")!.OfferCards;
+
+            // 同一 RunId 下再次经过 WrapStartDungeon（模拟 C72 选择预览），不得重抽或重发 N2410
+            var wrappedC72 = Client110NightmareCloisterModule.WrapStartDungeon(
+                new LambdaHandler((_, _, _) => ValueTask.FromResult(new RouteResult("ChoicePreview"))),
+                nmCat, registry, () => now);
+            await wrappedC72.HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 72, 2, false, [], []), nmCtx, default);
+            Check.Equal(1, nmSent.Count(p => p.Class == 0 && p.Opcode == Client110NightmareCloisterPackets.DungeonInfoNoticeOpcode));
+            Check.True(firstCards.SequenceEqual(registry.GetRun("nm-acc")!.OfferCards));
+        }
+
+        // 4) P1：C1395 target==0 在 110CN 桥接下回 3B 拒绝而不抛 ProtocolException，100 级保持原异常
+        {
+            await using var advSession = new GameSession(8, new AccountFlagSeedExecutor());
+            var dir = new LocalAdventureDirectory(ImmutableDictionary<ushort, byte>.Empty);
+            var advSent = new List<WirePacket>();
+            var ctx110 = new RouteContext(advSession, (raw, _) =>
+            {
+                advSent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+            byte[] zeroBody = [0, 0, 0, 0, 0, 0];
+            var res110 = await LocalAdventureModule.HandleAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalAdventurePackets.ProfileRequest, 5, false, zeroBody, zeroBody),
+                ctx110, dir, default);
+            Check.Equal("Client110AdventureProfileTargetZeroIgnored", res110.Outcome);
+            Check.Equal(1, advSent.Count);
+            Check.Bytes(LocalAdventurePackets.Rejected(3), advSent[0].Body);
+
+            var ctx100 = new RouteContext(advSession, (_, _) => ValueTask.CompletedTask, (_, _) => ValueTask.CompletedTask) { Client110Bridge = false };
+            await Check.ThrowsAsync<ProtocolException>(() => LocalAdventureModule.HandleAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalAdventurePackets.ProfileRequest, 6, false, zeroBody, zeroBody),
+                ctx100, dir, default).AsTask());
+        }
+
+        // 5) P1：战令(allowMailFallback=true) 与 畅玩任务(C1981) 满包自动降级发系统邮件，100 级战令默认仍抛满包异常
+        {
+            var ownerGuid = Guid.NewGuid();
+            var ch = new LocalCharacter(1, 0, "FullBagHero", 0, 110, 1, 1, new(ImmutableDictionary<string, long>.Empty), 38, 0, 100, 100, 5, 0, hash)
+            {
+                Gameplay = LocalGameplayProfile.Empty with { Initialized = true }
+            };
+            var bpDef = new LocalBattlePassDefinition(
+                hash, 90001u, 90002u, 90003u,
+                ImmutableDictionary<int, ImmutableArray<LocalBattlePassReward>>.Empty.Add(1, [new LocalBattlePassReward(490033665u, 2, 0)]),
+                Enumerable.Repeat(1000, 50).ToImmutableArray())
+            {
+                Schedule = LocalBattlePassSchedule.Permanent
+            };
+            var bpPremium = LocalAccountPremium.Empty with { BattlePass = new LocalBattlePassState(hash, false, false, 1, 0, new string('0', 56)) };
+            var acc = new LocalAccountSnapshot(LocalAccountSnapshot.LocalAccount, ownerGuid, 1, LocalEntryPhase.TownReady, [ch], ch)
+            {
+                Premium = bpPremium
+            };
+            var rewardTpl = new LocalItemTemplate(490033665u, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 999, 0, 1, ushort.MaxValue, hash);
+            var fillerItems = Enumerable.Range(121, 56).Select(slot =>
+            {
+                var fillerTpl = new LocalItemTemplate((uint)(700000 + slot), LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 1, 0, 1, ushort.MaxValue, hash);
+                var raw = new byte[119];
+                BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(2), fillerTpl.TemplateId);
+                BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(6), 1u);
+                return new LocalItemAsset(Guid.NewGuid(), fillerTpl, 1, 0, (ushort)slot, new LocalItemAttributes(0, 0), raw.ToImmutableArray(), ImmutableArray<byte>.Empty);
+            }).ToArray();
+            var fullAssets = LocalItemRules.WithItems(
+                new LocalAssetsSnapshot(ownerGuid, 1, 1, 1, []) { Premium = bpPremium },
+                fillerItems);
+            var tplMap = new StaticItemsTemplateMap(new Dictionary<uint, LocalItemTemplate> { [rewardTpl.TemplateId] = rewardTpl });
+
+            // 100 级默认 allowMailFallback=false 仍抛满包异常
+            Check.Throws<InvalidDataException>(() => LocalBattlePassRules.Claim(
+                acc, fullAssets, new LocalBattlePassClaim(0, 0, 1), bpDef, tplMap, now, allowMailFallback: false));
+
+            // 110CN 启用 allowMailFallback=true 自动转系统邮件
+            var bpMailPlan = LocalBattlePassRules.Claim(
+                acc, fullAssets, new LocalBattlePassClaim(0, 0, 1), bpDef, tplMap, now, allowMailFallback: true);
+            Check.True(bpMailPlan.MailDelivered && bpMailPlan.Character is not null);
+            Check.Equal(1, bpMailPlan.Character!.Gameplay.Mailbox.Mails.Length);
+            Check.Equal(490033665u, bpMailPlan.Character.Gameplay.Mailbox.Mails[0].Attachments[0].Asset.Template.TemplateId);
+
+            // 畅玩任务满包自动降级发系统邮件
+            var mmDef = new Client110MainMissionDefinition(2092, 1, 100, 0, Client110MainMissionGoal.DailyClaim, 1, [], 50,
+                [new LocalAssetGrant(rewardTpl, 2, new(1, 0))]);
+            var mmCat = new Client110MainMissionCatalog([mmDef], [], [], [], 1, [], "mm-hash");
+            long unixNow = now.ToUnixTimeSeconds();
+            var mmState = new Client110MainMissionState(Client110MainMissionRules.DayAt(unixNow), Client110MainMissionRules.WeekAt(unixNow), "mm-hash",
+                [new Client110MainMissionRow(0, 2092, 1)], []);
+            var mmPlan = Client110MainMissionPlans.Create(acc, fullAssets, mmState,
+                new Client110MainMissionCommand(1, Client110MainMissionOperation.DailyClaim, 0), mmCat, unixNow, 1, 0);
+            Check.True(mmPlan.MailDelivered && mmPlan.Character is not null);
+            Check.Equal(1, mmPlan.Character!.Gameplay.Mailbox.Mails.Length);
+            Check.Equal(490033665u, mmPlan.Character.Gameplay.Mailbox.Mails[0].Attachments[0].Asset.Template.TemplateId);
+        }
+
+        // 6) P2：名称装饰卡放行 [trade]（110CN PVF 实际格式）并仍拦截未知 attach type
+        {
+            string tradeDef = CashNameTagTests.Definition.Replace("`[sealing]`", "`[trade]`", StringComparison.Ordinal);
+            string tradeHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(tradeDef)));
+            var parsedTrade = LocalCashNameTagCatalog.ParseTemplate(836001u, tradeDef, tradeHash);
+            Check.Equal(836001u, parsedTrade.TemplateId);
+            string badDef = CashNameTagTests.Definition.Replace("`[sealing]`", "`[account]`", StringComparison.Ordinal);
+            string badHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(badDef)));
+            Check.Throws<InvalidDataException>(() => LocalCashNameTagCatalog.ParseTemplate(836001u, badDef, badHash));
+        }
+
+        // 7) P2：110CN 城镇切图放行同区刷新 / 多阶段 80/0->143/1 / Lv110 登船返回 139/0，且 100 级严格模式仍拒绝
+        {
+            var towns = new Dictionary<ushort, string>
+            {
+                [38] = """
+                    [area]
+                    0 `synthetic/seria_out.map`
+                    [permission]
+                    [need level]
+                    1
+                    [/permission]
+                    `[normal]`
+                    [/area]
+                    [area]
+                    1 `synthetic/seria_room.map`
+                    [permission]
+                    [need level]
+                    1
+                    [/permission]
+                    `[gate]` 450 234
+                    [/area]
+                    """,
+                [80] = """
+                    [area]
+                    0 `synthetic/t80_base.map`
+                    [phase]
+                    `synthetic/t80_phase1.map`
+                    [/phase]
+                    [permission]
+                    [need level]
+                    100
+                    [/permission]
+                    `[normal]`
+                    [/area]
+                    [phase]
+                    `completed quest` 9999
+                    [/phase]
+                    """,
+                [143] = "[area]\n1 `synthetic/t143_a1.map`\n[permission]\n[need level]\n100\n[/permission]\n`[normal]`\n[/area]\n",
+                [139] = "[area]\n0 `synthetic/t139_a0.map`\n[permission]\n[need level]\n100\n[/permission]\n`[normal]`\n[/area]\n"
+            };
+            var maps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["map/synthetic/seria_out.map"] = "[town movable area]\n622 196 0 0 38 1\n[/town movable area]\n",
+                ["map/synthetic/seria_room.map"] = "[town movable area]\n858 103 30 300 38 0 433 311 0 0 -1 -1\n[/town movable area]\n",
+                ["map/synthetic/t80_base.map"] = "[town movable area]\n[/town movable area]\n",
+                ["map/synthetic/t80_phase1.map"] = "[town movable area]\n10 10 100 100 143 1\n[/town movable area]\n",
+                ["map/synthetic/t143_a1.map"] = "[town movable area]\n10 10 100 100 80 0\n[/town movable area]\n",
+                ["map/synthetic/t139_a0.map"] = "[town movable area]\n[/town movable area]\n"
+            };
+            var townCatalog = TownRouteCatalog.Parse(towns, maps, isClient110: true);
+            var hero110 = new LocalCharacter(1, 0, "TownHero", 0, 110, 1, 1, new(ImmutableDictionary<string, long>.Empty), 80, 0, 100, 100, 5, 0, hash);
+
+            // 100 级严格模式全部拒绝
+            townCatalog.RelaxedClient110QuestGates = false;
+            Check.True(!townCatalog.AllowsTransition(hero110, new(80, 0, 100, 100, 5), new(80, 0, 200, 100, 5)));
+            Check.True(!townCatalog.AllowsTransition(hero110, new(80, 0, 100, 100, 5), new(143, 1, 100, 100, 5)));
+            Check.True(!townCatalog.AllowsTransition(hero110, new(80, 0, 100, 100, 5), new(139, 0, 100, 100, 5)));
+
+            // 110CN 桥接放行三类真实切图，同时仍拦截非 110 级返回瓦哈伊特
+            townCatalog.RelaxedClient110QuestGates = true;
+            Check.True(townCatalog.AllowsTransition(hero110, new(80, 0, 100, 100, 5), new(80, 0, 200, 100, 5)), "110CN same-area refresh must succeed");
+            Check.True(townCatalog.AllowsTransition(hero110, new(80, 0, 100, 100, 5), new(143, 1, 100, 100, 5)), "110CN multi-phase road 80/0->143/1 must succeed");
+            Check.True(townCatalog.AllowsTransition(hero110, new(80, 0, 100, 100, 5), new(139, 0, 100, 100, 5)), "110CN Lv110 return to Wahrheit 139/0 must succeed");
+            Check.True(!townCatalog.AllowsTransition(hero110 with { Level = 100 }, new(80, 0, 100, 100, 5), new(139, 0, 100, 100, 5)), "Non-Lv110 must not bypass to Wahrheit 139/0");
+        }
+    }
+
+    private sealed class MinimalBakalGrowthCatalog(Client110BakalWeaponRules bakalRules, params LocalItemTemplate[] tpls) : ILocalClient110GrowthCatalog
+    {
+        private readonly Dictionary<uint, LocalItemTemplate> _tpls = tpls.ToDictionary(t => t.TemplateId);
+        public ulong Lv75Exp => Client110GrowthCatalog.DefaultLevel105Exp[75];
+        public ulong ExpForLevel(int level, bool isSeon110 = false) => Client110GrowthCatalog.DefaultLevel105Exp[Math.Clamp(level, 1, 80)];
+        public int LevelForExp(ulong exp, bool isSeon110 = false) => 80;
+        public ulong MaxExp(bool isSeon110 = false) => Client110GrowthCatalog.DefaultLevel105Exp[^1];
+        public ImmutableArray<ushort> ValidCustomOptions(uint templateId, ushort wornSlot) => [101, 102, 103, 104];
+        public Client110GrowthItemMeta? InspectStackable(uint templateId) => null;
+        public LocalItemTemplate? PrepareEquipmentTemplate(uint templateId) => _tpls.GetValueOrDefault(templateId);
+        public LocalItemTemplate? PrepareStackableTemplate(uint templateId) => _tpls.GetValueOrDefault(templateId);
+        public bool IsWeaponCloneMaterial(uint templateId) => false;
+        public Client110WeaponCloneTarget? ResolveWeaponCloneTarget(byte job, uint src, uint mode, uint req, int seed) => null;
+        public Client110SeonUpgradeRule? FindSeonUpgrade(uint sourceTemplateId) => null;
+        public Client110FusionUpgradeRule? FindFusionUpgrade(uint sourceFusionId) => null;
+        public Client110FusionExchangeRule? FindFusionExchange(uint exchangeType) => null;
+        public Client110FusionRecipe? FindFusionRecipe(uint donorTemplateId) => null;
+        public bool IsFusionSource(uint templateId) => false;
+        public Client110CarvingRule? GetCarvingRule() => null;
+        public Client110BakalWeaponRules? GetBakalWeaponRules() => bakalRules;
+        public (byte Option0, byte Option1)? GetBakalWeaponDefaultOptions(uint templateId) => ((byte)1, (byte)2);
+    }
+
+    private sealed class InMemoryBakalGrowthStore : ILocalAssetsStore
+    {
+        private readonly Dictionary<Guid, LocalAssetsSnapshot> _saved = [];
+        public void Seed(Guid owner, LocalAssetsSnapshot initial) => _saved[owner] = initial;
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, CancellationToken token) => Task.FromResult(_saved[expected.OwnerGuid]);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalAssetsSnapshot next, CancellationToken token)
+            => PrepareCore(expected, before, expected.Selected!, next);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareGameplayChangeAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalCharacter nextCharacter, LocalAssetsSnapshot next, CancellationToken token)
+            => PrepareCore(expected, before, nextCharacter, next);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareClient110GrowthAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalClient110GrowthPlan plan, CancellationToken token)
+            => PrepareCore(expected, before, plan.Character, plan.Assets);
+        private ValueTask<IPreparedLocalAssetsWrite> PrepareCore(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalCharacter nextCharacter, LocalAssetsSnapshot next)
+        {
+            var rows = LocalItemRules.All(next).Select(r => r.InstanceId == Guid.Empty ? r with { InstanceId = Guid.NewGuid() } : r).ToArray();
+            var withIds = LocalItemRules.WithItems(next, rows);
+            bool shared = !LocalItemRules.SameSharedAssets(before, next);
+            var committed = withIds with { Revision = before.Revision + 1, AccountRevision = before.AccountRevision + (shared ? 1 : 0) };
+            var nextAccount = LocalAssetsRules.ProposedGameplayAccount(expected, before, nextCharacter, committed);
+            return ValueTask.FromResult<IPreparedLocalAssetsWrite>(new Prepared(nextAccount, committed, () => _saved[expected.OwnerGuid] = committed));
+        }
+        private sealed class Prepared(LocalAccountSnapshot acc, LocalAssetsSnapshot assets, Action onCommit) : IPreparedLocalAssetsWrite
+        {
+            public LocalAccountSnapshot ProposedAccount => acc;
+            public LocalAssetsSnapshot ProposedAssets => assets;
+            public void Commit() => onCommit();
+            public void Dispose() { }
+        }
+    }
+
+    private sealed class StaticItemsTemplateMap(IReadOnlyDictionary<uint, LocalItemTemplate> map) : ILocalItemTemplates
+    {
+        public LocalItemTemplate? Get(uint templateId) => map.TryGetValue(templateId, out var t) ? t : null;
+    }
+
+    private sealed class LambdaHandler(Func<WirePacket, RouteContext, CancellationToken, ValueTask<RouteResult>> run) : IFrameHandler
+    {
+        public ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token) => run(packet, context, token);
+    }
+
+    private sealed record SeedRunCommand(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalDungeonState? Run) : SessionCommand;
+    private sealed record SeedRunStateOutcome(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalDungeonState? Run) : IModuleOutcome
+    {
+        public string Status => "Seeded";
+        public ImmutableArray<IModuleState> StateChanges => Run is null ? [Account, Assets] : [Account, Assets, Run];
+    }
+    private sealed class InlineSeedRunExecutor : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+            => command is SeedRunCommand seed
+                ? ValueTask.FromResult(new CommandEffect("Seed", new SeedRunStateOutcome(seed.Account, seed.Assets, seed.Run)))
+                : ValueTask.FromResult(new CommandEffect("Unhandled"));
     }
 
     private sealed record AccountFlagSeedCommand(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalChannelState? Channel = null) : SessionCommand;

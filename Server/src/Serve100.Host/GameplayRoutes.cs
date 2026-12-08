@@ -454,6 +454,8 @@ public static class GameplayRoutes
         var advStore110 = services.GetService<IClient110AdvancedDungeonStore>();
         Client110DungeonModule.AdvancedDungeonStore = advStore110;
         Client110DungeonModule.AdvancedDungeonClock = clock110;
+        if (services.GetService<PvfResourceProvider>() is { } higherTicketPvf110)
+            Client110EndgameEntryCostHelper.ConfigureTicketCatalog(Client110HigherDungeonTicketCatalog.Prepare(higherTicketPvf110));
         builder.ApplyAdapter(
             routes => Client110AdvancedDungeonModule.Routes(
                 routes,
@@ -600,7 +602,7 @@ public static class GameplayRoutes
                 inner => Client110NightmareCloisterModule.WrapEntrySync(inner, nightmareCloisterCatalog110));
             builder.Wrap(RouteTableBuilder.GameKey(36),
                 inner => Client110NightmareCloisterModule.WrapTownMove(inner, nightmareCloisterCatalog110));
-            builder.Wrap(RouteTableBuilder.GameKey(15),
+            builder.WrapManyGame([15, 16, 72],
                 inner => Client110NightmareCloisterModule.WrapStartDungeon(inner, nightmareCloisterCatalog110, nightmareCloisterRuns110, clock110));
         }
 

@@ -33,22 +33,10 @@ public static partial class Client110AdvancedDungeonModule
     internal const uint DcodNormalEnergyItemId = 10326939u;  // 黑暗之眼储能器
     internal const uint DcodHighEnergyItemId = 10337705u;    // 高效黑暗之眼储能器
 
-    // 毁坏的寂静城强化入场券列表（Client110EndgameEntryCostHelper.DcodOptionalTickets 前 10 项）
-    private static readonly ImmutableArray<uint> DcodEnhancedTicketIds =
-    [
-        10345569u, 10345570u, 10345571u, 10345572u, 10345573u, 10345574u,
-        10345840u, 10346104u, 10346105u, 10346235u
-    ];
-
-    // 机械七战神强化入场券列表（Client110EndgameEntryCostHelper.MeisterOptionalTickets 前 11 项）
-    private static readonly ImmutableArray<uint> MeisterEnhancedTicketIds =
-    [
-        10345575u, 10345576u, 10345577u, 10345578u, 10345579u, 10345580u,
-        10345841u, 10346106u, 10346107u, 10346108u, 10346236u
-    ];
-
-    private static bool IsEnhancedDcodTicket(uint itemId) => itemId != 0 && DcodEnhancedTicketIds.Contains(itemId);
-    private static bool IsEnhancedMeisterTicket(uint itemId) => itemId != 0 && MeisterEnhancedTicketIds.Contains(itemId);
+    private static bool IsEnhancedDcodTicket(uint itemId)
+        => Client110EndgameEntryCostHelper.IsEnhancedTicket(Client110HigherDungeonKind.DestroyedCastleOfDead, itemId);
+    private static bool IsEnhancedMeisterTicket(uint itemId)
+        => Client110EndgameEntryCostHelper.IsEnhancedTicket(Client110HigherDungeonKind.MeisterLaboratory, itemId);
 
     // 白云溪谷 PVF 悬赏任务目标表（contents/2023/seon/whitecloudvalley/etc/missions.cos）
     private static readonly (uint MissionNo, uint TargetCount)[] WcvMissionDefs =

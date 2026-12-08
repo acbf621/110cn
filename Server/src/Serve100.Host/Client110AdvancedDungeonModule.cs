@@ -726,13 +726,16 @@ public static partial class Client110AdvancedDungeonModule
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
                         MeisterPhase1DungeonId, "机械七战神实验室", MeisterMinFame, token))
                         return new("Client110MeisterStartRejected", "Fame or weekly quota unavailable");
+                    byte partyDiff = ResolvePartyDifficulty(scope);
+                    var meisterTickets = Client110EndgameEntryCostHelper.ResolveHigherDungeonTickets(
+                        Client110HigherDungeonKind.MeisterLaboratory, partyDiff);
                     var (chargedOk, chargedTickets) = await TryChargeAdvancedEntryWithTicketsAsync(scope, context, packet, runtime,
                         "meister", "机械七战神实验室", 30,
-                        Client110EndgameEntryCostHelper.MeisterOptionalTickets, default, token);
+                        meisterTickets.OptionalTickets, meisterTickets.FreeFatigueTickets, token,
+                        priorityTickets: meisterTickets.EnhancedTickets);
                     if (!chargedOk)
                         return new("Client110MeisterStartRejected", "Entry fatigue/ticket unavailable");
                     var meisterState = scope.State;
-                    byte partyDiff = ResolvePartyDifficulty(scope);
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
                     Guid runToken = Guid.NewGuid();
@@ -953,13 +956,16 @@ public static partial class Client110AdvancedDungeonModule
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
                         DcodDungeonId, "毁坏的寂静城", DcodMinFame, token))
                         return new("Client110DcodStartRejected", "Fame or weekly quota unavailable");
+                    byte partyDiff = ResolvePartyDifficulty(scope);
+                    var dcodTickets = Client110EndgameEntryCostHelper.ResolveHigherDungeonTickets(
+                        Client110HigherDungeonKind.DestroyedCastleOfDead, partyDiff);
                     var (chargedOk, chargedTickets) = await TryChargeAdvancedEntryWithTicketsAsync(scope, context, packet, runtime,
                         "dcod", "毁坏的寂静城", 30,
-                        Client110EndgameEntryCostHelper.DcodOptionalTickets, default, token);
+                        dcodTickets.OptionalTickets, dcodTickets.FreeFatigueTickets, token,
+                        priorityTickets: dcodTickets.EnhancedTickets);
                     if (!chargedOk)
                         return new("Client110DcodStartRejected", "Entry fatigue/ticket unavailable");
                     var dcodState = scope.State;
-                    byte partyDiff = ResolvePartyDifficulty(scope);
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
                     Guid runToken = Guid.NewGuid();
@@ -1054,15 +1060,18 @@ public static partial class Client110AdvancedDungeonModule
                         NoblesseSemiDungeonId, "贵族机要：暮色", NoblesseSemiMinFame, token))
                         return new("Client110NoblesseSemiStartRejected", "Fame or weekly quota unavailable");
                     var semiState = scope.State;
+                    byte partyDiff = ResolvePartyDifficulty(scope);
+                    var semiTickets = Client110EndgameEntryCostHelper.ResolveHigherDungeonTickets(
+                        Client110HigherDungeonKind.NoblesseCodeSemiRaid, partyDiff);
                     var (chargedOk, chargedTickets) = await TryChargeAdvancedEntryWithTicketsAsync(
                         scope, context, packet, runtime, "noblesse-semi", "贵族机要：暮色", 30,
-                        Client110EndgameEntryCostHelper.NoblesseSemiOptionalTickets, default, token);
+                        semiTickets.OptionalTickets, semiTickets.FreeFatigueTickets, token,
+                        priorityTickets: semiTickets.EnhancedTickets);
                     if (!chargedOk)
                         return new("Client110NoblesseSemiStartRejected", "Entry fatigue/ticket unavailable");
 
                     bool usedEnhanced = chargedTickets.Any(t =>
                         Client110EndgameEntryCostHelper.IsEnhancedNoblesseSemiTicket(t.ConsumedTicketId));
-                    byte partyDiff = ResolvePartyDifficulty(scope);
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
                     Guid runToken = Guid.NewGuid();
@@ -1125,12 +1134,14 @@ public static partial class Client110AdvancedDungeonModule
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
                         WhiteCloudValleyDungeonId, "白云溪谷", WhiteCloudValleyMinFame, token))
                         return new("Client110WcvStartRejected", "Fame or weekly quota unavailable");
+                    byte partyDiff = ResolvePartyDifficulty(scope);
+                    var wcvTickets = Client110EndgameEntryCostHelper.ResolveHigherDungeonTickets(
+                        Client110HigherDungeonKind.WhiteCloudValley, partyDiff);
                     if (!await TryChargeAdvancedEntryAsync(scope, context, packet, runtime, "white-cloud-valley", "白云溪谷", 30,
-                        Client110EndgameEntryCostHelper.WhiteOceanOptionalTickets,
-                        Client110EndgameEntryCostHelper.WhiteOceanFreeFatigueTickets, token))
+                        wcvTickets.OptionalTickets,
+                        wcvTickets.FreeFatigueTickets, token))
                         return new("Client110WcvStartRejected", "Entry fatigue/ticket unavailable");
                     var wcvState = scope.State;
-                    byte partyDiff = ResolvePartyDifficulty(scope);
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
                     Guid runToken = Guid.NewGuid();
@@ -1231,12 +1242,14 @@ public static partial class Client110AdvancedDungeonModule
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
                         SolidarisDungeonId, "索利达里斯", SolidarisMinFame, token))
                         return new("Client110SolidarisStartRejected", "Fame or weekly quota unavailable");
+                    byte partyDiff = ResolvePartyDifficulty(scope);
+                    var solTickets = Client110EndgameEntryCostHelper.ResolveHigherDungeonTickets(
+                        Client110HigherDungeonKind.Solidaris, partyDiff);
                     if (!await TryChargeAdvancedEntryAsync(scope, context, packet, runtime, "solidaris", "索利达里斯", 30,
-                        Client110EndgameEntryCostHelper.WhiteOceanOptionalTickets,
-                        Client110EndgameEntryCostHelper.WhiteOceanFreeFatigueTickets, token))
+                        solTickets.OptionalTickets,
+                        solTickets.FreeFatigueTickets, token))
                         return new("Client110SolidarisStartRejected", "Entry fatigue/ticket unavailable");
                     var solState = scope.State;
-                    byte partyDiff = ResolvePartyDifficulty(scope);
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
                     Guid runToken = Guid.NewGuid();
@@ -4206,7 +4219,8 @@ public static partial class Client110AdvancedDungeonModule
         ushort fatigueCost,
         ImmutableArray<uint> optionalTickets,
         ImmutableArray<uint> freeFatigueTickets,
-        CancellationToken token)
+        CancellationToken token,
+        ImmutableArray<uint> priorityTickets = default)
     {
         var targets = new List<Client110EndgameEntryCostHelper.MemberTarget>(scope.OnlineMembers.Count);
         foreach (var member in scope.OnlineMembers)
@@ -4233,7 +4247,8 @@ public static partial class Client110AdvancedDungeonModule
             freeFatigueTickets: freeFatigueTickets,
             missingTicketAnnouncementSuffix: null,
             now: runtime.Clock(),
-            token: token);
+            token: token,
+            priorityTickets: priorityTickets);
 
         if (!charge.Success)
         {

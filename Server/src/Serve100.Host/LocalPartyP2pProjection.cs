@@ -5,19 +5,53 @@ namespace Serve100.Host;
 
 public sealed partial class LocalPartyModule
 {
+    internal static bool TryBuildTcpFallbackEndpoint(
+        RouteContext context,
+        uint reportedInner,
+        uint reportedMtu,
+        out LocalPartyPeerEndpoint endpoint)
+    {
+        endpoint=default!;
+        if(!context.Client110Bridge||context.NativeTcpRelayEndpoint is null||context.GamePeerAddress is not {} addr)
+            return false;
+        if(addr.IsIPv4MappedToIPv6)addr=addr.MapToIPv4();
+        if(addr.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork)return false;
+        Span<byte> bytes=stackalloc byte[4];
+        if(!addr.TryWriteBytes(bytes,out int written)||written!=4)return false;
+        uint outer=System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+        uint inner=(byte)reportedInner is >0 and <224&&reportedInner!=uint.MaxValue?reportedInner:outer;
+        uint mtu=reportedMtu is >=68 and <=65507?reportedMtu:1400u;
+        var candidate=new LocalPartyPeerEndpoint(inner,outer,0,5,mtu);
+        if(!candidate.Valid)return false;
+        endpoint=candidate;
+        return true;
+    }
+
     private async ValueTask<RouteResult> RegisterPeerAsync(WirePacket packet,RouteContext context,CancellationToken token)
     {
         var request=LocalPartyP2pPackets.ReadRegister(packet.Body);
         var before=context.Session.Snapshot.Get<LocalPartyPeerState>();
+        var endpoint=new LocalPartyPeerEndpoint(request.InnerAddress,request.OuterAddress,request.Port,request.NatType,request.Mtu);
+        bool tcpFallback=false;
+        if(!endpoint.Valid&&TryBuildTcpFallbackEndpoint(context,request.InnerAddress,request.Mtu,out var fallback))
+        {
+            endpoint=fallback;
+            tcpFallback=true;
+        }
         LocalPartyPeerOutcome? outcome=null;
         try
         {
-            var result=await context.Session.SubmitAsync(new LocalPartyPeerRegisterCommand(new(request.InnerAddress,
-                request.OuterAddress,request.Port,request.NatType,request.Mtu)),token);
+            var result=await context.Session.SubmitAsync(new LocalPartyPeerRegisterCommand(endpoint),token);
             outcome=result.Outcome as LocalPartyPeerOutcome??throw new ProtocolException("Missing authenticated peer registration result");
             if(outcome is {Accepted:true,Peer:{} registration})context.RecordRelaySource(registration.Endpoint.OuterAddress,registration.Endpoint.Port,registration.Endpoint.NatType);
             if(outcome is {Accepted:true,Changed:true,Peer:{} next}&&before is not null&&before.Endpoint!=next.Endpoint)
                 udpRelay?.ResetLearnedPort(context.Session.Id);
+            if(tcpFallback&&outcome is {Accepted:true})
+                await context.RecordResultAsync("LocalPartyPeerTcpFallback",
+                    $"rawInner=0x{request.InnerAddress:x8}; rawOuter=0x{request.OuterAddress:x8}; rawPort={request.Port}; rawNat={request.NatType}; rawMtu={request.Mtu}; fallbackOuter=0x{endpoint.OuterAddress:x8}");
+            else if(outcome is {Accepted:false})
+                await context.RecordResultAsync("LocalPartyPeerRejectedDetail",
+                    $"inner=0x{request.InnerAddress:x8}; outer=0x{request.OuterAddress:x8}; port={request.Port}; nat={request.NatType}; mtu={request.Mtu}; hasTcpRelay={context.NativeTcpRelayEndpoint is not null}; hasPeerIp={context.GamePeerAddress is not null}");
             await Reply(context,2,packet.Sequence,LocalPartyP2pPackets.RegisterReply(outcome.Accepted),token);
             return new("LocalPartyPeer"+outcome.Status);
         }

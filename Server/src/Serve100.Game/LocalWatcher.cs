@@ -136,7 +136,9 @@ public static partial class LocalWatcherRules
             throw new InvalidDataException("Watcher ticket debits are incomplete or duplicated");
         if(selection.Debits.Length==1&&selection.Debits[0] is {Count:1,Expected:{} single}
             &&policy.Passes.Any(p=>!p.Reusable&&Source(single,p)))return;
-        if(selection.Debits.Sum(d=>(long)d.Count)!=policy.Count||selection.Debits.Any(d=>!Source(d.Expected!,policy.Stone)))
+        if(selection.Debits.Sum(d=>(long)d.Count)!=policy.Count
+            ||selection.Debits.Any(d=>!Source(d.Expected!,policy.Stone)
+                &&(policy.ExtraStones.IsDefaultOrEmpty||!policy.ExtraStones.Any(s=>Source(d.Expected!,s)))))
             throw new InvalidDataException("Watcher stone debit differs from its prepared cost");
         bool Source(LocalItemAsset item,LocalWatcherPass pass)=>item.InstanceId!=Guid.Empty&&item.Template.TemplateId==pass.Item
             &&item.Template.ResourceHash==pass.ResourceHash&&item.Template.Kind==LocalItemKind.Stackable&&LocalItemRules.OrdinaryNew(item)

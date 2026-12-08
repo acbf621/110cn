@@ -1065,6 +1065,37 @@ public static partial class Client110BakalRaidModule
                 : Client110PartyPackets.Members110(detail, memberViews, leader.PartySlot);
         }
 
+        private static bool TryResolveMemberEndpoint(
+            RouteContext ctx,
+            out LocalPartyPeerState? peerState,
+            out LocalPartyPeerEndpoint endpoint)
+        {
+            peerState = null;
+            endpoint = default!;
+            var account = ctx.Session.Snapshot.Get<LocalAccountSnapshot>();
+            if (account is null || ctx.NativePeerKey == 0)
+                return false;
+
+            var registered = ctx.Session.Snapshot.Get<LocalPartyPeerState>();
+            if (registered is not null
+                && registered.Owner == account.OwnerGuid
+                && registered.Epoch == account.Epoch
+                && registered.Endpoint.Valid)
+            {
+                peerState = registered;
+                endpoint = registered.Endpoint;
+                return true;
+            }
+
+            if (LocalPartyModule.TryBuildTcpFallbackEndpoint(ctx, 0u, 1400u, out var fallback))
+            {
+                endpoint = fallback;
+                return true;
+            }
+
+            return false;
+        }
+
         private bool TryBuildPartyP2pFrames(
             BakalPartyProjectionSnapshot snap,
             IReadOnlyList<(BakalPartyMemberSnapshot Member, RouteContext Context, LocalCharacter Character)> resolved,
@@ -1077,21 +1108,14 @@ public static partial class Client110BakalRaidModule
                 return true;
 
             bool anyNativeIdentify = false;
-            var peerEntries = new List<(BakalPartyMemberSnapshot Member, RouteContext Context, LocalPartyPeerState State, LocalPartyP2pPeerView Row)>(resolved.Count);
+            var peerEntries = new List<(BakalPartyMemberSnapshot Member, RouteContext Context, LocalPartyPeerState? State, LocalPartyPeerEndpoint Endpoint, LocalPartyP2pPeerView Row)>(resolved.Count);
             for (int i = 0; i < resolved.Count; i++)
             {
                 var (member, ctx, character) = resolved[i];
                 if (ctx.NativePeerIdentify is not null)
                     anyNativeIdentify = true;
 
-                var account = ctx.Session.Snapshot.Get<LocalAccountSnapshot>();
-                var peerState = ctx.Session.Snapshot.Get<LocalPartyPeerState>();
-                if (account is null
-                    || peerState is null
-                    || peerState.Owner != account.OwnerGuid
-                    || peerState.Epoch != account.Epoch
-                    || !peerState.Endpoint.Valid
-                    || ctx.NativePeerKey == 0)
+                if (!TryResolveMemberEndpoint(ctx, out var peerState, out var endpoint))
                 {
                     waitingForEndpoints = anyNativeIdentify;
                     return !anyNativeIdentify;
@@ -1100,14 +1124,14 @@ public static partial class Client110BakalRaidModule
                 byte condition = LocalEntryModule.View(character).Stats[84];
                 var row = new LocalPartyP2pPeerView(
                     member.CharacterId,
-                    peerState.Endpoint.InnerAddress,
-                    peerState.Endpoint.OuterAddress,
-                    peerState.Endpoint.Port,
+                    endpoint.InnerAddress,
+                    endpoint.OuterAddress,
+                    endpoint.Port,
                     ctx.NativePeerKey,
-                    peerState.Endpoint.NatType,
-                    peerState.Endpoint.Mtu,
+                    endpoint.NatType,
+                    endpoint.Mtu,
                     condition);
-                peerEntries.Add((member, ctx, peerState, row));
+                peerEntries.Add((member, ctx, peerState, endpoint, row));
             }
 
             var actual = peerEntries.Select(e => e.Row).ToArray();
@@ -1128,8 +1152,8 @@ public static partial class Client110BakalRaidModule
                             && ReferenceEquals(b.Context.Session.Snapshot.Get<LocalPartyPeerState>(), b.State);
                         (perRecipient[i][j], perRecipient[j][i]) = routes.Pair(
                             snap.PartyUid,
-                            new(a.Context, a.State.Endpoint, actual[i]),
-                            new(b.Context, b.State.Endpoint, actual[j]),
+                            new(a.Context, a.Endpoint, actual[i]),
+                            new(b.Context, b.Endpoint, actual[j]),
                             PairCurrent);
                         recipientSpecific |= perRecipient[i][j] != actual[j] || perRecipient[j][i] != actual[i];
                     }
@@ -1318,7 +1342,7 @@ public static partial class Client110BakalRaidModule
             for (int i = 0; i < resolved.Count; i++)
             {
                 var (member, ctx, _) = resolved[i];
-                var ep = ctx.Session.Snapshot.Get<LocalPartyPeerState>()?.Endpoint;
+                LocalPartyPeerEndpoint? ep = TryResolveMemberEndpoint(ctx, out _, out var resolvedEp) ? resolvedEp : null;
                 sb.Append(';')
                   .Append(member.SessionId.ToString("N")).Append(':')
                   .Append(member.CharacterId).Append(':')

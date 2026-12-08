@@ -484,15 +484,18 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 ImmutableArray<LocalDungeonDefinition> LoadWisdom()
                 {
                     ImmutableArray<LocalWisdomMaterial> materials=default;
+                    ImmutableArray<uint> extraMaterials=default;
                     if(isClient110)
                     {
                         try{materials=LocalWisdomMaterialCatalog.Prepare(resources);}catch(InvalidDataException){}
+                        try{extraMaterials=LocalWisdomMaterialCatalog.PrepareClient110ExtraStones(resources);}catch(InvalidDataException){}
                     }
                     else materials=LocalWisdomMaterialCatalog.Prepare(resources);
-                    return BuildWisdom(resources.ReadText(worlds.Entries[LocalWisdomRules.Gate],scriptBudget),resources.ReadText(dungeons.Entries[LocalWisdomRules.Dungeon],scriptBudget),
+                    var built=BuildWisdom(resources.ReadText(worlds.Entries[LocalWisdomRules.Gate],scriptBudget),resources.ReadText(dungeons.Entries[LocalWisdomRules.Dungeon],scriptBudget),
                         resources.ReadText("etc/hellparty.etc",scriptBudget),
                         map=>resources.ReadDungeonMapText(maps.Entries[map],scriptBudget),code=>monsters.Entries.ContainsKey(code),wisdomEquipment.Hash,
                         resources.ReadText("etc/freepassitem.etc",scriptBudget),materials);
+                    return extraMaterials.IsDefaultOrEmpty?built:built.Select(d=>d with {ExtraWisdomMaterialIds=extraMaterials}).ToImmutableArray();
                 }
                 if(isClient110){try{wisdom=LoadWisdom();}catch(InvalidDataException){}}
                 else wisdom=LoadWisdom();

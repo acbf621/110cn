@@ -17,6 +17,12 @@ internal static class LocalAdventureModule
                     directory,Name:LocalAdventurePackets.ReadName(packet.Opcode,packet.Body));
                 break;
             case LocalAdventurePackets.ProfileRequest:
+                if (context.Client110Bridge && packet.Body.Length >= 2
+                    && System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(packet.Body) == 0)
+                {
+                    await Send(context, 1, packet.Opcode, packet.Sequence, LocalAdventurePackets.Rejected(3), token);
+                    return new("Client110AdventureProfileTargetZeroIgnored");
+                }
                 command=new(LocalAdventureOperation.Profile,directory,Target:LocalAdventurePackets.ReadTarget(packet.Body,context.Client110Bridge));
                 if(command.Target!=context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id)
                     return await LocalCharacterInfoModule.ProjectAsync(context,command.Target,directory,packet.Sequence,token);

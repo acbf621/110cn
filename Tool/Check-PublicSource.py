@@ -2,7 +2,9 @@ from pathlib import Path
 import argparse
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -10,10 +12,29 @@ parser = argparse.ArgumentParser(description="Check candidate file boundaries wi
 parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
 args = parser.parse_args()
 root = args.root.resolve()
-result = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], capture_output=True)
-if result.returncode:
-    raise SystemExit("Public source scan requires a Git checkout")
-paths = sorted(set(result.stdout.decode("utf-8").strip("\0").split("\0")))
+paths = None
+if (root / ".git").exists() and shutil.which("git"):
+    result = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], capture_output=True)
+    if result.returncode == 0:
+        paths = sorted(set(result.stdout.decode("utf-8").strip("\0").split("\0")))
+if paths is None:
+    non_git_skip_dirs = {
+        ".git", ".vs", "artifacts", "runtime", "Work", "bin", "obj", "dist", "__pycache__",
+        "LegacyEntries", "private-inputs", "private-client", "private-launcher", "private-evidence",
+        "Handoff", "client-start", "LocalTools", "logs",
+    }
+    non_git_skip_files = {"Server/Data/Pvf/Script.pvf", "Server/config/local.json"}
+    collected = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in non_git_skip_dirs]
+        for fname in filenames:
+            if fname == "local.json" or fname.endswith(".local.json"):
+                continue
+            rel = (Path(dirpath) / fname).relative_to(root).as_posix()
+            if rel in non_git_skip_files:
+                continue
+            collected.append(rel)
+    paths = sorted(set(collected))
 findings = []
 approved_resources = {
     "Server/Data/channel_info.etc",

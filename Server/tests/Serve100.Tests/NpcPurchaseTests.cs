@@ -50,6 +50,7 @@ internal static partial class NpcPurchaseTests
         yield return("NPC purchase707 independent four-group bytes validation and legacy quota meaning",WireAndResources);
         yield return("NPC shop original hidden tab indices flat job pages and nonproduct markers preserve qualification",ShopPages);
         yield return("110CN valor trace exchanges and merit shop come from the native trader resource",ValorTraceShop);
+        yield return("110CN valor trace merchants in mutually exclusive by-event raid phases stay reachable",ValorTraceByEventPhaseVariants);
         yield return("NPC shop EOF completed tabs retain exact boundaries eligibility and expired-product refusal",ShopEof);
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()

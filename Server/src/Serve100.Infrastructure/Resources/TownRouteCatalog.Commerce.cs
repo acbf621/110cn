@@ -9,11 +9,13 @@ internal sealed partial class TownRouteCatalog
     // scenes. This directory owns immutable resource facts, never online state.
     internal sealed class CommerceScenes
     {
+        private readonly bool _isClient110;
         private readonly Dictionary<AreaKey,Area> _areas=[];
         private readonly Dictionary<ushort,ImmutableArray<PhaseRule>> _phases=[];
         private readonly Dictionary<string,ImmutableHashSet<uint>> _maps=new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<uint,List<(ushort Town,ushort Area,string MapPath)>> _npcReferences=[];
         private readonly Dictionary<string,string> _importHashes=new(StringComparer.OrdinalIgnoreCase);
+        internal CommerceScenes(bool isClient110=false)=>_isClient110=isClient110;
         internal string? ImportedResourceHash(string path)=>_importHashes.GetValueOrDefault(path);
         private readonly Gaps _gaps=new();
         public int TownCount=>_phases.Count;
@@ -38,19 +40,29 @@ internal sealed partial class TownRouteCatalog
             if(!PhaseExempt(key) && rules.Any(rule=>rule.Kind is not ("completed quest" or "by event" or "depend townarea event")))return false;
             string Variant(int index)=>index<0 || area.Phases.IsEmpty?area.Path:index<area.Phases.Length?area.Phases[index]:"";
             IEnumerable<string> maps;
+            bool matchAny=false;
             if(PhaseExempt(key))maps=[area.Path];
             else if(CompletedPhase(rules,character) is {} phase)maps=[Variant(phase)];
             // Mode4 first requires a town/area event entry (04F4C737..75B).
             // This host has no NOTI589 publisher. Mode3 is different: a missing
             // town event can match zero, so retain its conservative intersection.
-            else maps=rules.Where(rule=>rule.Kind=="by event").Select(rule=>Variant(rule.Index)).Prepend(area.Path);
-            return maps.Distinct(StringComparer.OrdinalIgnoreCase).All(path=>_maps.TryGetValue(path,out var ids)&&ids.Contains(npc));
+            // 110CN raid/event towns (e.g. Town 152 Bakal_Raid) place mutually exclusive
+            // pre-/post-clear NPCs across [by event] variants, so allow any declared variant.
+            else
+            {
+                maps=rules.Where(rule=>rule.Kind=="by event").Select(rule=>Variant(rule.Index)).Prepend(area.Path);
+                matchAny=_isClient110;
+            }
+            var distinctMaps=maps.Distinct(StringComparer.OrdinalIgnoreCase);
+            return matchAny
+                ?distinctMaps.Any(path=>_maps.TryGetValue(path,out var ids)&&ids.Contains(npc))
+                :distinctMaps.All(path=>_maps.TryGetValue(path,out var ids)&&ids.Contains(npc));
         }
         public static CommerceScenes Read(CommerceResourceTexts resources)
         {
             bool isClient110=resources.BudgetPolicy.IsClient110;
             int textBudget=isClient110?Math.Max(MaximumBytes,resources.BudgetPolicy.MaxScriptBytes):MaximumBytes;
-            var result=new CommerceScenes();var towns=resources.Index("town");
+            var result=new CommerceScenes(isClient110);var towns=resources.Index("town");
             if(towns.Count>MaximumTowns)throw new InvalidDataException("Commerce town index exceeds its capacity");
             foreach(var (id,path) in towns.OrderBy(row=>row.Key))
             {

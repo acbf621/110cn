@@ -49,7 +49,7 @@ try {
         if($CaptureBaseline) {
             if([IO.File]::Exists($entryBaseline)){throw 'Existing task baseline will not be replaced.'}
             [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($entryBaseline))|Out-Null
-            [IO.File]::WriteAllText($entryBaseline,(ConvertTo-Json -Depth 6 -InputObject ([ordered]@{Schema=1;SourceCommit=(@(& git rev-parse HEAD)[0]);Files=$entryManifest})),[Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText($entryBaseline,(ConvertTo-Json -Depth 6 -InputObject ([ordered]@{Schema=1;SourceCommit=$entryState.SourceCommit;Files=$entryManifest})),[Text.UTF8Encoding]::new($false))
             Write-Host "Captured task baseline: $TaskBaseline"
             exit 0
         }

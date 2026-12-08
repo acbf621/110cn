@@ -87,6 +87,8 @@ internal static class Client110BakalBuffAndStabilityTests
             BakalDragonLordKillClearsAwakenSymbolAndReenterStaysClearedAsync);
         yield return ("110CN Bakal Eclair (100003159) solo/party kill cleans hidden dragons without emitting N31 on C39/peer-mirror/C117",
             BakalEclairKillSuppressesN31WhileCleaningHiddenDragonsAsync);
+        yield return ("110CN Bakal rejoin with failed/missing C2 falls back to TCP relay (NatType=5), restores camp N9 after N24, and unblocks leader C2061",
+            BakalRejoinWithMissingOrFailedC2FallsBackToTcpRelayAndRestoresPartyAsync);
     }
 
     private static Task DragonLadyHiddenMobsUnblockedAndSlotsAlignedAsync()
@@ -3039,6 +3041,184 @@ internal static class Client110BakalBuffAndStabilityTests
         await SendAsync(leadCtx, 117, c117, 8);
         Check.True(!framesBySession[leadCtx.Session.Id].Any(f => f.Class == 0 && f.Opcode == 31),
             "C117 confirmation on Bakal non-terminal dungeon 100003159 must also suppress N31");
+    }
+
+    private static async Task BakalRejoinWithMissingOrFailedC2FallsBackToTcpRelayAndRestoresPartyAsync()
+    {
+        var clock = new ControllableBakalClock(new DateTimeOffset(2026, 12, 8, 12, 10, 0, TimeSpan.Zero));
+        var eclairRoom = new LocalDungeonRoom(0, 1, 100007488, [new(109014469, 110, 3, true)], 0);
+        var eclairDef = new LocalDungeonDefinition(100003159, 110, 0, 0, 1, eclairRoom)
+        {
+            Rooms = [eclairRoom],
+            ResourceHash = SampleHash,
+            DisableDrops = true,
+            DisableExperience = true,
+            UsesOrdinaryRewards = false,
+            UsesOrdinaryMonsterDrops = false,
+            ExperienceMultiplier = 0
+        };
+        var dungeons = new MultiCatalog([eclairDef]);
+        var towns = new CampTownRoutes();
+        var quests = new EmptyQuests();
+        var templates = new RewardTemplates();
+        foreach (uint id in Client110BakalRaidModule.DefaultRewardPool)
+            templates.Add(new LocalItemTemplate(id, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 1000, 0, 1, 0xFFFF, SampleHash));
+        const string sampleChannelScript =
+            "[server]\n0\n"
+            + "19 `普通频道` 22 `[elven_guard]` 0 0 0 0 0 1 100 0 0 0 0 ``\n"
+            + "501 `自由决斗场` 13 `[pvp]` 0 0 0 0 0 1 100 0 0 0 0 ``\n"
+            + "252 `排位决斗场` 8 `[pvp]` 0 0 0 0 0 50 90 0 0 0 0 ``\n"
+            + "[/server]\n";
+        var catalog = LocalChannelCatalog.Parse(sampleChannelScript, includeSpecialLobbies: true, includeRaids: true, includeClient110: true);
+        var options = new Client110BakalRaidOptions(
+            StrictGates: false,
+            Clock: clock,
+            UseAuthenticInitialConsumables: true,
+            ItemTemplates: templates,
+            EnableInvaderWaveTimer: false,
+            EnableAuctionTimer: false);
+        var coordinator = new Client110BakalRaidModule.Client110BakalRaidCoordinator(options);
+        using var entryModule = new LocalEntryModule(new Client110BakalRaidTests.InMemoryBakalMailStore(), catalog.ChannelScriptFor(true), () => 28047, catalog);
+        var bakalRoutes = Client110BakalRaidModule.Routes(Client110DungeonModule.Routes(entryModule.Routes(), quests), options, coordinator)
+            .Where(kv => kv.Key is { Transport: TransportKind.Game, Direction: PacketDirection.ClientToServer, Class: 1 })
+            .ToDictionary(kv => kv.Key.Opcode, kv => kv.Value);
+        var partyModule = new LocalPartyModule(new LocalPartyWorld(), onPeerRegistered: coordinator.OnPeerRegisteredAsync);
+
+        var stats = new LocalCharacterStats(new Dictionary<string, long>
+        {
+            ["hp_max"] = 10000, ["mp_max"] = 8000, ["strength"] = 500, ["vitality"] = 500,
+            ["intelligence"] = 500, ["spirit"] = 500, ["fire_resistance"] = 10, ["water_resistance"] = 10,
+            ["dark_resistance"] = 10, ["light_resistance"] = 10, ["inventory_limit"] = 50000,
+            ["hp_regen_speed"] = 10, ["mp_regen_speed"] = 10, ["move_speed"] = 1000,
+            ["attack_speed"] = 1000, ["cast_speed"] = 1000, ["hit_recovery"] = 500,
+            ["jump_power"] = 100, ["weight"] = 1000
+        }.ToImmutableDictionary());
+        var profile = new LocalGameplayProfile([new LocalLearnedSkill(1, 1, 0)], new LocalProgressionState(0, 50, 0, 1, 156, 156, 20261208, 10000, 8000), LocalQuestState.Empty, Initialized: true);
+        var allContexts = new List<RouteContext>();
+        var framesBySession = new Dictionary<Guid, List<WirePacket>>();
+        var identifyEp = new LocalPartyIdentifyEndpoint("198.51.100.10", 11002, 11004);
+        var tcpRelayEp = new System.Net.IPEndPoint(System.Net.IPAddress.Parse("198.51.100.10"), 11003);
+
+        async Task<(GameSession Session, RouteContext Context)> CreateMemberAsync(
+            ushort charId, string name, int seedId, System.Net.IPAddress peerIp, bool seedPeerState, bool client110 = true)
+        {
+            var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
+            ICommandExecutor chain = new LocalEntryExecutor(store, new LocalEntryTests.SyntheticTemplates(), towns, quests);
+            chain = new LocalAssetsExecutor(store, chain, templates);
+            chain = new LocalDungeonExecutor(store, towns, dungeons, chain, store, quests, clientDelegatedCombat: true);
+            chain = new LocalDungeonCombatExecutor(store, quests, new SyntheticProg(), new FixedExp(), chain, enabled: true);
+            chain = new LocalRevivalExecutor(store, chain);
+            chain = new LocalDungeonSettlementExecutor(store, store, chain);
+            chain = new SeedChain(chain);
+            var session = new GameSession(seedId, chain);
+            var sent = new List<WirePacket>();
+            framesBySession[session.Id] = sent;
+            var ch = new LocalCharacter(charId, 0, name, 0, 110, 1700000000, 1, stats, 152, 2, 480, 240, 0, 0, SampleHash) { Gameplay = profile };
+            var assets = new LocalAssetsSnapshot(session.Id, 1, ch.Id, ch.Revision, []) { Gold = 500_000, Coin = 20 };
+            var account = new LocalAccountSnapshot($"cloud:{charId}", session.Id, 1, LocalEntryPhase.Selected, [ch], ch);
+            var chan = new LocalChannelState(LocalChannelKind.SpecialLobby, Ready: true, Position: new LocalTownPoint(152, 2, 480, 240, 0))
+            {
+                SpecialChannelId = Client110BakalRaidPackets.ChannelId,
+                PendingPlacement = false
+            };
+            LocalPartyPeerState? peerState = seedPeerState
+                ? new LocalPartyPeerState(account.OwnerGuid, account.Epoch, new LocalPartyPeerEndpoint(0x0100007Fu, 0x0100007Fu, (ushort)(10000 + charId), 1, 1400), 1)
+                : null;
+            store.Seed(account, assets);
+            await session.SubmitAsync(peerState is not null
+                ? new LocalSeedCommand(account, assets, chan, peerState)
+                : new LocalSeedCommand(account, assets, chan));
+            var ctx = new RouteContext(
+                session,
+                (raw, _) => { sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+                (_, _) => ValueTask.CompletedTask)
+            {
+                AuthenticatedAccount = account.Account,
+                ChannelId = Client110BakalRaidPackets.ChannelId,
+                Client110Bridge = client110,
+                NativePeerKey = charId,
+                NativePeerIdentify = identifyEp,
+                NativeTcpRelayEndpoint = tcpRelayEp,
+                GamePeerAddress = peerIp,
+                OnlinePeers = () => allContexts,
+                FindOnlinePeer = id => allContexts.FirstOrDefault(c => c.Session.Id == id),
+                TrySendBatch = (batch, guard) =>
+                {
+                    if (!guard()) return false;
+                    foreach (var raw in batch)
+                        sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                    return true;
+                }
+            };
+            allContexts.Add(ctx);
+            return (session, ctx);
+        }
+
+        // 1) 验证 C2 上报无效端点 (Inner=0, Outer=0, Port=0, Nat=0, Mtu=0)：
+        //    100 级严格拒绝；110CN 且存在 TCP 中继 + IPv4-mapped IPv6 时自动降级 NatType=5/Port=0 成功登记
+        byte[] badC2 = new PacketWriter(19).U8(0).U32(0u).U32(0u).U16(0).U32(0u).Block([]).Bytes();
+        var (legacy100Session, legacy100Ctx) = await CreateMemberAsync(8810, "Legacy100", 70, System.Net.IPAddress.Parse("221.236.190.69"), seedPeerState: false, client110: false);
+        await using var _s0 = legacy100Session;
+        var legacyRes = await partyModule.HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 2, 1, false, badC2, []), null, legacy100Ctx, CancellationToken.None);
+        Check.Equal("LocalPartyPeerRejected", legacyRes.Outcome);
+        Check.True(legacy100Ctx.Session.Snapshot.Get<LocalPartyPeerState>() is null, "100-cap invalid C2 must stay rejected");
+
+        var (fallback110Session, fallback110Ctx) = await CreateMemberAsync(8811, "Fallback110", 71, System.Net.IPAddress.Parse("::ffff:221.236.190.69"), seedPeerState: false, client110: true);
+        await using var _s1 = fallback110Session;
+        var fallbackRes = await partyModule.HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 2, 1, false, badC2, []), null, fallback110Ctx, CancellationToken.None);
+        Check.Equal("LocalPartyPeerRegistered", fallbackRes.Outcome);
+        var registeredFallback = fallback110Ctx.Session.Snapshot.Get<LocalPartyPeerState>()!;
+        Check.Equal((byte)5, registeredFallback.Endpoint.NatType);
+        Check.Equal((ushort)0, registeredFallback.Endpoint.Port);
+        Check.Equal(1400u, registeredFallback.Endpoint.Mtu);
+        uint expectedWireIp = BinaryPrimitives.ReadUInt32LittleEndian(System.Net.IPAddress.Parse("221.236.190.69").GetAddressBytes());
+        Check.Equal(expectedWireIp, registeredFallback.Endpoint.OuterAddress);
+
+        // 2) 验证巴卡尔双人红队开团 -> 队员掉线 -> 新会话无 LocalPartyPeerState 重连 C660：
+        //    自动走 TCP 中继兜底、先发 N24 回营再发 N11/N9/N26 恢复小队，且队长 C2061 进图直接成功
+        var (leadSession, leadCtx) = await CreateMemberAsync(8812, "RejoinLead", 72, System.Net.IPAddress.Parse("117.43.159.90"), seedPeerState: true);
+        var (mateSession, mateCtx) = await CreateMemberAsync(8813, "RejoinMate", 73, System.Net.IPAddress.Parse("221.236.190.69"), seedPeerState: true);
+        await using var _s2 = leadSession;
+        await using var _s3 = mateSession;
+
+        ValueTask<RouteResult> SendAsync(RouteContext ctx, ushort op, byte[] body, ushort seq)
+            => bakalRoutes[op].HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, op, seq, false, body, []), ctx, CancellationToken.None);
+
+        await SendAsync(leadCtx, 656, new PacketWriter().U8(8).Block("RejoinTcpFallback"u8).U8(0).U8(0).U8(0).U8(0).U8(0).Bytes(), 1);
+        await SendAsync(mateCtx, 10, new PacketWriter(15).U16(8812).U8(10).U32(100).U32(60000).U32(0).Bytes(), 1);
+        await SendAsync(leadCtx, 11, new PacketWriter(7).U16(8813).U8(10).U32(0u).Bytes(), 2);
+        await SendAsync(leadCtx, 661, new PacketWriter(12).U32(0).U32(8812).U32(1).Bytes(), 3);
+        await SendAsync(leadCtx, 661, new PacketWriter(12).U32(0).U32(8813).U32(1).Bytes(), 4);
+        await SendAsync(leadCtx, 658, new byte[4], 5);
+        uint raidId = coordinator.TryGetRaidId(leadCtx.Session.Id)!.Value;
+
+        // 队员断线
+        await coordinator.ClosedAsync(mateCtx.Session, allContexts, CancellationToken.None);
+        allContexts.Remove(mateCtx);
+
+        // 队员新会话重连，且完全缺少 LocalPartyPeerState (模拟 C2 未到或失败)
+        var (mateRejoinSession, mateRejoinCtx) = await CreateMemberAsync(8813, "RejoinMate", 74, System.Net.IPAddress.Parse("::ffff:221.236.190.69"), seedPeerState: false);
+        await using var _s4 = mateRejoinSession;
+        foreach (var list in framesBySession.Values) list.Clear();
+
+        var rejoinRes = await SendAsync(mateRejoinCtx, Client110BakalRaidPackets.RejoinOpcode, new PacketWriter(4).U32(raidId).Bytes(), 10);
+        Check.Equal("Client110BakalRejoined", rejoinRes.Outcome);
+
+        var rejoinFrames = framesBySession[mateRejoinCtx.Session.Id];
+        int n24Index = rejoinFrames.FindIndex(f => f.Class == 0 && f.Opcode == 24);
+        int n9Index = rejoinFrames.FindIndex(f => f.Class == 0 && f.Opcode == 9);
+        int n11Index = rejoinFrames.FindIndex(f => f.Class == 0 && f.Opcode == 11);
+        int n26Index = rejoinFrames.FindIndex(f => f.Class == 0 && f.Opcode == 26);
+        Check.True(n24Index >= 0 && n9Index > n24Index, "Rejoined member must receive camp N24 before party N9 roster restore");
+        Check.True(n11Index > n24Index && n26Index > n9Index, "Rejoined member must receive N11/N26 via TCP fallback without C2 LocalPartyPeerState");
+        Check.True(framesBySession[leadCtx.Session.Id].Any(f => f.Class == 0 && f.Opcode == 9),
+            "Leader in camp must also receive refreshed N9 when teammate rejoins");
+
+        // 队长带队 C2061 进图：不得再被 Subparty P2P endpoints not ready 拦截
+        foreach (var list in framesBySession.Values) list.Clear();
+        byte[] enterEclair = new PacketWriter(45).Raw(new byte[13]).I32(100003159).U32(0).I32(0).I32(1).I32(0).I32(0).I32(0).I32(0).Bytes();
+        var moveRes = await SendAsync(leadCtx, 2061, enterEclair, 11);
+        Check.Equal("Client110BakalDirectMoveAccepted", moveRes.Outcome);
     }
 
     private static byte[] BuildDeathC39(ushort actor, ushort owner)

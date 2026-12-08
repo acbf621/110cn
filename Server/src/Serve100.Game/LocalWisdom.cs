@@ -105,7 +105,7 @@ public static partial class LocalWisdomRules
                 ||item.Location!=0||item.Template.Kind!=LocalItemKind.Stackable||item.Attributes.Locked||row.Count>item.Count))
             throw new InvalidDataException("Wisdom admission differs from its retained run and ticket cost");
         uint itemId=input.Debits[0].Expected!.Template.TemplateId;
-        bool stones=input.Debits.All(row=>Stone(row.Expected!.Template.TemplateId,definition.WisdomMaterials));
+        bool stones=input.Debits.All(row=>Stone(row.Expected!.Template.TemplateId,definition.WisdomMaterials,definition.ExtraWisdomMaterialIds));
         uint count=stones?input.TicketCount:definition.WisdomPasses.SingleOrDefault(pass=>pass.Item==itemId)?.Count??0;
         if(count==0||!stones&&input.Debits.Any(row=>row.Expected!.Template.TemplateId!=itemId)||input.Debits.Sum(row=>(long)row.Count)!=count)
             throw new InvalidDataException("Wisdom admission has an unsupported stone or native pass debit");
@@ -146,24 +146,40 @@ public static partial class LocalWisdomRules
         foreach(var material in reward.NormalMaterials.Concat(reward.AdventureMaterials))LocalDungeonDropRules.ValidateReward(material);
     }
     public static ImmutableArray<LocalAssetDebit> EntryDebits(LocalAssetsSnapshot assets,uint count,ImmutableArray<LocalWisdomPass> passes=default,
-        ImmutableArray<LocalWisdomMaterial> materials=default)
-        =>TryEntryDebits(assets,count,passes,out var debits,materials)?debits:throw new InvalidDataException("Not enough time guide stones for Wisdom entry");
+        ImmutableArray<LocalWisdomMaterial> materials=default,ImmutableArray<uint> extraMaterials=default)
+        =>TryEntryDebits(assets,count,passes,out var debits,materials,extraMaterials)?debits:throw new InvalidDataException("Not enough time guide stones for Wisdom entry");
     public static bool TryEntryDebits(LocalAssetsSnapshot assets,uint count,ImmutableArray<LocalWisdomPass> passes,out ImmutableArray<LocalAssetDebit> debits,
-        ImmutableArray<LocalWisdomMaterial> materials=default)
+        ImmutableArray<LocalWisdomMaterial> materials=default,ImmutableArray<uint> extraMaterials=default)
     {
         if(count==0)throw new InvalidDataException("Wisdom ticket cost is absent");
         ValidateMaterials(materials);
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if(!passes.IsDefault)
-            foreach(var pass in passes)
+        if(!passes.IsDefaultOrEmpty)
+        {
+            var usableRows=LocalItemRules.All(assets).Where(Usable).ToArray();
+            LocalItemAsset? bestPass=null;uint bestCount=0;
+            (int HasExp,long ExpAt,int PassIdx,ushort Slot) bestKey=default;
+            for(int idx=0;idx<passes.Length;idx++)
             {
-                var source=LocalItemRules.All(assets).Where(item=>Usable(item)&&item.Template.TemplateId==pass.Item&&item.Count>=pass.Count)
-                    .OrderBy(item=>item.Slot).FirstOrDefault();
-                if(source is not null){debits=[new(source.InstanceId,pass.Count,source)];return true;}
+                var pass=passes[idx];
+                foreach(var item in usableRows)
+                {
+                    if(item.Template.TemplateId!=pass.Item||item.Count<pass.Count)continue;
+                    var key=(item.Attributes.ExpiresAt.HasValue?0:1,item.Attributes.ExpiresAt??long.MaxValue,idx,item.Slot);
+                    if(bestPass is null||key.CompareTo(bestKey)<0)
+                    {
+                        bestPass=item;bestCount=pass.Count;bestKey=key;
+                    }
+                }
             }
+            if(bestPass is not null){debits=[new(bestPass.InstanceId,bestCount,bestPass)];return true;}
+        }
         var result=ImmutableArray.CreateBuilder<LocalAssetDebit>();uint remaining=count;
-        foreach(var item in LocalItemRules.All(assets).Where(item=>Usable(item)&&Stone(item.Template.TemplateId,materials))
-            .OrderBy(item=>item.Attributes.ExpiresAt??long.MaxValue).ThenBy(item=>item.Slot))
+        foreach(var item in LocalItemRules.All(assets).Where(item=>Usable(item)&&Stone(item.Template.TemplateId,materials,extraMaterials))
+            .OrderBy(item=>item.Attributes.ExpiresAt.HasValue?0:1)
+            .ThenBy(item=>item.Attributes.ExpiresAt??long.MaxValue)
+            .ThenBy(item=>item.Template.TemplateId==Ticket?1:0)
+            .ThenBy(item=>item.Slot))
         {
             uint take=Math.Min(remaining,item.Count);if(take==0)break;
             result.Add(new(item.InstanceId,take,item));remaining-=take;
@@ -175,8 +191,9 @@ public static partial class LocalWisdomRules
             &&LocalItemQuickSlots.OpenInventory(item,assets)&&!item.Attributes.Locked
             &&(item.Attributes.ExpiresAt is null||item.Attributes.ExpiresAt>now);
     }
-    private static bool Stone(uint item,ImmutableArray<LocalWisdomMaterial> materials)
-        =>item==Ticket||!materials.IsDefaultOrEmpty&&materials.Any(source=>source.Item==item);
+    private static bool Stone(uint item,ImmutableArray<LocalWisdomMaterial> materials,ImmutableArray<uint> extraMaterials=default)
+        =>item==Ticket||!materials.IsDefaultOrEmpty&&materials.Any(source=>source.Item==item)
+            ||!extraMaterials.IsDefaultOrEmpty&&extraMaterials.Contains(item);
     private static void ValidateMaterials(ImmutableArray<LocalWisdomMaterial> materials)
     {
         if(materials.IsDefaultOrEmpty)return; // Historical ordinary-stone/pass definitions retain their original grammar.

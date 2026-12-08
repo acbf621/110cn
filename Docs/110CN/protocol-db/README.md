@@ -1,17 +1,17 @@
 # 110CN 协议与函数知识库 (`dnf110_knowledge.db`)
 
-> 生成时间：`2026-12-08T09:55:06Z` | 构建耗时：`2.04s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
+> 生成时间：`2026-12-08T14:00:03Z` | 构建耗时：`1.46s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
 
 ## 1. 数据总览
 
 | 维度 | 数量 | 说明 |
 | :--- | ---: | :--- |
 | **协议总记录 (`packets`)** | **4188** | C2S: 1321 / ACK: 1156 / NOTI: 1711 |
-| **客户端函数 (`functions`)** | **720** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
-| **关键流程/避坑 (`flows`)** | **141** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
+| **客户端函数 (`functions`)** | **730** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
+| **关键流程/避坑 (`flows`)** | **155** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
 | **DNF.exe 二进制直扫** | C2S 1297 / ACK 1147 / NOTI 1708 | 附官方枚举名表 CMD 2163 + NOTI 2475 |
 | **C2S 服务端对接状态** | implemented 422 / silent 24 / missing 875 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
-| **协议验证层级** | curated 771 / index_asset 111 / auto_binary 3301 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
+| **协议验证层级** | curated 775 / index_asset 111 / auto_binary 3297 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
 
 ## 2. 常用秒查与增量回写命令
 
@@ -46,14 +46,14 @@ python build_knowledge_db.py --no-cache
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `uncategorized` | 1119 | 323 | 320 | 476 | 25 | 4 | 1 |
 | `dungeon_combat` | 729 | 220 | 159 | 350 | 38 | 3 | 97 |
-| `events_misc` | 362 | 70 | 76 | 216 | 10 | 2 | 21 |
+| `events_misc` | 359 | 69 | 75 | 215 | 9 | 2 | 21 |
 | `quest_adventure` | 271 | 108 | 97 | 66 | 29 | 2 | 64 |
 | `inventory_assets` | 268 | 95 | 92 | 81 | 39 | 0 | 47 |
 | `social_guild` | 182 | 60 | 78 | 44 | 19 | 0 | 30 |
 | `entry_assets` | 148 | 80 | 31 | 37 | 73 | 7 | 148 |
 | `entry_system` | 145 | 41 | 43 | 61 | 3 | 1 | 7 |
 | `commerce_mall` | 133 | 38 | 39 | 56 | 2 | 4 | 4 |
-| `bakal_legion` | 128 | 46 | 28 | 54 | 42 | 1 | 118 |
+| `bakal_legion` | 131 | 47 | 29 | 55 | 43 | 1 | 122 |
 | `party_coop` | 123 | 36 | 25 | 62 | 1 | 0 | 2 |
 | `advanced_dungeon` | 103 | 36 | 30 | 37 | 36 | 0 | 103 |
 | `raid_shared` | 99 | 24 | 18 | 57 | 0 | 0 | 0 |
@@ -179,6 +179,10 @@ python build_knowledge_db.py --no-cache
   - 流程：仅100003153/100007461(1,0)/109014474、100003155/100007473(1,0)/109014468、100003159/100007489(0,1)/109014469的真实首领通关提交，清理当前scene中109014490/491/492/525且BlocksRoom=false的存活actor。与首领死亡在同一提交内更新DeadActors，向击杀者及同run同房的镜像成员投影空N38，使用各收件人的scene actor ke
   - 避坑：不得以9位怪物代码或NativeSpawnIndex充当N38 actor；不得清理其他普通怪物或旁房单位，不生成额外击杀收据、经验和掉落。实际PVF证明这些固定隐藏对象存在；现场诊断尚未证明它们是不开门的唯一原因。
   - 关联包：`C39, N38, N31`
+- **`bakal_flame_cube_c1903_ack2091_flow`** (`bakal_legion`) — **巴卡尔龙焰晶体(0x60d)点击属性变更走C1903+ACK2091双应答驱动二选一铁律**
+  - 流程：0x60d点属性变更(+0x6d0) -> 打开0x9f4排除窗 -> 确认(0x879580)发C1903(335B,subType=1,kind=2,80xU32排除池)并关闭0x9f4 -> 服务端仅扣1个晶体、不改武器Raw119、存PendingBakalRoll -> 按序回发N14(晶体槽)+ACK2091(8B)+ACK1903(7B) -> ACK2091(0x3f702a0->0x8762b0)渲染0x60d右侧变更后属性并启用双应用按钮 -> 玩家点应用
+  - 避坑：1)仅回ACK1903绝不会刷新0x60d右侧属性或点亮双应用按钮,因为ACK1903(0x3f58b20)只找已关闭的0x9f4,唯一写0x60d[+0x5c8]的是ACK2091(0x3f702a0->0x8762b0);2)C1903(1,2)不能一次扣光晶体循环连洗也不能直接覆写武器Raw119,必须单次扣1晶体并保留PendingBakalRoll由C2092落盘
+  - 关联包：`C1903, ACK1903, C2091, ACK2091, C2092, ACK2092, N2071, N14`
 - **`bakal_four_dragons_cross_party_hp_sync`** (`bakal_legion`) — **四龙与巴卡尔跨队血量同步闭环（对比增援怪实时刷新）**
   - 流程：【四龙/巴卡尔路径】1) 红/黄/绿三队战斗中通过 C654 上报小队累计伤害万分比（217..219 巴卡尔 / 220..222 邪龙 / 223..225 冰龙 / 226..228 狂龙）；2) 服务端 ApplyPartyDamageSymbolLocked 累加 3 队伤害算残血 remainHp = 10000 - sum，并对巴卡尔(loc 24) 施加三龙锁血下限（未杀龙锁 5500 / 杀1龙 3000 / 杀2龙 1000 / 杀3龙不锁）；3) 写入 
   - 避坑：1) N570 符号 230 ([1PHASE INIT]) 必须在开团时置为 1，否则大地图不渲染四龙血条；2) 四龙/巴卡尔聚合必须写 N2294 state=0（写缓存保图标）而非 state=2，防止误触发移动怪血量刷新逻辑；3) 巴卡尔锁血等级符号 231 初始为 3，每击杀一条龙减 1 并广播 N570。
@@ -195,7 +199,3 @@ python build_knowledge_db.py --no-cache
   - 流程：1) 每次小队通关任一巴卡尔副本，参与队员 ClearedDungeonCount + 1；2) 击败爆龙王正殿(100003149) 时，若启用 EnableLastBlowTransition，服务端置符号 201=0、将最后一击(100003165) 从 Locked(1) 解锁为 Open(0) 并广播 N572 + N570，开启 180s 倒计时；3) 以下为服务端结算包与定时器顺序。100003165 为地图内最后一击。本服将各队直接送入演出房 (1,0) / 
   - 避坑：1) N587 每张奖励卡严格 37B(16B + 21B 词条成长块)，少 21B 会直接破坏客户端流解析；2) N2068 仅在 hasItemCore188==1 时紧跟 188B，!=1 时严禁附带；3) 中标者若在结标前离线/断线或金币不足，严禁免单发拍品或凭空分红，必须流拍；4) 翻牌与竞拍奖励邮件须等角色出图回到城镇就绪后投递，避免副本中改背包状态。 5) C652 表明选牌输入，不能作为自动翻牌结束的已证回执。
   - 关联包：`C117, C46, C72, C652, ACK652, C1901, ACK1901, N572, N574, N578, N587, N588, N2067, N2068, N2069`
-- **`bakal_member_claim_mode0_servergroup_and_reconnect_flow`** (`bakal_legion`) — **110CN 非队长认领攻坚身份(N2 Mode0 Set4b4)、两阶段 C120 重连恢复与战况表/Boss血条同步铁律**
-  - 流程：1) 进城/入团/重连 N2 Mode0 必须在倒数第 26 字节(0x43073ed->0x43073fa Set4b4)写入 character.ServerGroup(110CN=1)，使 [MyUser+0x4b4] 与 N578 成员 MatchRaw04(=1) 一致；2) 新入团或重连收到 N578(Action=0) 后，IsMeInRaid(0x39a2d80) 校验通过并调用 SetMyRaidId(0x39af5e0)，战况表(0x11f0fb0/0x1
-  - 避坑：1) 致命坑：N2 Mode0 尾部 0x43073ed 若沿用 100 级写死 U8(0)，会导致 110CN 全客户端 214 处 GetServerGroup() 读 0，使 N578(0) 认领 100% 失败，同时触发队员看不到战况表、N574(2) 被丢弃、巴卡尔/四龙顶部 Boss 血条为空、且直到有人触发 N578(Action=3) 才突然恢复的假象；2) 严禁在第 1 次 C120(SpecialLobby Ready=false) 就消费 Disconn
-  - 关联包：`N2, N578, N2309, N574, C120, C121, C654, C2071`

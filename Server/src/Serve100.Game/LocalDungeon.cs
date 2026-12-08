@@ -84,6 +84,8 @@ public sealed record LocalDungeonDefinition(uint Id, byte MinimumLevel, byte Maz
     public ImmutableArray<LocalWisdomPass> WisdomPasses {get;init;}=[];
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public ImmutableArray<LocalWisdomMaterial> WisdomMaterials {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<uint> ExtraWisdomMaterialIds {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public LocalWatcherResources? Watcher {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
@@ -344,12 +346,35 @@ public sealed record LocalMaterialEntryCost(
     ImmutableArray<uint> FreePassItemIds,
     ImmutableArray<uint> AlternateMaterialItemIds = default)
 {
+    /// <summary>无限制通行证（如风暴逆鳞 flag=0 的无限制通行证 10338767/10338768），持有即可免扣材料且不消耗道具数量。</summary>
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<uint> ReusableFreePassItemIds { get; init; } = default;
+
+    /// <summary>免疲劳通行证集合（命中时本次入场与再挑战均不扣疲劳，0 疲劳也可入场）。</summary>
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<uint> FreeFatiguePassItemIds { get; init; } = default;
+
+    /// <summary>低优先兜底材料（如均衡仲裁者的账绑浓缩雾核 10345005、可交易无瑕雾核 10345006），仅当主材料不足时再补齐。</summary>
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<uint> FallbackMaterialItemIds { get; init; } = default;
+
     public string ShortageMessage()
         => $"入场材料不足。进入{DungeonName}需要{MaterialCount}个{MaterialName}或有效入场券。";
 
     public bool TryPlanDebits(LocalAssetsSnapshot assets, DateTimeOffset now, out ImmutableArray<LocalAssetDebit> debits)
+        => TryPlanAdmission(assets, now, fatigueAvailable: true, out debits, out _, out _);
+
+    public bool TryPlanAdmission(
+        LocalAssetsSnapshot assets,
+        DateTimeOffset now,
+        bool fatigueAvailable,
+        out ImmutableArray<LocalAssetDebit> debits,
+        out bool freeFatigue,
+        out bool usedReusablePass)
     {
         debits = [];
+        freeFatigue = false;
+        usedReusablePass = false;
         long nowUnix = now.ToUnixTimeSeconds();
         var bagRows = LocalItemRules.All(assets)
             .Where(r => r.Location == 0 && r.Template.Kind == LocalItemKind.Stackable
@@ -358,51 +383,114 @@ public sealed record LocalMaterialEntryCost(
             .OrderBy(r => r.Slot)
             .ToArray();
 
-        if (!FreePassItemIds.IsDefaultOrEmpty)
+        bool IsFreeFatigue(uint itemId)
+            => !FreeFatiguePassItemIds.IsDefaultOrEmpty && FreeFatiguePassItemIds.Contains(itemId);
+
+        // 1. 无限制通行证优先（不消耗数量）：0 疲劳时仅匹配无限制免疲劳通行证；有疲劳时优先无限制免疲劳，其次普通无限制。
+        if (!ReusableFreePassItemIds.IsDefaultOrEmpty)
         {
-            foreach (uint passId in FreePassItemIds)
+            LocalItemAsset? bestReusable = null;
+            (int FreeFatigueRank, int HasExp, long ExpAt, int OrderIdx, ushort Slot) bestKey = default;
+            for (int idx = 0; idx < ReusableFreePassItemIds.Length; idx++)
             {
-                var passRow = bagRows.FirstOrDefault(r => r.Template.TemplateId == passId);
-                if (passRow is not null)
+                uint passId = ReusableFreePassItemIds[idx];
+                bool isFree = IsFreeFatigue(passId);
+                if (!fatigueAvailable && !isFree)
+                    continue;
+                foreach (var row in bagRows)
                 {
-                    debits = [new LocalAssetDebit(passRow.InstanceId, 1, passRow)];
-                    return true;
+                    if (row.Template.TemplateId != passId)
+                        continue;
+                    var key = (isFree ? 0 : 1, row.Attributes.ExpiresAt.HasValue ? 0 : 1, row.Attributes.ExpiresAt ?? long.MaxValue, idx, row.Slot);
+                    if (bestReusable is null || key.CompareTo(bestKey) < 0)
+                    {
+                        bestReusable = row;
+                        bestKey = key;
+                    }
                 }
             }
+            if (bestReusable is not null)
+            {
+                freeFatigue = IsFreeFatigue(bestReusable.Template.TemplateId);
+                usedReusablePass = true;
+                return true;
+            }
         }
+
+        // 2. 消耗型免费/免疲劳入场券：限时最早过期优先 > 候选优先序（已按不可交易 > 账绑 > 可交易排列） > 栏位序；0 疲劳时自动筛选免疲劳券。
+        if (!FreePassItemIds.IsDefaultOrEmpty)
+        {
+            LocalItemAsset? bestPass = null;
+            (int HasExp, long ExpAt, int OrderIdx, ushort Slot) bestKey = default;
+            for (int idx = 0; idx < FreePassItemIds.Length; idx++)
+            {
+                uint passId = FreePassItemIds[idx];
+                bool isFree = IsFreeFatigue(passId);
+                if (!fatigueAvailable && !isFree)
+                    continue;
+                foreach (var row in bagRows)
+                {
+                    if (row.Template.TemplateId != passId)
+                        continue;
+                    var key = (row.Attributes.ExpiresAt.HasValue ? 0 : 1, row.Attributes.ExpiresAt ?? long.MaxValue, idx, row.Slot);
+                    if (bestPass is null || key.CompareTo(bestKey) < 0)
+                    {
+                        bestPass = row;
+                        bestKey = key;
+                    }
+                }
+            }
+            if (bestPass is not null)
+            {
+                debits = [new LocalAssetDebit(bestPass.InstanceId, 1, bestPass)];
+                freeFatigue = IsFreeFatigue(bestPass.Template.TemplateId);
+                return true;
+            }
+        }
+
+        if (!fatigueAvailable)
+            return false;
 
         if (MaterialItemId == 0 || MaterialCount == 0)
             return true;
 
+        // 3. 入场材料三段优先级：高优先活动/不可交易替代材料 -> 主材料 -> 低优先兜底材料；同段内临近过期优先。
         ulong remaining = MaterialCount;
         var builder = ImmutableArray.CreateBuilder<LocalAssetDebit>();
-        var candidateIds = new List<uint>(1 + (AlternateMaterialItemIds.IsDefaultOrEmpty ? 0 : AlternateMaterialItemIds.Length));
-        // 优先消耗不可交易/绑定替代材料（如风暴逆鳞普通自产不可交易金绿柱石 10334795），不足部分再由主材料补齐
+        var candidateOrder = new Dictionary<uint, (int Tier, int OrderIdx)>();
+        int order = 0;
         if (!AlternateMaterialItemIds.IsDefaultOrEmpty)
         {
             foreach (uint altId in AlternateMaterialItemIds)
-                if (altId != 0 && altId != MaterialItemId && !candidateIds.Contains(altId))
-                    candidateIds.Add(altId);
+                if (altId != 0 && altId != MaterialItemId && !candidateOrder.ContainsKey(altId))
+                    candidateOrder[altId] = (0, order++);
         }
-        candidateIds.Add(MaterialItemId);
-
-        foreach (uint candidateId in candidateIds)
+        candidateOrder[MaterialItemId] = (1, order++);
+        if (!FallbackMaterialItemIds.IsDefaultOrEmpty)
         {
-            foreach (var row in bagRows)
+            foreach (uint fbId in FallbackMaterialItemIds)
+                if (fbId != 0 && !candidateOrder.ContainsKey(fbId))
+                    candidateOrder[fbId] = (2, order++);
+        }
+
+        var orderedMaterials = bagRows
+            .Where(r => candidateOrder.ContainsKey(r.Template.TemplateId))
+            .OrderBy(r => candidateOrder[r.Template.TemplateId].Tier)
+            .ThenBy(r => r.Attributes.ExpiresAt.HasValue ? 0 : 1)
+            .ThenBy(r => r.Attributes.ExpiresAt ?? long.MaxValue)
+            .ThenBy(r => candidateOrder[r.Template.TemplateId].OrderIdx)
+            .ThenBy(r => r.Slot);
+
+        foreach (var row in orderedMaterials)
+        {
+            uint take = (uint)Math.Min(remaining, row.Count);
+            if (take > 0)
             {
-                if (row.Template.TemplateId != candidateId)
-                    continue;
-                uint take = (uint)Math.Min(remaining, row.Count);
-                if (take > 0)
-                {
-                    builder.Add(new LocalAssetDebit(row.InstanceId, take, row));
-                    remaining -= take;
-                    if (remaining == 0)
-                        break;
-                }
+                builder.Add(new LocalAssetDebit(row.InstanceId, take, row));
+                remaining -= take;
+                if (remaining == 0)
+                    break;
             }
-            if (remaining == 0)
-                break;
         }
         if (remaining > 0)
             return false;
@@ -945,7 +1033,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 if(preview is {EntryTicketCount:>0})
                 {
                     var selectorAssets=await ReadAssets();
-                    if(!LocalWisdomRules.TryEntryDebits(selectorAssets,preview.EntryTicketCount,preview.WisdomPasses,out _,preview.WisdomMaterials))
+                    if(!LocalWisdomRules.TryEntryDebits(selectorAssets,preview.EntryTicketCount,preview.WisdomPasses,out _,preview.WisdomMaterials,preview.ExtraWisdomMaterialIds))
                         required=preview.EntryTicketCount;
                 }
             }
@@ -1338,6 +1426,10 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         }
                         catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     }
+                    var assets=abaddonAssets??rubyAssetsEntry??stormAssets??refreshedAssets??context.Snapshot.Get<LocalAssetsSnapshot>();
+                    if(assets is null||!assets.Current(account))assets=await ReadAssets();
+                    ImmutableArray<LocalAssetDebit> plannedMaterialDebits=[];
+                    bool materialFreeFatigue=false;
                     try
                     {
                         progress=character.Gameplay.Progression;
@@ -1345,6 +1437,21 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         {
                             progress=LocalProgressionRules.RefreshFatigue(progress,admissionTime);
                             ushort cost=weeklyStormCost??started.AbaddonEntry?.Fatigue??definition.EntryFatigueCost;
+                            bool fatigueAvailable=cost==0||progress.Fatigue>0;
+                            if(definition.MaterialEntryCost is {} preMatCost)
+                            {
+                                if(!preMatCost.TryPlanAdmission(assets,admissionTime,fatigueAvailable,out plannedMaterialDebits,out materialFreeFatigue,out _))
+                                {
+                                    if(!fatigueAvailable)
+                                        return Result(LocalDungeonStatus.Rejected,run,
+                                            reason:"No fatigue available for a new dungeon",rejection:LocalDungeonRejection.FatigueUnavailable);
+                                    return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.Rejected,account,run,
+                                        Reason:$"Not enough {preMatCost.MaterialName} for {preMatCost.DungeonName} entry")
+                                        {Rejection=LocalDungeonRejection.WisdomTicketUnavailable,RequiredEntryTickets=preMatCost.MaterialCount,
+                                            EntryCostMessage=preMatCost.ShortageMessage()});
+                                }
+                                if(materialFreeFatigue)cost=0;
+                            }
                             if(cost!=0&&progress.Fatigue==0||definition.OperationHope is {} hope&&progress.Fatigue<hope.MinimumFatigue)return Result(LocalDungeonStatus.Rejected,run,
                                 reason:"No fatigue available for a new dungeon",rejection:LocalDungeonRejection.FatigueUnavailable);
                             progress=LocalProgressionRules.ChargeFatigue(progress,admissionTime,true,cost:cost,
@@ -1352,8 +1459,6 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         }
                     }
                     catch(InvalidDataException ex){return Result(LocalDungeonStatus.Rejected,run,reason:ex.Message);}
-                    var assets=abaddonAssets??rubyAssetsEntry??stormAssets??refreshedAssets??context.Snapshot.Get<LocalAssetsSnapshot>();
-                    if(assets is null||!assets.Current(account))assets=await ReadAssets();
                     var next=character with {Gameplay=character.Gameplay with {Progression=progress}};
                     if(definition.OperationHopeQuota is {} hopeQuota)
                     {
@@ -1380,20 +1485,15 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                                 LocalStormLaneRules.Policy,character.Id,started.RunId,enter.Dungeon,definition.Id,seed,definition.ResourceHash)),"admitted"),next);
                     if(definition.MaterialEntryCost is {} matCost)
                     {
-                        if(!matCost.TryPlanDebits(assets,admissionTime,out var matDebits))
-                            return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.Rejected,account,run,
-                                Reason:$"Not enough {matCost.MaterialName} for {matCost.DungeonName} entry")
-                                {Rejection=LocalDungeonRejection.WisdomTicketUnavailable,RequiredEntryTickets=matCost.MaterialCount,
-                                    EntryCostMessage=matCost.ShortageMessage()});
-                        nextAssets=LocalAssetMutations.PlanChange(account,assets,matDebits,[],new(),
-                            new($"material-entry:{started.RunId:N}",JsonSerializer.Serialize(new {definition.Id,matCost.MaterialItemId,matCost.MaterialCount}),"admitted"),next,debitTime:admissionTime);
+                        nextAssets=LocalAssetMutations.PlanChange(account,assets,plannedMaterialDebits,[],new(),
+                            new($"material-entry:{started.RunId:N}",JsonSerializer.Serialize(new {definition.Id,matCost.MaterialItemId,matCost.MaterialCount,materialFreeFatigue}),"admitted"),next,debitTime:admissionTime);
                     }
                     if(definition.Id==LocalWisdomRules.Dungeon)
                     {
                         try
                         {
                             LocalWisdomRules.Validate(definition.WisdomReward??throw new InvalidDataException("Wisdom outcome is absent"));
-                            if(!LocalWisdomRules.TryEntryDebits(assets,definition.EntryTicketCount,definition.WisdomPasses,out var debits,definition.WisdomMaterials))
+                            if(!LocalWisdomRules.TryEntryDebits(assets,definition.EntryTicketCount,definition.WisdomPasses,out var debits,definition.WisdomMaterials,definition.ExtraWisdomMaterialIds))
                                 return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.Rejected,account,run,
                                     Reason:"Not enough time guide stones for Wisdom entry")
                                     {Rejection=LocalDungeonRejection.WisdomTicketUnavailable,RequiredEntryTickets=definition.EntryTicketCount});

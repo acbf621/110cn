@@ -17,16 +17,22 @@ public static class LocalDungeonSettlementRules
         if(definition?.Id is not (LocalWisdomRules.Dungeon or LocalWatcherRules.Dungeon or LocalWatcherRules.EndGuide
             or LocalDungeonCombatRules.ArbitratorDungeonId or >=100003295u and <=100003297u
             or 400002192u or 400002193u))return null;
-        if(LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression,when).Fatigue==0)
-            return LocalDungeonRechallengeStatus.FatigueUnavailable;
+        bool fatigueAvailable=LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression,when).Fatigue>0;
         if(definition.MaterialEntryCost is {} matCost)
-            return matCost.TryPlanDebits(assets,when,out _)
-                ?LocalDungeonRechallengeStatus.Allowed:LocalDungeonRechallengeStatus.EntryCostUnavailable;
+        {
+            if(matCost.TryPlanAdmission(assets,when,fatigueAvailable,out _,out _,out _))
+                return LocalDungeonRechallengeStatus.Allowed;
+            return !fatigueAvailable
+                ?LocalDungeonRechallengeStatus.FatigueUnavailable
+                :LocalDungeonRechallengeStatus.EntryCostUnavailable;
+        }
+        if(!fatigueAvailable)
+            return LocalDungeonRechallengeStatus.FatigueUnavailable;
         if(definition.Id is LocalDungeonCombatRules.ArbitratorDungeonId or >=100003295u and <=100003297u
             or 400002192u or 400002193u)
             return LocalDungeonRechallengeStatus.Allowed;
         if(definition.Id==LocalWisdomRules.Dungeon)
-            return LocalWisdomRules.TryEntryDebits(assets,definition.EntryTicketCount,definition.WisdomPasses,out _,definition.WisdomMaterials)
+            return LocalWisdomRules.TryEntryDebits(assets,definition.EntryTicketCount,definition.WisdomPasses,out _,definition.WisdomMaterials,definition.ExtraWisdomMaterialIds)
                 ?LocalDungeonRechallengeStatus.Allowed:LocalDungeonRechallengeStatus.EntryCostUnavailable;
         var watcher=definition.Watcher??throw new InvalidDataException("Rechallenge requires the prepared Watcher admission policy");
         if(watcher.EndGuide&&LocalWatcherGaugeRules.Read(character.Gameplay)<watcher.RequiredGauge)

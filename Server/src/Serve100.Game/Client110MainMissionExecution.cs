@@ -26,6 +26,8 @@ public sealed record Client110MainMissionPlan(Client110MainMissionState? Previou
     long At, uint Seed, uint Fame, uint AccountFame)
 {
     public LocalChannelState? Channel { get; init; }
+    public LocalCharacter? Character { get; init; }
+    public bool MailDelivered { get; init; }
 }
 
 public interface IClient110MainMissionStore
@@ -38,7 +40,7 @@ public interface IClient110MainMissionStore
 
 public sealed record Client110MainMissionOutcome(bool Accepted, Client110MainMissionState? State,
     LocalAccountSnapshot Account, LocalAssetsSnapshot? Before = null, LocalAssetsSnapshot? Assets = null,
-    string? Reason = null) : IModuleOutcome
+    string? Reason = null, bool MailDelivered = false) : IModuleOutcome
 {
     public Client110MainMissionReplay? Replay { get; init; }
     public string Status => Accepted ? "Accepted" : "Rejected";
@@ -129,10 +131,40 @@ public static class Client110MainMissionPlans
             default:
                 throw new InvalidDataException("Unsupported Main Mission operation");
         }
-        var after = rewards.IsEmpty && cost == 0 ? before : LocalAssetMutations.PlanChange(account, before, [],
-            rewards.Select(reward => LocalGiftBoxRules.Grant(reward.Template, reward.Count,
-                DateTimeOffset.FromUnixTimeSeconds(now), seed)).ToImmutableArray(), new(Gold: -cost));
-        return new(previous, next, after, command, now, seed, fame, accountFame) { Channel = channel };
+        var mappedGrants = rewards.IsEmpty
+            ? ImmutableArray<LocalAssetGrant>.Empty
+            : rewards.Select(reward => LocalGiftBoxRules.Grant(reward.Template, reward.Count,
+                DateTimeOffset.FromUnixTimeSeconds(now), seed)).ToImmutableArray();
+        var nextCharacter = character;
+        bool mailDelivered = false;
+        LocalAssetsSnapshot after;
+        if (mappedGrants.IsEmpty && cost == 0)
+        {
+            after = before;
+        }
+        else
+        {
+            try
+            {
+                after = LocalAssetMutations.PlanChange(account, before, [], mappedGrants, new(Gold: -cost));
+            }
+            catch (InvalidDataException ex) when (!mappedGrants.IsEmpty && ex.Message == LocalAssetMutations.DestinationFullReason)
+            {
+                // 背包对应分页满时自动降级发送系统邮件，避免畅玩探索奖励被卡住。
+                string key = $"mm-claim:{command.Operation}:{command.Target}:d{next.Day}:w{next.Week}:r{before.Revision}";
+                var draft = new LocalSystemMailDraft("畅玩探索", "畅玩探索奖励", "因背包空间不足，您的畅玩探索任务奖励已发送至邮箱，请及时查收。", 0, mappedGrants);
+                var delivery = LocalMailboxRules.Deliver(nextCharacter.Id, nextCharacter.Gameplay.Mailbox, key, draft, checked((uint)Math.Max(1L, now)));
+                nextCharacter = nextCharacter with { Gameplay = nextCharacter.Gameplay with { Mailbox = delivery.Next } };
+                mailDelivered = delivery.Created;
+                after = LocalAssetMutations.PlanChange(account, before, [], [], new(Gold: -cost), nextCharacter: nextCharacter);
+            }
+        }
+        return new(previous, next, after, command, now, seed, fame, accountFame)
+        {
+            Channel = channel,
+            Character = nextCharacter,
+            MailDelivered = mailDelivered
+        };
     }
 
     public static bool Same(Client110MainMissionState? a, Client110MainMissionState? b)
@@ -190,9 +222,9 @@ public sealed class Client110MainMissionExecutor(ILocalAssetsStore assets, IClie
             var write = await store.PrepareClient110MainMissionAsync(account, before, plan, token);
             try
             {
-                LocalPreparedGameplayProof.Validate(write, account, before, account.Selected!, plan.Assets);
+                LocalPreparedGameplayProof.Validate(write, account, before, plan.Character ?? account.Selected!, plan.Assets);
                 var accepted = new CommandEffect("Client110MainMission", new Client110MainMissionOutcome(true, plan.Next,
-                    write.ProposedAccount, before, write.ProposedAssets) { Replay = replay });
+                    write.ProposedAccount, before, write.ProposedAssets, MailDelivered: plan.MailDelivered) { Replay = replay });
                 return new("Client110MainMission", Prepared: new LocalDungeonPreparedEffect(write, accepted,
                     Result(false, previous, "Main Mission persistence rolled back")));
             }

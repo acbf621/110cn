@@ -996,17 +996,20 @@ public static partial class Client110NoblesseCodeModule
                         }
                     }
 
+                    var noblesseTickets = Client110EndgameEntryCostHelper.ResolveHigherDungeonTickets(
+                        Client110HigherDungeonKind.NoblesseCode, selectedDiff);
                     var noblesseCharge = await Client110EndgameEntryCostHelper.TryChargeMembersAsync(
                         [new(context, noblesseAccount?.Account ?? "", character.Id, character.Name, packet.Sequence)],
                         deliveryKeyPrefix: $"adv:noblesse:{Guid.NewGuid():N}",
                         contentName: "贵族机要",
                         fatigueCost: 60,
                         requiredTickets: default,
-                        optionalTickets: Client110EndgameEntryCostHelper.NoblesseOptionalTickets,
-                        freeFatigueTickets: default,
+                        optionalTickets: noblesseTickets.OptionalTickets,
+                        freeFatigueTickets: noblesseTickets.FreeFatigueTickets,
                         missingTicketAnnouncementSuffix: null,
                         now: DateTimeOffset.FromUnixTimeSeconds(now),
-                        token: token);
+                        token: token,
+                        priorityTickets: noblesseTickets.EnhancedTickets);
                     if (!noblesseCharge.Success)
                     {
                         await SendReplyAsync(context, packet.Opcode, packet.Sequence,

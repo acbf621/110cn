@@ -10,7 +10,11 @@ try {
     $PluginCompiler=& (Join-Path $taskRoot 'Tool/Publish-QuickTest.ps1') -Root $taskRoot -Compiler $PluginCompiler -ResolveOnly
     & (Join-Path $taskRoot 'Tool/Check-Resources.ps1') -Root $taskRoot
     if($LASTEXITCODE -ne 0){throw 'Bundled resource verification failed'}
-    $taskCommit=(@(& git -C $taskRoot rev-parse HEAD)[0]);if($LASTEXITCODE -ne 0){throw 'Publish requires a Git snapshot'}
+    $taskCommit=$null
+    if((Test-Path -LiteralPath (Join-Path $taskRoot '.git')) -and (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)){
+        $taskGitCommit=(@(& git -C $taskRoot rev-parse HEAD 2>$null)[0])
+        if($LASTEXITCODE -eq 0 -and $taskGitCommit -match '^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$'){$taskCommit=$taskGitCommit}
+    }
     if(!$Output){$Output=Join-Path $taskRoot ('dist/'+$Rid+'-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))}
     $taskOutput=[IO.Path]::GetFullPath($Output)
     $taskDist=[IO.Path]::GetFullPath((Join-Path $taskRoot 'dist'))+[IO.Path]::DirectorySeparatorChar

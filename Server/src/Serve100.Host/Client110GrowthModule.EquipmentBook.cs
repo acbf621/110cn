@@ -433,7 +433,13 @@ public static partial class Client110GrowthModule
                 return new("Client110BakalAutoRollRejected", outcome.Reason);
             }
 
-            var bodies = BuildEquipmentGrowthProjection(context, outcome.Account.Selected, before, assets, req.WeaponList, req.WeaponSlot);
+            // C1903(subType=1, kind=2) 仅消耗 1 个龙焰晶体，不覆写武器 Raw119；
+            // 仅投影晶体消耗增量，随后必须下发 ACK2091(8B) 驱动 0x60d 右侧「变更后属性」与双应用按钮启用，
+            // 并下发 ACK1903(7B) 闭环客户端 C1903 事务队列。
+            var bodies = BuildEquipmentGrowthProjection(context, outcome.Account.Selected, before, assets, 0, req.CubeSlot);
+            bodies.Add((1, Client110EquipmentBookPackets.BakalWeaponFlameRollOpcode,
+                Client110EquipmentBookPackets.BakalWeaponFlameRollAccepted8(
+                    applied.CandidateOption0, applied.CandidateOption1, applied.CandidateOption2)));
             bodies.Add((1, Client110EquipmentBookPackets.BakalAutoRollOpcode,
                 Client110EquipmentBookPackets.BakalWeaponAutoRollAccepted7(req.SubType, req.Kind, applied.AutoRollValue)));
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);

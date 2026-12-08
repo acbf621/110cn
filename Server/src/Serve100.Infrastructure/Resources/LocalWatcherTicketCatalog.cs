@@ -17,9 +17,19 @@ public static class LocalWatcherTicketCatalog
         int listBudget=isClient110?resources.BudgetPolicy.MaxListBytes:1048576;
         int scriptBudget=isClient110?resources.BudgetPolicy.MaxScriptBytes:1048576;
         var index=resources.ReadIndex("stackable",listBudget);
-        return Parse(dungeon,resources.ReadText(Path,scriptBudget),resources.Probe(Path).Sha256,id=>
+        var parsed=Parse(dungeon,resources.ReadText(Path,scriptBudget),resources.Probe(Path).Sha256,id=>
             index.Entries.TryGetValue(id,out string? path)?resources.Probe(path).Sha256
                 :(isClient110&&id!=10312874?null:throw new InvalidDataException("Watcher ticket has no indexed stackable resource")),isClient110);
+        if(!isClient110)return parsed;
+        var extraStones=ImmutableArray.CreateBuilder<LocalWatcherPass>();
+        var seen=new HashSet<uint> { 10312874u };
+        foreach(uint id in LocalWisdomMaterialCatalog.Sources.Concat(LocalWisdomMaterialCatalog.Client110ExtraTimeGuideStoneIds))
+        {
+            if(!seen.Add(id)||!index.Entries.TryGetValue(id,out string? stonePath))continue;
+            string hash=resources.Probe(stonePath).Sha256;
+            if(Hash(hash))extraStones.Add(new(id,hash,false));
+        }
+        return extraStones.Count==0?parsed:parsed with {ExtraStones=extraStones.ToImmutable()};
     }
     internal static LocalWatcherTickets Parse(uint dungeon,string table,string tableHash,Func<uint,string?> itemHash,bool isClient110=false)
     {

@@ -939,7 +939,7 @@ public static class Client110AttendanceEventsModule
             bodies.Add((0, Client110EntryPackets.CargoNoticeOpcode, cargoChange));
     }
 
-    private static async ValueTask TrySendMailAlarmAsync(RouteContext context, ushort sequence, CancellationToken token)
+    internal static async ValueTask TrySendMailAlarmAsync(RouteContext context, ushort sequence, CancellationToken token)
     {
         try
         {

@@ -106,7 +106,11 @@ public sealed class LocalCashNameTagCatalog : ILocalCashNameTagCatalog
         {
             if(Regex.Replace(Field(name),@"\s+"," ")!=expected)throw new InvalidDataException("Name tag resource policy is unsupported: "+name);
         }
-        Exact("equipment type","`[name tag]` 1");Exact("attach type","`[sealing]`");Exact("usable job","`[all]`");
+        Exact("equipment type","`[name tag]` 1");
+        string attachType=Regex.Replace(Field("attach type"),@"\s+"," ");
+        if(attachType is not ("`[sealing]`" or "`[trade]`"))
+            throw new InvalidDataException("Name tag resource policy is unsupported: attach type");
+        Exact("usable job","`[all]`");
         Exact("minimum level","1");Exact("rarity","2");Exact("weight","0");Exact("sub type","0");Exact("move wav","`NAME_TOUCH`");
         foreach(string name in new[]{"physical attack","physical defense","magical attack","magical defense"})Exact(name,"3");
         foreach(string name in new[]{"attack speed","cast speed","move speed"})Exact(name,"10");

@@ -41,6 +41,7 @@ public sealed record GmWebGrantRequest(ushort CharacterId, uint TemplateId, uint
     public bool IsGoldOnly => TemplateId == 0 && Count == 0 && Gold > 0 && Weiyang is null;
 }
 public sealed record GmWebGrantBatchRequest(GmWebGrantRequest[] Requests);
+public sealed record GmWebResolveItemsRequest(uint[] Ids);
 
 /// <summary>Loopback-only adapter. Never performs player database writes; all grants use the live owner IPC.</summary>
 public static partial class GmWebCommand
@@ -104,9 +105,14 @@ public static partial class GmWebCommand
             catch (Exception error) when (error is not OperationCanceledException)
             { if (!context.Response.HasStarted) { context.Response.StatusCode = 400; await context.Response.WriteAsJsonAsync(new { error = error.Message }); } }
         });
-        app.MapGet("/", () => Results.File(Path.Combine(AppContext.BaseDirectory, "GmWeb", "index.html"), "text/html; charset=utf-8"));
-        app.MapGet("/s9a1.js", () => Results.File(Path.Combine(AppContext.BaseDirectory, "GmWeb", "s9a1.js"), "text/javascript; charset=utf-8"));
-        app.MapGet("/s9a1.css", () => Results.File(Path.Combine(AppContext.BaseDirectory, "GmWeb", "s9a1.css"), "text/css; charset=utf-8"));
+        static IResult NoCacheFile(HttpContext ctx, string path, string contentType)
+        {
+            ctx.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+            return Results.File(path, contentType);
+        }
+        app.MapGet("/", (HttpContext ctx) => NoCacheFile(ctx, Path.Combine(AppContext.BaseDirectory, "GmWeb", "index.html"), "text/html; charset=utf-8"));
+        app.MapGet("/s9a1.js", (HttpContext ctx) => NoCacheFile(ctx, Path.Combine(AppContext.BaseDirectory, "GmWeb", "s9a1.js"), "text/javascript; charset=utf-8"));
+        app.MapGet("/s9a1.css", (HttpContext ctx) => NoCacheFile(ctx, Path.Combine(AppContext.BaseDirectory, "GmWeb", "s9a1.css"), "text/css; charset=utf-8"));
         foreach (string name in new[] { "style.css", "console.css" })
         {
             string file = Path.Combine(assets, name);
@@ -170,6 +176,29 @@ public static partial class GmWebCommand
                     mailUnsupportedReason = MailUnsupportedReason(row)
                 })
             });
+        });
+        app.MapPost("/api/s9a1/items/resolve", (GmWebResolveItemsRequest req) =>
+        {
+            if (!catalog.Ready) return Results.Json(new { error = catalog.Error ?? "物品索引正在加载" }, statusCode: 503);
+            if (req?.Ids is null || req.Ids.Length is 0 or > 200)
+                return Results.Json(new { error = "单次最多解析 1–200 个物品 ID" }, statusCode: 400);
+            var found = new List<object>(req.Ids.Length);
+            var missing = new List<uint>();
+            foreach (uint id in req.Ids.Distinct())
+            {
+                var row = catalog.FindById(id);
+                if (row is null) { missing.Add(id); continue; }
+                found.Add(new
+                {
+                    row.ItemId, row.Name, row.Kind, row.Tag,
+                    subType = GmWebCatalog.ResolveSubType(row),
+                    stackLimit = GmWebCatalog.ResolveStackLimit(row),
+                    row.Level, row.Rarity, row.Path,
+                    placeholder = GmWebCatalog.IsPlaceholder(row),
+                    mailUnsupportedReason = MailUnsupportedReason(row)
+                });
+            }
+            return Results.Json(new { items = found, missing });
         });
         MapWeiyang(app, catalog, source);
         app.MapPost("/api/s9a1/grant", async (GmWebGrantRequest request, HttpContext context) =>

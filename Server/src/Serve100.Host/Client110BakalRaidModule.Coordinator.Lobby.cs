@@ -2019,12 +2019,12 @@ public static partial class Client110BakalRaidModule
                 }
                 if (n577ListBroadcast is not null)
                     BroadcastNoticeToPeers(CollectOtherBakalChannelPeers(context), Client110BakalRaidPackets.RaidListNoticeOpcode, n577ListBroadcast);
-                bool partySynced = true;
-                if (restoredPartySnap is not null)
-                    partySynced = await PublishPartyRosterIfSafeAsync(restoredPartySnap, context, onlinePeers: null, sequence, token);
                 await TeleportToCampAsync(context, Client110BakalRaidPackets.MainBaseAreaId, sequence, token,
                     onTownNoticeSent: () => MarkEndingCampReturnSent(context));
                 await BroadcastCampVisibilityAsync(context, allMembers, Client110BakalRaidPackets.MainBaseAreaId, sequence, token);
+                bool partySynced = true;
+                if (restoredPartySnap is not null)
+                    partySynced = await PublishPartyRosterIfSafeAsync(restoredPartySnap, context, onlinePeers: null, sequence, token);
                 if (!partySynced && restoredPartySnap is not null && HasAnyOnlineMemberInActiveDungeon(restoredPartySnap, context, onlinePeers: null))
                 {
                     await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, sequence,
@@ -2254,10 +2254,7 @@ public static partial class Client110BakalRaidModule
                                 for (int i = 0; i < snap.Members.Length; i++)
                                 {
                                     var peer = ResolveOnlinePeer(context, onlinePeers: null, snap.Members[i].SessionId)!;
-                                    var acc = peer.Session.Snapshot.Get<LocalAccountSnapshot>();
-                                    var peerState = peer.Session.Snapshot.Get<LocalPartyPeerState>();
-                                    if (acc is null || peerState is null || peerState.Owner != acc.OwnerGuid || peerState.Epoch != acc.Epoch
-                                        || !peerState.Endpoint.Valid || peer.NativePeerKey == 0)
+                                    if (!TryResolveMemberEndpoint(peer, out _, out _))
                                     {
                                         peersReady = false;
                                         break;

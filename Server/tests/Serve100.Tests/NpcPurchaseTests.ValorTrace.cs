@@ -116,4 +116,108 @@ internal static partial class NpcPurchaseTests
         Check.Equal(2u,LocalNpcPurchaseRules.Window(sold.Account.Selected!,week,13,shopLimit,monday).Used);
         Check.Equal(0u,LocalNpcPurchaseRules.Window(sold.Account.Selected!,week,13,shopLimit,thursdayReset).Used);
     }
+
+    private static Task ValorTraceByEventPhaseVariants()
+    {
+        const uint preClearNpc = 100001567;
+        const uint postClearNpc = 100001949;
+        const string material = "[stackable type]\n`[material]` 1\n[attach type]\n`[account]`\n[minimum level]\n1\n[usable job]\n`[all]`\n[/usable job]\n";
+        _ = CommerceTests.FixtureCatalog(prepare:false, change:(texts,indices) =>
+        {
+            var towns = (Dictionary<long,string>)indices["town"];
+            var npcs = (Dictionary<long,string>)indices["npc"];
+            var stackables = (Dictionary<long,string>)indices["stackable"];
+            towns[152] = "town/bakal_raid.twn";
+            texts["town/bakal_raid.twn"] = """
+                [phase shift]
+                [condition]
+                `[by event]` 0
+                [phase Index]
+                0
+                [/phase shift]
+                [phase shift]
+                [condition]
+                `[by event]` 1
+                [phase Index]
+                1
+                [/phase shift]
+                [area]
+                1 `waitroom.map`
+                [phase]
+                `waitroom.map`
+                `waitroom_clear.map`
+                [/phase]
+                [permission]
+                [need level]
+                110
+                [/permission]
+                [/area]
+                [area]
+                2 `camp1.map`
+                [phase]
+                `camp1.map`
+                `camp1_clear.map`
+                [/phase]
+                [permission]
+                [need level]
+                110
+                [/permission]
+                [/area]
+                """;
+            texts["map/waitroom.map"] = $"[NPC]\n{preClearNpc} `[left]` 100 100 0\n[/NPC]\n";
+            texts["map/waitroom_clear.map"] = $"[NPC]\n{postClearNpc} `[left]` 100 100 0\n[/NPC]\n";
+            texts["map/camp1.map"] = "[NPC]\n[/NPC]\n";
+            texts["map/camp1_clear.map"] = $"[NPC]\n{postClearNpc} `[left]` 100 100 0\n[/NPC]\n";
+            npcs[preClearNpc] = "npc/bakal_pre.npc";
+            npcs[postClearNpc] = "npc/bakal_post.npc";
+            texts["npc/bakal_pre.npc"] = "[role]\n`[item shop]` 2 `[limit trading system]` 0\n[/role]\n";
+            texts["npc/bakal_post.npc"] = "[role]\n`[item shop]` 2 `[limit trading system]` 0\n[/role]\n";
+            texts["itemshop/local.shp"] = $"[NPC]\n{preClearNpc}\n[type]\n`[etc shop]`\n[sell info]\n[item list]\n13\n[/item list]\n[/sell info]\n";
+            texts["stackable/local.stk"] = material + "[weekly delete item]\n4\n";
+            texts["stackable/medal.stk"] = material + "[need material]\n10 1\n[/need material]\n";
+            texts["stackable/goods.stk"] = material + "[need material]\n12 2\n[/need material]\n[purchase limit]\n`account` `weekly` 2\n[/purchase limit]\n";
+            stackables[12] = "stackable/medal.stk";
+            stackables[13] = "stackable/goods.stk";
+            texts["etc/limittradingsystem.cos"] = $"""
+                [limit trading system]
+                    [trader]
+                        [no] 1
+                        [npc index list] {preClearNpc} {postClearNpc}
+                        [tradable item list]
+                            [item]
+                                [trade item] 10
+                                [trade target item] 12
+                                [selling price] 75000
+                                [shop index] 2
+                                [icon img index] 44
+                            [/item]
+                        [/tradable item list]
+                        [weekly character tradable count] -1
+                        [weekly total item tradable count] 180
+                        [weekly total gold tradable count] 60
+                    [/trader]
+                [/limit trading system]
+                """;
+            var client110 = LocalCommerceCatalog.Parse(texts, indices, ResourceBudgetPolicy.Client110);
+            client110.Prepare();
+            var lobby = new LocalCharacter(1,0,"bakal",0,110,0,1,new(ImmutableDictionary<string,long>.Empty),152,1,0,0,0,0,"");
+            var camp = lobby with { Area = 2 };
+            Check.Equal(12u, client110.ResolveNpc(lobby, preClearNpc, uint.MaxValue, 12).TemplateId);
+            Check.Equal(12u, client110.ResolveNpc(lobby, postClearNpc, uint.MaxValue, 12).TemplateId);
+            Check.Equal(13u, client110.ResolveNpc(lobby, preClearNpc, 2, 13).TemplateId);
+            client110.RequireNpc(lobby, preClearNpc);
+            client110.RequireNpc(lobby, postClearNpc);
+            Check.Equal(12u, client110.ResolveNpc(camp, postClearNpc, uint.MaxValue, 12).TemplateId);
+            client110.RequireNpc(camp, postClearNpc);
+            Check.Throws<InvalidDataException>(() => client110.ResolveNpc(camp, preClearNpc, uint.MaxValue, 12));
+            Check.Throws<InvalidDataException>(() => client110.RequireNpc(camp, preClearNpc));
+
+            // 100 级契约保持保守交集：互斥 [by event] 变体仍拒绝。
+            var client100 = LocalCommerceCatalog.Parse(texts, indices);
+            client100.Prepare();
+            Check.Throws<InvalidDataException>(() => client100.RequireNpc(lobby, preClearNpc));
+            Check.Throws<InvalidDataException>(() => client100.RequireNpc(camp, postClearNpc));
+        });
+        return Task.CompletedTask;
+    }
 }

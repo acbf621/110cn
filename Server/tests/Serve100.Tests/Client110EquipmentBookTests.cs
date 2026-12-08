@@ -818,13 +818,25 @@ public static class Client110EquipmentBookTests
             catalog, 1_700_000_000, 9);
         Check.Equal(rerollPlan.Result.CandidateOption2, LocalItemRules.All(applyPlan.Assets).Single(r => r.Slot == craftedSlot).Raw119[0x74]);
 
-        // 5) C1903 自动连洗 + 验证 7B/9B ACK
+        // 5) C1903 龙焰晶体洗练（经 0x9f4 排除词条，单次扣 1 晶体，不直接覆写武器 Raw119，由 ACK2091 展示并经 C2092 确认应用）
+        var beforeAutoAssets = applyPlan.Assets with { Revision = account.Selected!.Revision };
+        byte beforeAutoOpt2 = LocalItemRules.All(beforeAutoAssets).Single(r => r.Slot == craftedSlot).Raw119[0x74];
+        uint beforeCubeCount = LocalItemRules.All(beforeAutoAssets).Single(r => r.Slot == 125).Count;
         var autoPlan = LocalClient110GrowthRules.Plan(
-            account, applyPlan.Assets with { Revision = account.Selected!.Revision },
+            account, beforeAutoAssets,
             new LocalClient110BakalWeaponAutoRollCommand(6, 1, 2, craftedSlot, 0, CubeSlot: 125, [120u]),
             catalog, 1_700_000_000, 123);
-        Check.Equal((byte)120, LocalItemRules.All(autoPlan.Assets).Single(r => r.Slot == craftedSlot).Raw119[0x74]);
-        Check.Equal(7, Client110EquipmentBookPackets.BakalWeaponAutoRollAccepted7(1, 2, 120).Length);
+        Check.Equal(beforeCubeCount - 1u, LocalItemRules.All(autoPlan.Assets).Single(r => r.Slot == 125).Count);
+        Check.Equal(beforeAutoOpt2, LocalItemRules.All(autoPlan.Assets).Single(r => r.Slot == craftedSlot).Raw119[0x74]);
+        Check.True(autoPlan.Result.CandidateOption2 != 120 && autoPlan.Result.CandidateOption2 != beforeAutoOpt2,
+            $"C1903 rolled option {autoPlan.Result.CandidateOption2} must exclude 120 and current {beforeAutoOpt2}");
+        var applyAfterAuto = LocalClient110GrowthRules.Plan(
+            account, autoPlan.Assets with { Revision = account.Selected!.Revision },
+            new LocalClient110BakalWeaponFlameApplyCommand(7, craftedSlot, 101001067u, ApplyNewOption: 1,
+                autoPlan.Result.CandidateOption0, autoPlan.Result.CandidateOption1, autoPlan.Result.CandidateOption2),
+            catalog, 1_700_000_000, 123);
+        Check.Equal(autoPlan.Result.CandidateOption2, LocalItemRules.All(applyAfterAuto.Assets).Single(r => r.Slot == craftedSlot).Raw119[0x74]);
+        Check.Equal(7, Client110EquipmentBookPackets.BakalWeaponAutoRollAccepted7(1, 2, autoPlan.Result.CandidateOption2).Length);
         Check.Equal(9, Client110EquipmentBookPackets.BakalWeaponAutoRollRejected9(22, 1, 2).Length);
         return Task.CompletedTask;
     }

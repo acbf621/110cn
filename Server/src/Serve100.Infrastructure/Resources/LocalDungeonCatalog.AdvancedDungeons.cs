@@ -80,6 +80,8 @@ public sealed partial class LocalDungeonCatalog
     {
         // 解析 etc/hellparty.etc 中均衡仲裁者深渊柱所需怪物组（Phase1 领主 239..242 + Phase2 掉落天平假人 236）。
         var arbitratorHellGroups = ParseArbitratorHellGroups(monsters, scriptBudget);
+        // 解析 etc/freepassitem.etc 中均衡仲裁者与风暴逆鳞（普通）的全量官方通行证与免疲劳/无限制标记。
+        var abyssFreePasses = LoadClient110AbyssFreePasses(scriptBudget);
         IReadOnlyDictionary<uint, ImmutableArray<uint?>> specialFame = ImmutableDictionary<uint, ImmutableArray<uint?>>.Empty;
         try
         {
@@ -114,7 +116,7 @@ public sealed partial class LocalDungeonCatalog
             {
                 if (!parsedCache.TryGetValue(id, out var bound))
                 {
-                    bound = TryParseAdvancedDungeon(id, dungeons, maps, monsters, objectTypes, scriptBudget, mazeIndex: 0, arbitratorHellGroups);
+                    bound = TryParseAdvancedDungeon(id, dungeons, maps, monsters, objectTypes, scriptBudget, mazeIndex: 0, arbitratorHellGroups, abyssFreePasses);
                     if (bound is not null)
                         bound = BindSpecialGuideDungeon(bound, specialFame);
                     parsedCache[id] = bound;
@@ -130,7 +132,7 @@ public sealed partial class LocalDungeonCatalog
 
         // 代号：盖波加 F4 (100003325) PVF 配置 [difficulty maze] 0 0 0 1 1：
         // 1~3 阶段 (difficulty 0..2) 走 Maze 0 (1x2 吉赛尔·罗根)，4 阶段 (difficulty 3..4) 走 Maze 1 (4x2 盖波加四面本体)。
-        var gaeBolgF4Phase4 = TryParseAdvancedDungeon(GaeBolgF4DungeonId, dungeons, maps, monsters, objectTypes, scriptBudget, mazeIndex: 1, arbitratorHellGroups);
+        var gaeBolgF4Phase4 = TryParseAdvancedDungeon(GaeBolgF4DungeonId, dungeons, maps, monsters, objectTypes, scriptBudget, mazeIndex: 1, arbitratorHellGroups, abyssFreePasses);
 
         // 均衡仲裁者 (100003305) 原生配置 4 个随机迷宫（Maze 0..3 -> 地图 100008762..100008765，对应 4 位仲裁者领主）。
         var arbitratorBuilder = ImmutableArray.CreateBuilder<LocalDungeonDefinition>(4);
@@ -138,7 +140,7 @@ public sealed partial class LocalDungeonCatalog
             arbitratorBuilder.Add(arbMaze0);
         for (int maze = 1; maze < 4; maze++)
         {
-            var variant = TryParseAdvancedDungeon(ArbitratorDungeonId, dungeons, maps, monsters, objectTypes, scriptBudget, mazeIndex: maze, arbitratorHellGroups);
+            var variant = TryParseAdvancedDungeon(ArbitratorDungeonId, dungeons, maps, monsters, objectTypes, scriptBudget, mazeIndex: maze, arbitratorHellGroups, abyssFreePasses);
             if (variant is not null)
                 arbitratorBuilder.Add(BindSpecialGuideDungeon(variant, specialFame));
         }
@@ -333,7 +335,8 @@ public sealed partial class LocalDungeonCatalog
         LocalMonsterObjectTypes objectTypes,
         int scriptBudget,
         int mazeIndex = 0,
-        IReadOnlyDictionary<int, (uint Code, byte Type)[]>? arbitratorHellGroups = null)
+        IReadOnlyDictionary<int, (uint Code, byte Type)[]>? arbitratorHellGroups = null,
+        Client110AbyssFreePasses? abyssFreePasses = null)
     {
         if (!dungeons.Entries.TryGetValue(id, out var dgnPath))
             return null;
@@ -363,7 +366,7 @@ public sealed partial class LocalDungeonCatalog
             if (id == ArbitratorDungeonId && arbitratorHellGroups is { Count: > 0 })
                 parsed = AttachArbitratorHellParty(parsed, ReadMap, arbitratorHellGroups);
 
-            var materialEntryCost = ResolveClient110MaterialEntryCost(id, dgnText);
+            var materialEntryCost = ResolveClient110MaterialEntryCost(id, dgnText, abyssFreePasses);
             bool specialGuideDungeon = GuideDifficultyRoutes(id) is not null || id == ArbitratorDungeonId;
             ushort entryFatigueCost = StormWrathWeeklyRoutes.Contains(id)
                 ? checked((ushort)Scalar(dgnText, "use fatigue only first enter", 30))
@@ -401,15 +404,176 @@ public sealed partial class LocalDungeonCatalog
         }
     }
 
-    private static readonly ImmutableArray<uint> ArbitratorFreePassItemIds = [10348515u, 10349313u];
-    private static readonly ImmutableArray<uint> ArbitratorAlternateMaterialItemIds = [10345005u, 10345006u];
-    private static readonly ImmutableArray<uint> StormWrathNormalFreePassItemIds = [10348513u, 10348584u, 10348585u, 10348586u, 10348587u];
-    private static readonly ImmutableArray<uint> StormWrathNormalAlternateMaterialItemIds = [10334795u];
+    private sealed record Client110AbyssFreePasses(
+        ImmutableArray<uint> ArbitratorFreePassItemIds,
+        ImmutableArray<uint> ArbitratorFreeFatiguePassItemIds,
+        ImmutableArray<uint> ArbitratorReusableFreePassItemIds,
+        ImmutableArray<uint> StormWrathFreePassItemIds,
+        ImmutableArray<uint> StormWrathFreeFatiguePassItemIds,
+        ImmutableArray<uint> StormWrathReusableFreePassItemIds);
+
+    // 默认兜底表（与 110CN Script.pvf etc/freepassitem.etc 保持一致；运行时优先直接从 PVF 动态解析）
+    private static readonly ImmutableArray<uint> DefaultArbitratorFreeFatiguePassItemIds =
+        [10350579u, 10350427u, 10351813u, 10351817u];
+    private static readonly ImmutableArray<uint> DefaultArbitratorFreePassItemIds =
+    [
+        // 不可交易优先，其次账号绑定
+        10345205u, 490033880u, 10351839u, 10349313u,
+        10350579u, 10350427u, 10351813u, 10351817u,
+        490034097u, 10348515u, 490033517u, 490033817u, 10349979u, 10343901u
+    ];
+    private static readonly ImmutableArray<uint> ArbitratorEventMistItemIds =
+        [490033194u, 490033195u, 490033196u, 490033197u, 490033198u, 490033199u, 490033200u, 490033679u];
+    private static readonly ImmutableArray<uint> ArbitratorFallbackMistItemIds = [10345005u, 10345006u];
+
+    private static readonly ImmutableArray<uint> DefaultStormWrathReusableFreePassItemIds = [10338768u, 10338767u, 490032019u];
+    private static readonly ImmutableArray<uint> DefaultStormWrathFreeFatiguePassItemIds = [10338768u, 10338766u, 10342779u];
+    private static readonly ImmutableArray<uint> ExtraStormWrathEventPassItemIds =
+    [
+        490028440u, // trade
+        490028233u, 490028329u, 490028485u, 490028551u, 490028584u,
+        490028734u, 490028738u, 490029402u, 490029451u, 490031535u,
+        490712211u, 490712657u, 490713274u, 490713606u
+    ];
+    private static readonly ImmutableArray<uint> DefaultStormWrathFreePassItemIds =
+    [
+        // 不可交易优先，其次账号绑定
+        10342779u, 10348585u, 10351805u, 10342773u, 10340346u, 10348584u, 10348586u, 490028440u,
+        10338766u, 10338765u, 10348513u, 10350651u, 10349383u, 10339617u, 10339847u,
+        490028680u, 490033184u, 10342933u, 10348587u,
+        490028233u, 490028329u, 490028485u, 490028551u, 490028584u,
+        490028734u, 490028738u, 490029402u, 490029451u, 490031535u,
+        490712211u, 490712657u, 490713274u, 490713606u
+    ];
+    private static readonly ImmutableArray<uint> StormWrathNormalAlternateMaterialItemIds =
+        [10334796u, 10334797u, 10334798u, 490028413u, 10334795u];
+
+    private Client110AbyssFreePasses LoadClient110AbyssFreePasses(int scriptBudget)
+    {
+        try
+        {
+            string table = resources.ReadText("etc/freepassitem.etc", scriptBudget);
+            var stackables = resources.ReadIndex("stackable", resources.BudgetPolicy.MaxListBytes);
+            var attachRankCache = new Dictionary<uint, int>();
+
+            int AttachRank(uint itemId)
+            {
+                if (attachRankCache.TryGetValue(itemId, out int cached))
+                    return cached;
+                int rank = 1; // 默认按账绑处理
+                if (stackables.Entries.TryGetValue(itemId, out string? path))
+                {
+                    try
+                    {
+                        string text = resources.ReadText(path, scriptBudget);
+                        string attach = Section(text, "attach type", optional: true).Trim();
+                        rank = attach switch
+                        {
+                            "`[trade]`" or "`[trade delete]`" => 0, // 不可交易角色绑定最优先
+                            "`[account]`" => 1,                      // 账号绑定次之
+                            _ => 2                                   // 可交易最后
+                        };
+                    }
+                    catch
+                    {
+                        // 忽略单条损坏脚本
+                    }
+                }
+                attachRankCache[itemId] = rank;
+                return rank;
+            }
+
+            (ImmutableArray<uint> Consumable, ImmutableArray<uint> FreeFatigue, ImmutableArray<uint> Reusable) ParseTriples(
+                string normalTag, string freeFatigueTag, IEnumerable<uint> extraConsumables, IEnumerable<uint> extraReusables)
+            {
+                var consumable = new List<uint>();
+                var freeFatigue = new List<uint>();
+                var reusable = new List<uint>();
+                var seenConsumable = new HashSet<uint>();
+                var seenFreeFatigue = new HashSet<uint>();
+                var seenReusable = new HashSet<uint>();
+
+                void AddSection(string tag, bool isFreeFatigue)
+                {
+                    string body = Section(table, tag, optional: true);
+                    if (string.IsNullOrWhiteSpace(body))
+                        return;
+                    long[] nums = Numbers(body);
+                    for (int i = 0; i + 2 < nums.Length; i += 3)
+                    {
+                        if (nums[i] is <= 0 or >= uint.MaxValue)
+                            continue;
+                        uint id = (uint)nums[i];
+                        bool isReusable = nums[i + 2] == 0;
+                        if (isFreeFatigue && seenFreeFatigue.Add(id))
+                            freeFatigue.Add(id);
+                        if (isReusable)
+                        {
+                            if (seenReusable.Add(id))
+                                reusable.Add(id);
+                        }
+                        else if (seenConsumable.Add(id))
+                        {
+                            consumable.Add(id);
+                        }
+                    }
+                }
+
+                // 免疲劳段与普通段合并解析，消耗型按“不可交易 > 账号绑定 > 可交易”重排并保留原序。
+                AddSection(freeFatigueTag, isFreeFatigue: true);
+                AddSection(normalTag, isFreeFatigue: false);
+                foreach (uint id in extraReusables)
+                    if (stackables.Entries.ContainsKey(id) && seenReusable.Add(id))
+                        reusable.Add(id);
+                foreach (uint id in extraConsumables)
+                    if (stackables.Entries.ContainsKey(id) && seenConsumable.Add(id))
+                        consumable.Add(id);
+
+                var orderedConsumable = consumable
+                    .Select((id, idx) => (Id: id, Rank: AttachRank(id), Index: idx))
+                    .OrderBy(x => x.Rank)
+                    .ThenBy(x => x.Index)
+                    .Select(x => x.Id)
+                    .ToImmutableArray();
+                var orderedReusable = reusable
+                    .Select((id, idx) => (Id: id, FreeRank: seenFreeFatigue.Contains(id) ? 0 : 1, Rank: AttachRank(id), Index: idx))
+                    .OrderBy(x => x.FreeRank)
+                    .ThenBy(x => x.Rank)
+                    .ThenBy(x => x.Index)
+                    .Select(x => x.Id)
+                    .ToImmutableArray();
+                return (orderedConsumable, freeFatigue.ToImmutableArray(), orderedReusable);
+            }
+
+            var arb = ParseTriples("arbitrator freepass item", "fatigue free arbitrator freepass item", [], []);
+            var storm = ParseTriples("outrage of storm freepass item", "fatigue free outrage of storm freepass item",
+                ExtraStormWrathEventPassItemIds, [490032019u]);
+
+            return new Client110AbyssFreePasses(
+                ArbitratorFreePassItemIds: arb.Consumable.IsEmpty ? DefaultArbitratorFreePassItemIds : arb.Consumable,
+                ArbitratorFreeFatiguePassItemIds: arb.FreeFatigue.IsEmpty ? DefaultArbitratorFreeFatiguePassItemIds : arb.FreeFatigue,
+                ArbitratorReusableFreePassItemIds: arb.Reusable,
+                StormWrathFreePassItemIds: storm.Consumable.IsEmpty ? DefaultStormWrathFreePassItemIds : storm.Consumable,
+                StormWrathFreeFatiguePassItemIds: storm.FreeFatigue.IsEmpty ? DefaultStormWrathFreeFatiguePassItemIds : storm.FreeFatigue,
+                StormWrathReusableFreePassItemIds: storm.Reusable.IsEmpty ? DefaultStormWrathReusableFreePassItemIds : storm.Reusable);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException)
+        {
+            return new Client110AbyssFreePasses(
+                DefaultArbitratorFreePassItemIds,
+                DefaultArbitratorFreeFatiguePassItemIds,
+                default,
+                DefaultStormWrathFreePassItemIds,
+                DefaultStormWrathFreeFatiguePassItemIds,
+                DefaultStormWrathReusableFreePassItemIds);
+        }
+    }
 
     /// <summary>
     /// 解析均衡仲裁者和风暴逆鳞（普通）的入场材料或通行证。
     /// </summary>
-    private static LocalMaterialEntryCost? ResolveClient110MaterialEntryCost(uint dungeonId, string dgnText)
+    private static LocalMaterialEntryCost? ResolveClient110MaterialEntryCost(
+        uint dungeonId, string dgnText, Client110AbyssFreePasses? abyssFreePasses = null)
     {
         if (dungeonId == ArbitratorDungeonId)
         {
@@ -418,12 +582,17 @@ public sealed partial class LocalDungeonCatalog
             if (nums.Length >= 2 && nums[0] == -5 && nums[1] is > 0 and <= 9999)
                 count = (uint)nums[1];
             return new LocalMaterialEntryCost(
-                MaterialItemId: 10345004u, // 雾核
+                MaterialItemId: 10345004u, // 雾核（不可交易角色绑定）
                 MaterialCount: count,
                 MaterialName: "雾核",
                 DungeonName: "均衡仲裁者",
-                FreePassItemIds: ArbitratorFreePassItemIds,
-                AlternateMaterialItemIds: ArbitratorAlternateMaterialItemIds);
+                FreePassItemIds: abyssFreePasses?.ArbitratorFreePassItemIds ?? DefaultArbitratorFreePassItemIds,
+                AlternateMaterialItemIds: ArbitratorEventMistItemIds)
+            {
+                ReusableFreePassItemIds = abyssFreePasses?.ArbitratorReusableFreePassItemIds ?? default,
+                FreeFatiguePassItemIds = abyssFreePasses?.ArbitratorFreeFatiguePassItemIds ?? DefaultArbitratorFreeFatiguePassItemIds,
+                FallbackMaterialItemIds = ArbitratorFallbackMistItemIds // 账绑浓缩雾核 -> 可交易无瑕雾核（仅当普通雾核不足时兜底）
+            };
         }
         if (StormWrathNormalRoutes.Contains(dungeonId))
         {
@@ -432,12 +601,16 @@ public sealed partial class LocalDungeonCatalog
             if (nums.Length >= 2 && nums[0] == -4 && nums[1] is > 0 and <= 9999)
                 count = (uint)nums[1];
             return new LocalMaterialEntryCost(
-                MaterialItemId: 10327283u, // 金绿柱石（可交易/账绑）
+                MaterialItemId: 10327283u, // 金绿柱石（账号绑定）
                 MaterialCount: count,
                 MaterialName: "金绿柱石",
                 DungeonName: "风暴逆鳞（普通）",
-                FreePassItemIds: StormWrathNormalFreePassItemIds,
-                AlternateMaterialItemIds: StormWrathNormalAlternateMaterialItemIds);
+                FreePassItemIds: abyssFreePasses?.StormWrathFreePassItemIds ?? DefaultStormWrathFreePassItemIds,
+                AlternateMaterialItemIds: StormWrathNormalAlternateMaterialItemIds) // [活动]金绿柱石 -> [无法交易]金绿柱石
+            {
+                ReusableFreePassItemIds = abyssFreePasses?.StormWrathReusableFreePassItemIds ?? DefaultStormWrathReusableFreePassItemIds,
+                FreeFatiguePassItemIds = abyssFreePasses?.StormWrathFreeFatiguePassItemIds ?? DefaultStormWrathFreeFatiguePassItemIds
+            };
         }
         return null;
     }

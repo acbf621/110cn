@@ -2,13 +2,13 @@ using System.Collections.Immutable;
 
 namespace Serve100.Game;
 
-public sealed record LocalBattlePassClaimCommand(LocalBattlePassClaim Request):SessionCommand;
+public sealed record LocalBattlePassClaimCommand(LocalBattlePassClaim Request,bool AllowMailFallback=false):SessionCommand;
 public sealed record LocalBattlePassSocialReadCommand(bool QueryOnly=false):SessionCommand;
 public sealed record LocalBattlePassMissionRefreshCommand(bool CountLogin=false):SessionCommand;
 public sealed record LocalBattlePassMissionClaimCommand(LocalBattlePassMissionGroup Group,int MissionId):SessionCommand;
 public sealed record LocalBattlePassMissionClaimAllCommand:SessionCommand;
 public sealed record LocalBattlePassShopVisitCommand:SessionCommand;
-public sealed record LocalBattlePassOutcome(string Status,LocalAccountSnapshot Account,LocalAssetsSnapshot? Assets,string? Reason=null):IModuleOutcome
+public sealed record LocalBattlePassOutcome(string Status,LocalAccountSnapshot Account,LocalAssetsSnapshot? Assets,string? Reason=null,bool MailDelivered=false):IModuleOutcome
 {
     public ImmutableArray<IModuleState> StateChanges=>(Status is "Claimed" or "MissionsRefreshed" or "MissionClaimed" or "ShopVisited")&&Assets is not null?[Account,Assets]:[];
 }
@@ -49,6 +49,8 @@ public sealed partial class LocalBattlePassExecutor(ILocalAssetsStore store,Loca
             }
             var now=(clock??(()=>DateTimeOffset.UtcNow))();LocalAssetsSnapshot planned;string status;
             IPreparedLocalAssetsWrite write;
+            LocalCharacter plannedCharacter=account.Selected!;
+            bool mailDelivered=false;
             if(command is LocalBattlePassMissionRefreshCommand refresh)
             {
                 var plan=LocalBattlePassMissionRules.PlanRefresh(account,assets,definition,now,refresh.CountLogin);
@@ -78,14 +80,16 @@ public sealed partial class LocalBattlePassExecutor(ILocalAssetsStore store,Loca
             else
             {
                 var claim=(LocalBattlePassClaimCommand)command;
-                var plan=LocalBattlePassRules.Claim(account,assets,claim.Request,definition,templates,now,townScene);
+                var plan=LocalBattlePassRules.Claim(account,assets,claim.Request,definition,templates,now,townScene,claim.AllowMailFallback);
                 planned=plan.Assets;status="Claimed";
+                plannedCharacter=plan.Character??account.Selected!;
+                mailDelivered=plan.MailDelivered;
                 write=await store.PrepareBattlePassClaimAsync(account,assets,plan,templates,token);
             }
             try
             {
-                LocalPreparedGameplayProof.Validate(write,account,assets,account.Selected!,planned);
-                var success=new CommandEffect("LocalBattlePass",new LocalBattlePassOutcome(status,write.ProposedAccount,write.ProposedAssets));
+                LocalPreparedGameplayProof.Validate(write,account,assets,plannedCharacter,planned);
+                var success=new CommandEffect("LocalBattlePass",new LocalBattlePassOutcome(status,write.ProposedAccount,write.ProposedAssets,MailDelivered:mailDelivered));
                 return new("LocalBattlePass",Prepared:new LocalDungeonPreparedEffect(write,success,Reject("PersistenceFailure","Commit rolled back")));
             }
             catch{write.Dispose();throw;}

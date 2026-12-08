@@ -766,8 +766,13 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         var source = new AreaKey(from.Town, from.Area); var target = new AreaKey(to.Town, to.Area);
         bool sourceOk = Position(snapshot, source, level, from.X, from.Y, character, relaxedQuestGates)
             || PositionInOccupiedOffQuestArea(snapshot, source, level, from.X, from.Y, character, relaxedQuestGates);
-        if (source == target || from.Direction > 7 || to.Direction > 7 || !sourceOk
+        if (from.Direction > 7 || to.Direction > 7 || !sourceOk
             || !Position(snapshot, target, level, to.X, to.Y, character, relaxedQuestGates)) return null;
+        if (source == target)
+        {
+            // 110CN 多阶段城镇（如 166/1、182/1、140/2、139/0）切阶段或退图后会发同区 C36 刷新坐标。
+            return relaxedQuestGates ? to : null;
+        }
         if (source == Home)
         {
             if (target == MarriageRoom && snapshot.Maps[snapshot.Areas[Home].Path].HasMarriageRoomDoor
@@ -778,13 +783,23 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         bool road = target == Home && IsReturnDistrict(source)
             ? StreetPoint(snapshot, snapshot.Areas[source], level, character, from.X, from.Y, relaxedQuestGates) is not null
             : Road(snapshot, source, target, level, character, relaxedQuestGates);
-        return road || AirshipRoomReturn(snapshot, source, to, character, relaxedQuestGates) || MenuTransport(snapshot,source,to,character,relaxedQuestGates) ? to : null;
+        bool wahrheitReturn = relaxedQuestGates && target == new AreaKey(139, 0) && level >= 110;
+        return road || wahrheitReturn || AirshipRoomReturn(snapshot, source, to, character, relaxedQuestGates) || MenuTransport(snapshot,source,to,character,relaxedQuestGates) ? to : null;
     }
-    private static bool Road(Snapshot snapshot, AreaKey source, AreaKey target, byte level, LocalCharacter? character, bool relaxedQuestGates = false) =>
-        snapshot.Areas.TryGetValue(source, out var area) && snapshot.Areas.ContainsKey(target)
-        && (PhaseExempt(source) || !snapshot.Phases[source.Town].Any(rule => rule.Kind is not ("completed quest" or "by event" or "depend townarea event")))
-        && EffectiveMaps(snapshot, area, character).All(path => snapshot.Maps.TryGetValue(path, out var map)
-            && map.Routes.TryGetValue(target, out var permission) && permission.Allows(level, character, relaxedQuestGates));
+    private static bool Road(Snapshot snapshot, AreaKey source, AreaKey target, byte level, LocalCharacter? character, bool relaxedQuestGates = false)
+    {
+        if (!snapshot.Areas.TryGetValue(source, out var area) || !snapshot.Areas.ContainsKey(target)) return false;
+        if (!PhaseExempt(source) && snapshot.Phases[source.Town].Any(rule => rule.Kind is not ("completed quest" or "by event" or "depend townarea event"))) return false;
+        if (EffectiveMaps(snapshot, area, character).All(path => snapshot.Maps.TryGetValue(path, out var map)
+            && map.Routes.TryGetValue(target, out var permission) && permission.Allows(level, character, relaxedQuestGates)))
+            return true;
+        if (relaxedQuestGates && !area.Phases.IsEmpty)
+        {
+            return area.Phases.Prepend(area.Path).Any(path => snapshot.Maps.TryGetValue(path, out var map)
+                && map.Routes.TryGetValue(target, out var permission) && permission.Allows(level, character, relaxedQuestGates));
+        }
+        return false;
+    }
     private static IEnumerable<string> EffectiveMaps(Snapshot snapshot, Area area, LocalCharacter? character,
         bool includeEventVariants = true)
     {

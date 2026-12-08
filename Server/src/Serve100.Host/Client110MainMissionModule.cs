@@ -155,6 +155,8 @@ internal static class Client110MainMissionModule
             }
             await SendProjectionAsync(packet, context, catalog, outcome,
                 operation == Client110MainMissionOperation.Reroll ? request.Target : -1, true, token);
+            if (outcome.MailDelivered)
+                await Client110AttendanceEventsModule.TrySendMailAlarmAsync(context, packet.Sequence, token);
             if (returnCatalog is not null && operation is Client110MainMissionOperation.DailyClaim or Client110MainMissionOperation.WeeklyClaim)
                 await Client110ReturnModule.ProjectAsync(packet, context, returnCatalog, token);
             return new("Client110MainMissionApplied");

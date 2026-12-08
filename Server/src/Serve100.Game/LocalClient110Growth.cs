@@ -1660,7 +1660,7 @@ public sealed class LocalClient110GrowthExecutor(
             {
                 LocalPreparedGameplayProof.Validate(write, account, before, plan.Character, plan.Assets);
                 LocalBakalPendingRoll? nextPending = null;
-                if (command is LocalClient110BakalWeaponFlameRollCommand)
+                if (command is LocalClient110BakalWeaponFlameRollCommand or LocalClient110BakalWeaponAutoRollCommand)
                 {
                     var weaponRow = LocalItemRules.All(plan.Assets)
                         .FirstOrDefault(r => r.Location == plan.Result.ResultList && r.Slot == plan.Result.ResultSlot);

@@ -91,7 +91,7 @@ public static partial class Client110MallGiftModule
                 var trimmed = Client110MallGiftPackets.TrimFixedC2SPadding(Client110MallGiftPackets.BattlePassRewardOpcode, packet.Body, 19);
                 var input = LocalBattlePassPackets.ReadClaim(trimmed);
                 var effect = await context.Session.SubmitAsync(
-                    new LocalBattlePassClaimCommand(new LocalBattlePassClaim(input.Action, input.Tier, input.Level)), token);
+                    new LocalBattlePassClaimCommand(new LocalBattlePassClaim(input.Action, input.Tier, input.Level), AllowMailFallback: true), token);
                 outcome = effect.Outcome as LocalBattlePassOutcome
                     ?? throw new ProtocolException("Battle Pass reward owner omitted outcome");
             }
@@ -138,6 +138,9 @@ public static partial class Client110MallGiftModule
 
             if (battlePass?.Invoke() is { } passDefinition)
                 await ProjectBattlePass110Async(context, packet.Sequence, outcome.Account, passDefinition, token);
+
+            if (outcome.Status == "Claimed" && outcome.MailDelivered)
+                await Client110AttendanceEventsModule.TrySendMailAlarmAsync(context, packet.Sequence, token);
 
             _ = clock;
             await context.RecordResultAsync("Client110BattlePass" + outcome.Status, outcome.Reason);

@@ -537,11 +537,13 @@ function Get-BuildIdentity{
         if($identity.RecordedHostSHA256){$identity.HostHashMatches=$identity.ActualHostSHA256 -eq $identity.RecordedHostSHA256}
     }catch{$identity.Errors+=('Host identity: '+$_.Exception.Message)}
     try{
-        $commit=& git -C $bundleProjectRoot rev-parse HEAD 2>$null
-        if($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$'){throw 'Current source commit unavailable.'}
-        $identity.CurrentSourceCommit=[string]$commit
-        $dirty=& git -C $bundleProjectRoot status --porcelain --untracked-files=no 2>$null
-        if($LASTEXITCODE -ne 0){throw 'Source worktree status unavailable.'};$identity.CurrentSourceDirty=@($dirty).Count -gt 0
+        if((Test-Path -LiteralPath (Join-Path $bundleProjectRoot '.git')) -and (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)){
+            $commit=& git -C $bundleProjectRoot rev-parse HEAD 2>$null
+            if($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$'){throw 'Current source commit unavailable.'}
+            $identity.CurrentSourceCommit=[string]$commit
+            $dirty=& git -C $bundleProjectRoot status --porcelain --untracked-files=no 2>$null
+            if($LASTEXITCODE -ne 0){throw 'Source worktree status unavailable.'};$identity.CurrentSourceDirty=@($dirty).Count -gt 0
+        }
     }catch{$identity.Errors+=('Source identity: '+$_.Exception.Message)}
     return $identity
 }

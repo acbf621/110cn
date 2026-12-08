@@ -49,7 +49,7 @@
     <div class="s9-side-section">
       <div class="s9-side-head">
         <p class="nav-caption">批量发放目标</p>
-        <span id="selection-count" class="s9-sel-stat" role="status">已选 0 / 100 角色 · 0 账号</span>
+        <span id="selection-count" class="s9-sel-stat" role="status">已选 0 角色 · 0 账号</span>
       </div>
       <input id="character-filter" type="search" placeholder="筛选角色名 / 账号 / ID / 职业" aria-label="筛选角色">
       <div class="s9-side-controls">
@@ -61,7 +61,7 @@
       </div>
     </div>
 
-    <div id="characters" class="s9-characters" role="group" aria-label="选择角色，最多 100 个">正在读取角色…</div>
+    <div id="characters" class="s9-characters" role="group" aria-label="选择角色（自动分批并发发送）">正在读取角色…</div>
     <p class="hint s9-side-tip">勾选复选框用于批量发邮 / 充点券 / 跳主线；点击角色名聚焦单角色，双击直接检视资产。</p>
 
     <details class="s9-meta-details">
@@ -151,7 +151,7 @@
         <div class="s9-card-head compact">
           <div>
             <h2>批量待发物品清单 <span id="cart-count" class="s9-pill small">共 0 种物品</span></h2>
-            <p id="cart-extra-hint" class="hint">可从下方连续添加多种装备或材料，一次性并发发送给所有已勾选角色。</p>
+            <p id="cart-extra-hint" class="hint">可从下方连续添加多种装备或材料（装备支持 1–20 件），一次性并发发送给所有已勾选角色。</p>
           </div>
           <div class="s9-btn-row">
             <button id="cart-send" type="button" class="s9-btn-primary" disabled>一键并发批量发放</button>
@@ -161,6 +161,22 @@
         <div id="cart-items" class="s9-cart-items"></div>
       </section>
 
+      <details id="quick-paste-panel" class="card s9-advanced">
+        <summary>
+          <span class="s9-adv-title">快速批量粘贴发物（每行 物品ID 数量，一次发一堆，不用逐个搜）</span>
+          <span class="s9-pill small">支持空格 / 逗号 / × 分隔</span>
+        </summary>
+        <div class="s9-paste-box">
+          <textarea id="paste-items-input" rows="4" placeholder="每行一个物品，数量省略默认为 1，例如：&#10;10340761 50&#10;490713551, 10&#10;101001067 1"></textarea>
+          <div class="s9-btn-row" style="margin-top:8px">
+            <button id="paste-send-now" type="button" class="s9-btn-primary" disabled>解析并直接批量发送</button>
+            <button id="paste-add-cart" type="button" class="s9-btn-ghost">解析并加入待发清单</button>
+            <button id="paste-clear" type="button" class="s9-btn-ghost small">清空文本</button>
+            <span id="paste-status" class="hint"></span>
+          </div>
+        </div>
+      </details>
+
       <section class="card s9-catalog-card">
         <div class="s9-catalog-topbar">
           <nav id="categories" class="s9-seg-nav" aria-label="物品大类">
@@ -168,7 +184,10 @@
             <button type="button" data-kind="equipment">装备</button>
             <button type="button" data-kind="stackable">消耗品 / 材料</button>
           </nav>
-          <label class="s9-check-inline"><input id="real-only" type="checkbox" checked> 隐藏占位模板</label>
+          <div class="s9-topbar-right">
+            <label class="s9-check-inline" title="开启后发邮件、批量清单与充点券无需反复点浏览器确认弹窗"><input id="fast-no-confirm" type="checkbox" checked> 免弹窗快发</label>
+            <label class="s9-check-inline"><input id="real-only" type="checkbox" checked> 隐藏占位模板</label>
+          </div>
         </div>
 
         <form id="search-form" class="s9-search">
@@ -204,22 +223,32 @@
           <button type="submit" class="s9-btn-primary">搜索</button>
         </form>
 
+        <div id="table-batch-bar" class="s9-batch-bar" hidden>
+          <span id="table-sel-count" class="s9-pill small highlight">已勾选 0 项物品</span>
+          <div class="s9-btn-row">
+            <button id="table-send-selected" type="button" class="s9-btn-primary small" disabled>一键并发发送选中项</button>
+            <button id="table-cart-selected" type="button" class="s9-btn-ghost small">全部加入待发清单</button>
+            <button id="table-clear-selected" type="button" class="s9-btn-ghost small">取消勾选</button>
+          </div>
+        </div>
+
         <div class="s9-table">
           <table>
             <thead>
               <tr>
-                <th style="width:40px">藏</th>
+                <th style="width:32px"><input id="items-check-all" type="checkbox" title="全选本页可直发物品" aria-label="全选本页物品"></th>
+                <th style="width:36px">藏</th>
                 <th style="width:94px">ID</th>
                 <th>物品名称</th>
-                <th style="width:58px">Lv</th>
-                <th style="width:68px">品质</th>
+                <th style="width:56px">Lv</th>
+                <th style="width:66px">品质</th>
                 <th>类型 / 子类</th>
-                <th style="width:64px">上限</th>
+                <th style="width:62px">上限</th>
                 <th style="width:86px">数量</th>
                 <th style="width:156px">操作</th>
               </tr>
             </thead>
-            <tbody id="items"><tr><td colspan="9">索引就绪后，输入名称或选择分类开始浏览。</td></tr></tbody>
+            <tbody id="items"><tr><td colspan="10">索引就绪后，输入名称或选择分类开始浏览。</td></tr></tbody>
           </table>
           <div class="s9-pager">
             <span id="total"></span>
@@ -474,9 +503,13 @@
         <div class="s9-card-head">
           <div>
             <h2>本地批量发放回执与断点重试</h2>
-            <p class="hint">排队或结果不明的邮件/点券批次可按原始请求编号安全重试，已成功的不会重复发放。</p>
+            <p class="hint">排队或结果不明的邮件/点券批次可按原始请求编号安全重试；清理本地缓存不会影响已发放数据或服务端审计。</p>
           </div>
-          <label class="s9-check-inline"><input id="records-hide-done" type="checkbox"> 仅看未完成</label>
+          <div class="s9-btn-row">
+            <label class="s9-check-inline"><input id="records-hide-done" type="checkbox"> 仅看未完成</label>
+            <button id="records-clear-done" type="button" class="s9-btn-ghost small">清理已完成</button>
+            <button id="records-clear-all" type="button" class="s9-btn-ghost small">清空全部本地回执</button>
+          </div>
         </div>
         <div id="requests"></div>
       </section>

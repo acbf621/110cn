@@ -11,6 +11,7 @@ if (!$Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $releaseExit = 1
 $releaseCandidate = $null
 $releaseRun = $null
+$releaseUsedWorktree = $false
 try {
     $releaseSource = Get-LocalCandidateSourceState $Root
     $releaseRoot = $releaseSource.Root
@@ -34,7 +35,12 @@ try {
     $releaseRun = Get-LocalCandidateChildPath $releaseRoot ('Work/ReleaseBuilds/' + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($releaseRun) | Out-Null
     $releaseCandidate = Get-LocalCandidateChildPath $releaseRun 'source'
-    [void](Invoke-LocalCandidateGit $releaseRoot @('worktree','add','--detach',$releaseCandidate,$releaseSource.SourceCommit))
+    if ($releaseSource.HasGitRepo) {
+        [void](Invoke-LocalCandidateGit $releaseRoot @('worktree','add','--detach',$releaseCandidate,$releaseSource.SourceCommit))
+        $releaseUsedWorktree = $true
+    } else {
+        [IO.Directory]::CreateDirectory($releaseCandidate) | Out-Null
+    }
     $releaseSource = Copy-LocalCandidateSource $releaseSource $releaseCandidate
     $releaseSnapshot = Get-LocalCandidateSourceState $releaseCandidate
     [IO.File]::WriteAllText((Join-Path $releaseRun 'source-snapshot.json'),
@@ -75,7 +81,11 @@ try {
     if ($releaseCandidate -and (Test-Path -LiteralPath $releaseCandidate)) {
         try {
             Assert-LocalCandidateNoReparse $releaseRun $releaseCandidate
-            [void](Invoke-LocalCandidateGit $releaseRoot @('worktree','remove','--force',$releaseCandidate))
+            if ($releaseUsedWorktree) {
+                [void](Invoke-LocalCandidateGit $releaseRoot @('worktree','remove','--force',$releaseCandidate))
+            } else {
+                [IO.Directory]::Delete($releaseCandidate, $true)
+            }
         } catch {
             [Console]::Error.WriteLine('Release temporary worktree cleanup failed: ' + $_.Exception.Message)
             $releaseExit = 1

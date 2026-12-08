@@ -61,13 +61,25 @@ function Git-Lines([string[]]$Arguments) {
 }
 function Enumerate-NonGitSourcePaths([string]$RepoRelativeFramework) {
     $taskFound = New-Object 'Collections.Generic.List[string]'
-    foreach ($taskPath in [IO.Directory]::EnumerateFiles((File-SystemPath $taskRoot),'*',[IO.SearchOption]::AllDirectories)) {
-        $taskNormalPath = $taskPath
-        if ($taskNormalPath.StartsWith('\\?\UNC\')) { $taskNormalPath = '\\'+$taskNormalPath.Substring(8) }
-        elseif ($taskNormalPath.StartsWith('\\?\')) { $taskNormalPath = $taskNormalPath.Substring(4) }
-        $taskRelative = $taskNormalPath.Substring($taskRoot.Length+1).Replace('\','/')
-        if ($taskRelative -match '(^|/)(bin|obj|artifacts|runtime|logs|\.git|\.vs)(/|$)') { continue }
-        $taskFound.Add($taskRelative)
+    $taskExcludedDirs = @('bin','obj','artifacts','runtime','logs','.git','.vs','Work','dist','LocalTools','__pycache__')
+    $taskStack = New-Object 'Collections.Generic.Stack[string]'
+    $taskStack.Push((File-SystemPath $taskRoot))
+    while ($taskStack.Count -gt 0) {
+        $taskCurrent = $taskStack.Pop()
+        foreach ($taskSub in [IO.Directory]::EnumerateDirectories($taskCurrent)) {
+            $taskLeaf = [IO.Path]::GetFileName($taskSub)
+            if ($taskLeaf -in $taskExcludedDirs) { continue }
+            $taskStack.Push($taskSub)
+        }
+        foreach ($taskPath in [IO.Directory]::EnumerateFiles($taskCurrent)) {
+            $taskNormalPath = $taskPath
+            if ($taskNormalPath.StartsWith('\\?\UNC\')) { $taskNormalPath = '\\'+$taskNormalPath.Substring(8) }
+            elseif ($taskNormalPath.StartsWith('\\?\')) { $taskNormalPath = $taskNormalPath.Substring(4) }
+            $taskRelative = $taskNormalPath.Substring($taskRoot.Length+1).Replace('\','/')
+            $taskFileName = [IO.Path]::GetFileName($taskRelative)
+            if ($taskFileName -eq 'local.json' -or $taskFileName -like '*.local.json' -or $taskFileName -match '(?i)\.(pvf|npk|pcap|pcapng|dmp|dump|db|db3|sqlite|sqlite3)$') { continue }
+            $taskFound.Add($taskRelative)
+        }
     }
     if ($RepoRelativeFramework -ceq 'Server') {
         $taskParent = [IO.Directory]::GetParent($taskRoot)
@@ -97,8 +109,14 @@ function Source-State {
             $taskScope += '../Tool/LegacySqliteImport/PublishedSqlite'
         }
         [string[]]$taskPaths = @(Git-Lines (@('ls-files','--cached','--others','--exclude-standard','--') + $taskScope))
-        [Array]::Sort($taskPaths, [StringComparer]::Ordinal)
-    } else {
+        if ($taskPaths.Count -eq 0) {
+            # Archive extracted inside an ignored directory of an unrelated parent Git repo.
+            $taskHasGitRepo = $false
+        } else {
+            [Array]::Sort($taskPaths, [StringComparer]::Ordinal)
+        }
+    }
+    if (-not $taskHasGitRepo) {
         # Fallback for source archives (e.g. GitHub Download ZIP) or hosts without Git installed.
         $taskLeaf = [IO.Path]::GetFileName($taskRoot)
         $taskRepoRelativeFramework = $(if ([string]::IsNullOrEmpty($taskLeaf)) { '.' } else { $taskLeaf })

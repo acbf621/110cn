@@ -10,7 +10,7 @@ if exist "%entry_root%Tool\Start-Source.ps1" (
 )
 set "entry_result=%errorlevel%"
 if not "%entry_result%"=="0" (
-    echo Server startup failed. Source startup requires .NET 10 SDK and Git. Matching Data resources are included in the complete repository. Read the error above and README.md.
+    echo Server startup failed. Source startup requires .NET 10 SDK. Matching Data resources are included in the complete repository. Read the error above and README.md.
     if "%~1"=="" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "if(-not [Console]::IsOutputRedirected -and -not [Console]::IsInputRedirected){[Console]::WriteLine('Press Enter to close this error window.');[void][Console]::ReadLine()}"
 )
 popd

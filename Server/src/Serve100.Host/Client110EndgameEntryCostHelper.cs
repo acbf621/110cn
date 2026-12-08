@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Serve100.Game;
+using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
 namespace Serve100.Host;
@@ -13,69 +14,59 @@ internal static class Client110EndgameEntryCostHelper
 {
     public const uint BakalEntryTicketItemId = 10337790u; // 不灭之火花意志
 
-    // 白海高级地下城入场券：10347350（可交易，PVF 标注 [higher dungeon ticket free fatigue] 免疲劳）优先于 10350759（账绑）
-    public static readonly ImmutableArray<uint> WhiteOceanOptionalTickets = [10347350u, 10350759u];
-    public static readonly ImmutableArray<uint> WhiteOceanFreeFatigueTickets = [10347350u];
+    private static volatile Client110HigherDungeonTicketCatalog _ticketCatalog = Client110HigherDungeonTicketCatalog.Default;
 
-    public static readonly ImmutableArray<uint> DcodOptionalTickets =
-    [
-        // 强化入场券优先
-        10345569u, 10345570u, 10345571u, 10345572u, 10345573u, 10345574u,
-        10345840u, 10346104u, 10346105u, 10346235u,
-        // 普通入场券
-        10325893u, 10325895u, 10325897u, 10326956u, 10326958u, 10326960u,
-        10329155u, 10329157u, 10329159u, 10335651u, 10335653u, 10335655u,
-        10337713u, 10337715u, 10337717u, 10339154u, 10339156u, 10339157u, 10339572u
-    ];
+    public static void ConfigureTicketCatalog(Client110HigherDungeonTicketCatalog? catalog)
+        => _ticketCatalog = catalog ?? Client110HigherDungeonTicketCatalog.Default;
 
-    public static readonly ImmutableArray<uint> MeisterOptionalTickets =
-    [
-        // 强化入场券优先
-        10345575u, 10345576u, 10345577u, 10345578u, 10345579u, 10345580u,
-        10345841u, 10346106u, 10346107u, 10346108u, 10346236u,
-        // 普通入场券
-        10327477u, 10327478u, 10327479u, 10327480u, 10327481u, 10327482u, 10327483u, 10327484u, 10327485u,
-        10329151u, 10329152u, 10329153u, 10335656u, 10335657u, 10335658u,
-        10337718u, 10337719u, 10337720u, 10339152u, 10339153u, 10339155u, 10339571u, 10339575u
-    ];
+    public static Client110HigherDungeonTicketPolicy ResolveHigherDungeonTickets(Client110HigherDungeonKind kind, int difficulty)
+        => _ticketCatalog.Resolve(kind, difficulty);
 
-    public static readonly ImmutableArray<uint> NoblesseEnhancedTickets =
-    [
-        10345557u, 10345558u, 10345559u, 10345560u, 10345561u, 10345562u
-    ];
+    public static bool IsEnhancedTicket(Client110HigherDungeonKind kind, uint itemId)
+        => _ticketCatalog.IsEnhancedTicket(kind, itemId);
 
-    public static readonly ImmutableArray<uint> NoblesseOptionalTickets =
-    [
-        // 强化入场券优先
-        10345557u, 10345558u, 10345559u, 10345560u, 10345561u, 10345562u,
-        // 普通入场券
-        10325892u, 10325894u, 10325896u, 10326955u, 10326957u, 10326959u,
-        10329154u, 10329156u, 10329158u, 10335650u, 10335652u, 10335654u,
-        10337712u, 10337714u, 10337716u, 10348763u, 10348764u, 10348765u, 10348766u
-    ];
+    // 兼容既有只读集合视图：直接代理到 PVF / 官方全量高级本门票目录
+    public static ImmutableArray<uint> WhiteOceanOptionalTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.WhiteCloudValley).OptionalTickets;
 
-    public static readonly ImmutableArray<uint> NoblesseSemiEnhancedTickets =
-    [
-        10345563u, 10345564u, 10345565u, 10345566u, 10345567u, 10345568u,
-        10345839u, 10346102u, 10346103u, 10346234u
-    ];
+    public static ImmutableArray<uint> WhiteOceanFreeFatigueTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.WhiteCloudValley).FreeFatigueTickets;
 
-    public static readonly ImmutableArray<uint> NoblesseSemiOptionalTickets =
-    [
-        // 强化入场券优先
-        10345563u, 10345564u, 10345565u, 10345566u, 10345567u, 10345568u,
-        10345839u, 10346102u, 10346103u, 10346234u,
-        // 普通入场券
-        10339646u, 10339647u, 10339648u, 10339649u, 10339650u, 10339651u,
-        10339652u, 10339653u, 10339654u, 10339655u, 10339656u, 10339657u,
-        10339664u, 10339665u, 10339666u
-    ];
+    public static ImmutableArray<uint> DcodOptionalTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.DestroyedCastleOfDead).OptionalTickets;
+
+    public static ImmutableArray<uint> DcodFreeFatigueTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.DestroyedCastleOfDead).FreeFatigueTickets;
+
+    public static ImmutableArray<uint> MeisterOptionalTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.MeisterLaboratory).OptionalTickets;
+
+    public static ImmutableArray<uint> MeisterFreeFatigueTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.MeisterLaboratory).FreeFatigueTickets;
+
+    public static ImmutableArray<uint> NoblesseEnhancedTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.NoblesseCode).EnhancedTickets;
+
+    public static ImmutableArray<uint> NoblesseOptionalTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.NoblesseCode).OptionalTickets;
+
+    public static ImmutableArray<uint> NoblesseFreeFatigueTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.NoblesseCode).FreeFatigueTickets;
+
+    public static ImmutableArray<uint> NoblesseSemiEnhancedTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.NoblesseCodeSemiRaid).EnhancedTickets;
+
+    public static ImmutableArray<uint> NoblesseSemiOptionalTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.NoblesseCodeSemiRaid).OptionalTickets;
+
+    public static ImmutableArray<uint> NoblesseSemiFreeFatigueTickets
+        => _ticketCatalog.ResolveAll(Client110HigherDungeonKind.NoblesseCodeSemiRaid).FreeFatigueTickets;
 
     public static bool IsEnhancedNoblesseTicket(uint itemId)
-        => itemId != 0 && NoblesseEnhancedTickets.Contains(itemId);
+        => _ticketCatalog.IsEnhancedTicket(Client110HigherDungeonKind.NoblesseCode, itemId);
 
     public static bool IsEnhancedNoblesseSemiTicket(uint itemId)
-        => itemId != 0 && NoblesseSemiEnhancedTickets.Contains(itemId);
+        => _ticketCatalog.IsEnhancedTicket(Client110HigherDungeonKind.NoblesseCodeSemiRaid, itemId);
 
     internal readonly record struct MemberTarget(
         RouteContext Context,
@@ -149,21 +140,28 @@ internal static class Client110EndgameEntryCostHelper
     }
 
     /// <summary>
-    /// 预检成员当前疲劳是否足够（非 0，或命中免疲劳票）。
+    /// 预检成员当前疲劳是否足够（非 0，或背包中持有任意一张可用的免疲劳入场券）。
     /// </summary>
     public static bool HasFatigueInSnapshot(
         RouteContext context,
         ushort fatigueCost,
         ImmutableArray<uint> optionalTickets,
         ImmutableArray<uint> freeFatigueTickets,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        ImmutableArray<uint> requiredTickets = default)
     {
         if (fatigueCost == 0)
             return true;
-        if (!optionalTickets.IsDefaultOrEmpty && !freeFatigueTickets.IsDefaultOrEmpty
-            && HasAnyTicketInSnapshot(context, optionalTickets, now, out uint matched)
-            && matched != 0 && freeFatigueTickets.Contains(matched))
-            return true;
+        if (!freeFatigueTickets.IsDefaultOrEmpty)
+        {
+            var candidatePool = !requiredTickets.IsDefaultOrEmpty ? requiredTickets : optionalTickets;
+            if (!candidatePool.IsDefaultOrEmpty)
+            {
+                var eligibleFree = candidatePool.Where(freeFatigueTickets.Contains).ToImmutableArray();
+                if (!eligibleFree.IsEmpty && HasAnyTicketInSnapshot(context, eligibleFree, now, out _))
+                    return true;
+            }
+        }
         var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
         if (account?.Selected is not { Gameplay.Initialized: true } character)
             return true;
@@ -186,7 +184,8 @@ internal static class Client110EndgameEntryCostHelper
         DateTimeOffset now,
         CancellationToken token,
         Func<bool>? isAdmissionCurrent = null,
-        Action<MemberTarget, LocalCommerceOutcome>? deferAdmissionSync = null)
+        Action<MemberTarget, LocalCommerceOutcome>? deferAdmissionSync = null,
+        ImmutableArray<uint> priorityTickets = default)
     {
         var chargedTickets = new List<(string Account, ushort CharacterId, uint ConsumedTicketId)>();
         if (members.Count == 0)
@@ -202,7 +201,7 @@ internal static class Client110EndgameEntryCostHelper
                     : missingTicketAnnouncementSuffix;
                 return new(false, $"成员「{member.CharacterName}」{suffix}", chargedTickets);
             }
-            if (fatigueCost > 0 && !HasFatigueInSnapshot(member.Context, fatigueCost, optionalTickets, freeFatigueTickets, now))
+            if (fatigueCost > 0 && !HasFatigueInSnapshot(member.Context, fatigueCost, optionalTickets, freeFatigueTickets, now, requiredTickets))
             {
                 return new(false, $"成员「{member.CharacterName}」疲劳值不足，无法进入{contentName}（可在赛丽亚商店购买抗疲劳秘药）。", chargedTickets);
             }
@@ -222,7 +221,8 @@ internal static class Client110EndgameEntryCostHelper
                 OptionalTicketIds: optionalTickets,
                 FreeFatigueTicketIds: freeFatigueTickets)
             {
-                ExpectedScope = member.ExpectedScope
+                ExpectedScope = member.ExpectedScope,
+                PriorityTicketIds = priorityTickets
             };
             try
             {

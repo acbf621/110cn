@@ -180,8 +180,13 @@ public sealed record LocalBattlePassCombatProof(LocalDungeonState BeforeRun,Loca
             &&Room.X==BeforeRun.Definition!.BossX&&Room.Y==BeforeRun.Definition.BossY
             &&BeforeRun.Scene is {} currentScene&&NextRun.Scene==currentScene
             &&BeforeRun.InitializedRooms.Contains((currentScene.X,currentScene.Y));
+        bool bakalCrossRoomBoss=BeforeRun.Definition is {Id:>100003149u and <=100003165u}
+            &&!BeforeRun.InCinematicLayer
+            &&Room.X==BeforeRun.Definition.BossX&&Room.Y==BeforeRun.Definition.BossY
+            &&BeforeRun.Scene is {} bakalScene&&NextRun.Scene==bakalScene
+            &&BeforeRun.InitializedRooms.Contains((bakalScene.X,bakalScene.Y));
         bool validScene=BeforeRun.Scene==Room&&NextRun.Scene==Room&&BeforeRun.InitializedRooms.Contains((Room.X,Room.Y))
-            ||gaeBolgCrossRoomBoss;
+            ||gaeBolgCrossRoomBoss||bakalCrossRoomBoss;
         if(!BeforeRun.Current(account)||BeforeRun.Phase!=LocalDungeonPhase.Ready||BeforeRun.RunId==Guid.Empty
             ||BeforeRun.Definition is null||BeforeRun.InCinematicLayer&&!LocalAventusStory.Loaded(BeforeRun)&&!LocalWisdomStory.Loaded(BeforeRun)
             ||!validScene

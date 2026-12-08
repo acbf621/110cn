@@ -619,10 +619,6 @@ try{
         if($originSyncReceipt){Set-OriginProgress $originSyncReceipt 'Building' '准备资源与编译客户端工具'}
         Set-LocalRunProgress 20 '准备配置和客户端工具' '首次启动可能需要编译配套工具'
         $clientInfo=Prepare-LocalConfig
-        if(!(Test-Path -LiteralPath (Join-Path $Root '.git'))){
-            & $shell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'Tool/Start-Source.ps1') --snapshot-only
-            if($LASTEXITCODE -ne 0){throw 'Could not import the source archive.'}
-        }
         Set-LocalRunProgress 30 '检查运行资源' '检查 PVF 和运行所需文件'
         & $shell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'Tool/Check-Resources.ps1') -Root $Root -FrameworkRoot $next
         if($LASTEXITCODE -ne 0){throw 'Resource check failed.'}
@@ -675,8 +671,13 @@ try{
     }
     $installed=Read-Json (Join-Path $runtime 'installed-source.json')
     $buildIdentity=Read-Json (Join-Path $next 'artifacts/build/identity.json')
+    $sessionSourceCommit=$null
+    if((Test-Path -LiteralPath (Join-Path $Root '.git')) -and (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)){
+        $gitHead=(& git -C $Root rev-parse HEAD 2>$null)
+        if($LASTEXITCODE -eq 0 -and $gitHead){$sessionSourceCommit=[string]$gitHead}
+    }
     $diagnosticSession=[ordered]@{Schema=1;ProjectRoot=$Root;ServerRoot=$next;RunId=$runId;StartUtc=[DateTime]::UtcNow.ToString('o');ClientDirectory=$(if($ServerOnly){Resolve-StartupPath ([string](Get-RuntimeValue $next 'Gameplay' 'ClientDirectory')) $next}else{$clientInfo.Client});Server=$null;Launcher=$null;ClientProcesses=@();
-        SourceCommit=(& git -C $Root rev-parse HEAD 2>$null);SourceDigest=$installed.SourceDigest;BuildId=$buildIdentity.BuildId;
+        SourceCommit=$sessionSourceCommit;SourceDigest=$installed.SourceDigest;BuildId=$buildIdentity.BuildId;
         FrameLogPath=$framePath;FrameStartOffset=$captureStartOffset;FrameStartFileIdentity=$captureStartFileIdentity;StandardOutPath=(Join-Path $runtime 'local-server.stdout.log');StandardOutStartOffset=(File-Length (Join-Path $runtime 'local-server.stdout.log'));StandardOutStartFileIdentity=(Log-FileIdentity (Join-Path $runtime 'local-server.stdout.log'));
         StandardErrPath=(Join-Path $runtime 'local-server.stderr.log');StandardErrStartOffset=(File-Length (Join-Path $runtime 'local-server.stderr.log'));StandardErrStartFileIdentity=(Log-FileIdentity (Join-Path $runtime 'local-server.stderr.log'));
         ServerEventsPath=(Join-Path $runtime ('logs/server/'+$runId+'/events.jsonl'));ServerEventsStartOffset=0;

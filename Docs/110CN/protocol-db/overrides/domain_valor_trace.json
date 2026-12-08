@@ -41,10 +41,10 @@
       "domain": "commerce_mall",
       "title": "110CN 光迹兑换和制胜者奖章商店",
       "sequence_summary": "进入城镇投影 N2269 配置当前 trader；NPC [limit trading system] 入口从 etc/limittradingsystem.cos 展示三种光迹。奖章确认→材料商店 C21/ACK21；金币确认→单堆 C22/ACK22；提交资产与账号周计数后再同步 N2269。资源 [shop index] 绑定三张普通 C21 商品页。",
-      "pitfalls": "本版 COS 启用幽暗岛/机械崛起/次元回廊，伊斯大陆的旧材料及奖章资源仍存在，但不在 trader 商品列表。金币兑换不写普通出售回购记录。奖章和金币按 trader 各有跨角色共享的周限额。",
+      "pitfalls": "本版 COS 启用幽暗岛/机械崛起/次元回廊，伊斯大陆的旧材料及奖章资源仍存在，但不在 trader 商品列表。金币兑换不写普通出售回购记录。奖章和金币按 trader 各有跨角色共享的周限额。巴卡尔攻坚战城镇（Town 152，Town/Bakal_Raid.twn）使用互斥 [by event] 0/1 相变（战前大厅 152/1 放洛莎·尤尔根 100001567，战后大厅 152/1 与战后营地 152/2 放 100001949）；110CN 服务端 TownRouteCatalog.CommerceScenes.HasNpc 对 [by event] 变体必须用并集 Any 放行，否则战前/战后互斥 NPC 均会被交集 All 误杀，导致 C21 兑奖章、C22 兑金币及光迹商店全部报错。",
       "related_opcodes": ["C21", "ACK21", "C22", "ACK22", "N2269"],
       "related_rvas": ["0xcf9a70", "0xd2ccc0", "0xd2cf70"],
-      "verified_source": "110CN DNF.exe 定向汇编；etc/limittradingsystem.cos；LocalCommerceCatalog.ValorTrace.cs"
+      "verified_source": "110CN DNF.exe 定向汇编；etc/limittradingsystem.cos；Town/Bakal_Raid.twn；云服频道82实机日志(2026-12-08)；TownRouteCatalog.Commerce.cs；LocalCommerceCatalog.ValorTrace.cs"
     }
   ]
 }

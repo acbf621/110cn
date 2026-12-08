@@ -33,6 +33,12 @@ public static class Client110EndgameEntryCostTests
             LegionAndAdvancedDungeonAdmissionFlow);
         yield return ("110CN Seria unlimited 156 fatigue potion (490000031) refills any non-full fatigue to 156 while rejecting full fatigue and preserving 100-cap",
             Seria156FatigueRefillsAnyNonFullFatigueInClient110);
+        yield return ("110CN Arbitrator and StormWrath Normal prioritize free/expiry/reusable passes, free-fatigue 0 PL rechallenge, and correct mist/beryl material tiers",
+            AbyssFreePassPriorityFreeFatigueAndMaterialTiers);
+        yield return ("110CN Higher Dungeons match tickets by difficulty, honor free-fatigue tickets at 0 PL fallback, and prioritize expiry/enhanced tickets",
+            HigherDungeonDifficultyMatchedTicketsAndZeroFatigueFallback);
+        yield return ("110CN Wisdom and Watcher prioritize soonest-expiring passes and event/limited time guide stones over permanent stones",
+            WisdomAndWatcherEventStoneAndExpiryPassPriority);
     }
 
     private static Task SpecialGuidePvfDifficultyRoutes()
@@ -691,6 +697,283 @@ public static class Client110EndgameEntryCostTests
             public string Status => "Seeded";
             public ImmutableArray<IModuleState> StateChanges => Channel is null ? [Account, Assets] : [Account, Assets, Channel];
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 5: 均衡仲裁者 & 风暴逆鳞普通 全量通行证/免疲劳/无限制/四档材料优先级
+    // -------------------------------------------------------------------------
+    private static Task AbyssFreePassPriorityFreeFatigueAndMaterialTiers()
+    {
+        var now = new DateTimeOffset(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);
+        long soonExp = now.AddHours(2).ToUnixTimeSeconds();
+        long laterExp = now.AddDays(3).ToUnixTimeSeconds();
+
+        var arbCost = new LocalMaterialEntryCost(
+            MaterialItemId: 10345004u,
+            MaterialCount: 36u,
+            MaterialName: "雾核",
+            DungeonName: "均衡仲裁者",
+            FreePassItemIds: [10345205u, 10350579u, 10343901u],
+            AlternateMaterialItemIds: [490033194u])
+        {
+            FreeFatiguePassItemIds = [10350579u],
+            FallbackMaterialItemIds = [10345005u, 10345006u]
+        };
+
+        var (account, emptyAssets) = CreateAccountAndAssets(Guid.NewGuid(), 2101, "AbyssPriorityTester", fatigue: 156, items: []);
+
+        // 1. 均衡仲裁者：同时有永久不可交易票 10345205、永久账绑票 10343901、限时票 10343901(soonExp) -> 优先扣最早过期限时票
+        var passPermUntrade = MakeStackable(10345205u, 100);
+        var passAcctLater = MakeTimedStackable(10343901u, 100, laterExp);
+        var passAcctSoon = MakeTimedStackable(10343901u, 100, soonExp);
+        var passFreeFatigue = MakeStackable(10350579u, 100);
+        var assetsWithPasses = SeedBagItems(emptyAssets,
+            (passPermUntrade, 1u, null),
+            (passAcctLater, 1u, laterExp),
+            (passAcctSoon, 1u, soonExp));
+        Check.True(arbCost.TryPlanAdmission(assetsWithPasses, now, fatigueAvailable: true, out var d1, out bool ff1, out bool reusable1));
+        Check.Equal(1, d1.Length);
+        Check.Equal(10343901u, d1[0].Expected!.Template.TemplateId);
+        Check.Equal(soonExp, d1[0].Expected!.Attributes.ExpiresAt);
+        Check.True(!ff1 && !reusable1);
+
+        // 2. 均衡仲裁者 0 疲劳：同时有非免疲劳票 10345205 与免疲劳票 10350579 -> 0 疲劳自动选免疲劳票放行且再挑战 Allowed
+        var assetsZeroPl = SeedBagItems(emptyAssets, (passPermUntrade, 1u, null), (passFreeFatigue, 1u, null));
+        Check.True(arbCost.TryPlanAdmission(assetsZeroPl, now, fatigueAvailable: false, out var d2, out bool ff2, out _));
+        Check.Equal(10350579u, d2[0].Expected!.Template.TemplateId);
+        Check.True(ff2);
+        var zeroChar = account.Selected! with
+        {
+            Gameplay = account.Selected.Gameplay with
+            {
+                Progression = account.Selected.Gameplay.Progression with { Fatigue = 0, FatigueDay = 20261208 }
+            }
+        };
+        var arbDef = new LocalDungeonDefinition(LocalDungeonCombatRules.ArbitratorDungeonId, 1, 1, 1, 1, new(0, 0, 1, []))
+        {
+            MaterialEntryCost = arbCost
+        };
+        Check.Equal(LocalDungeonRechallengeStatus.Allowed,
+            LocalDungeonSettlementRules.Rechallenge(zeroChar, assetsZeroPl, arbDef, now));
+
+        // 3. 均衡仲裁者材料优先级：[活动]雾核 490033194 (10) -> 角色绑定雾核 10345004 (20) -> 账绑浓缩雾核 10345005 (6)，不动可交易无瑕雾核 10345006
+        var evMist = MakeTimedStackable(490033194u, 1000, soonExp);
+        var baseMist = MakeStackable(10345004u, 1000);
+        var concMist = MakeStackable(10345005u, 1000);
+        var flawMist = MakeStackable(10345006u, 1000);
+        var assetsMistTiers = SeedBagItems(emptyAssets,
+            (flawMist, 50u, null),
+            (concMist, 50u, null),
+            (baseMist, 20u, null),
+            (evMist, 10u, soonExp));
+        Check.True(arbCost.TryPlanAdmission(assetsMistTiers, now, fatigueAvailable: true, out var dm, out _, out _));
+        Check.Equal(3, dm.Length);
+        Check.Equal(490033194u, dm[0].Expected!.Template.TemplateId);
+        Check.Equal(10u, dm[0].Count);
+        Check.Equal(10345004u, dm[1].Expected!.Template.TemplateId);
+        Check.Equal(20u, dm[1].Count);
+        Check.Equal(10345005u, dm[2].Expected!.Template.TemplateId);
+        Check.Equal(6u, dm[2].Count);
+        Check.True(dm.All(x => x.Expected!.Template.TemplateId != 10345006u));
+
+        // 4. 风暴逆鳞（普通）：无限制尊享通行证 10338768 在 0 疲劳下免扣道具且免疲劳；无票时优先扣 [活动]金绿 -> [无法交易]金绿 -> 账绑金绿
+        var stormCost = new LocalMaterialEntryCost(
+            MaterialItemId: 10327283u,
+            MaterialCount: 30u,
+            MaterialName: "金绿柱石",
+            DungeonName: "风暴逆鳞（普通）",
+            FreePassItemIds: [10338766u, 10338765u],
+            AlternateMaterialItemIds: [10334796u, 10334795u])
+        {
+            ReusableFreePassItemIds = [10338768u, 10338767u],
+            FreeFatiguePassItemIds = [10338768u, 10338766u]
+        };
+        var unlimitedVip = MakeStackable(10338768u, 10);
+        var assetsVip = SeedBagItems(emptyAssets, (unlimitedVip, 1u, null));
+        Check.True(stormCost.TryPlanAdmission(assetsVip, now, fatigueAvailable: false, out var dvip, out bool vipFf, out bool vipReuse));
+        Check.True(dvip.IsEmpty && vipFf && vipReuse);
+
+        var evBeryl = MakeTimedStackable(10334796u, 1000, soonExp);
+        var untradeBeryl = MakeStackable(10334795u, 1000);
+        var acctBeryl = MakeStackable(10327283u, 1000);
+        var assetsBeryl = SeedBagItems(emptyAssets,
+            (acctBeryl, 50u, null),
+            (untradeBeryl, 12u, null),
+            (evBeryl, 8u, soonExp));
+        Check.True(stormCost.TryPlanAdmission(assetsBeryl, now, fatigueAvailable: true, out var db, out _, out _));
+        Check.Equal(3, db.Length);
+        Check.Equal(10334796u, db[0].Expected!.Template.TemplateId);
+        Check.Equal(8u, db[0].Count);
+        Check.Equal(10334795u, db[1].Expected!.Template.TemplateId);
+        Check.Equal(12u, db[1].Count);
+        Check.Equal(10327283u, db[2].Expected!.Template.TemplateId);
+        Check.Equal(10u, db[2].Count);
+        return Task.CompletedTask;
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 6: 六大高级本按难度精准匹配门票 + 0 疲劳免疲劳兜底 + 限时优先 + 强化优先
+    // -------------------------------------------------------------------------
+    private static async Task HigherDungeonDifficultyMatchedTicketsAndZeroFatigueFallback()
+    {
+        var now = new DateTimeOffset(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);
+        long soonExp = now.AddHours(1).ToUnixTimeSeconds();
+        var sessionId = Guid.NewGuid();
+        const ushort charId = 2102;
+
+        // 1. 白海 9 张票全覆盖：含主展示票 10343974、免疲劳票 10343972、限时账绑票 490033759
+        var wcvPolicy = Client110EndgameEntryCostHelper.ResolveHigherDungeonTickets(Client110HigherDungeonKind.WhiteCloudValley, 0);
+        Check.True(wcvPolicy.OptionalTickets.Contains(10343974u));
+        Check.True(wcvPolicy.OptionalTickets.Contains(10343972u));
+        Check.True(wcvPolicy.OptionalTickets.Contains(490033759u));
+        Check.True(wcvPolicy.FreeFatigueTickets.Contains(10343972u));
+        Check.True(wcvPolicy.FreeFatigueTickets.Contains(10347350u));
+
+        // 2. 四大老高级本按难度精准匹配：普通(0) 不包含勇士券，且免疲劳券齐全
+        var dcodNormal = Client110EndgameEntryCostHelper.ResolveHigherDungeonTickets(Client110HigherDungeonKind.DestroyedCastleOfDead, 0);
+        Check.True(dcodNormal.OptionalTickets.Contains(10325893u)); // 普通券
+        Check.True(!dcodNormal.OptionalTickets.Contains(10325897u)); // 勇士券绝不混入普通难度
+        Check.True(dcodNormal.FreeFatigueTickets.Contains(10337713u));
+        Check.True(dcodNormal.FreeFatigueTickets.Contains(10347751u)); // 名望35,000以下通用免疲劳券
+
+        var meisterHero = Client110EndgameEntryCostHelper.ResolveHigherDungeonTickets(Client110HigherDungeonKind.MeisterLaboratory, 2);
+        Check.True(meisterHero.EnhancedTickets.Contains(490032137u));
+        Check.True(meisterHero.FreeFatigueTickets.Contains(490032137u));
+        Check.True(Client110EndgameEntryCostHelper.IsEnhancedTicket(Client110HigherDungeonKind.MeisterLaboratory, 490032137u));
+
+        // 3. 端到端 0 疲劳兜底测试：角色 0 PL，背包同时持有非免疲劳限时白海票 490033759 与免疲劳票 10343972 -> 自动扣免疲劳票 10343972 放行
+        var whiteTimed = MakeTimedStackable(490033759u, 100, soonExp);
+        var whiteFree2 = MakeStackable(10343972u, 100);
+        var dcodHeroTicket = MakeStackable(10325897u, 100);
+        var dcodNormalFree = MakeStackable(10337713u, 100);
+        var templates = new SimpleItemTemplates();
+        templates.Add(whiteTimed);
+        templates.Add(whiteFree2);
+        templates.Add(dcodHeroTicket);
+        templates.Add(dcodNormalFree);
+
+        var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
+        ICommandExecutor chain = new LocalEntryExecutor(store, new LocalEntryTests.SyntheticTemplates());
+        chain = new LocalAssetsExecutor(store, chain, templates);
+        chain = new LocalCommerceExecutor(store, new Client110BakalRaidTests.DummyCommerceCatalog(), templates, chain, clock: () => now);
+        chain = new SeededExecutor(chain);
+
+        await using var session = new GameSession(64, chain);
+        var (account0, baseAssets0) = CreateAccountAndAssets(session.Id, charId, "ZeroPlAdvTester", fatigue: 0, items: []);
+        account0 = account0 with
+        {
+            Selected = account0.Selected! with
+            {
+                Gameplay = account0.Selected.Gameplay with
+                {
+                    Progression = account0.Selected.Gameplay.Progression with { Fatigue = 0, FatigueDay = 20261208 }
+                }
+            }
+        };
+        var assets0 = SeedBagItems(baseAssets0,
+            (whiteTimed, 1u, soonExp),
+            (whiteFree2, 1u, null),
+            (dcodHeroTicket, 1u, null),
+            (dcodNormalFree, 1u, null));
+        store.Seed(account0, assets0);
+        await session.SubmitAsync(new SeedSnapshotCommand(account0, assets0, null), default);
+        var ctx = new RouteContext(session, (_, _) => ValueTask.CompletedTask, (_, _) => ValueTask.CompletedTask)
+        {
+            ChannelId = Client110BakalRaidPackets.ChannelId,
+            Client110Bridge = true
+        };
+        var target = new Client110EndgameEntryCostHelper.MemberTarget(ctx, LocalAccountSnapshot.LocalAccount, charId, "ZeroPlAdvTester", 1);
+
+        var wcvRes = await Client110EndgameEntryCostHelper.TryChargeMembersAsync(
+            [target], "test:wcv:zeropl", "白云溪谷", 30, default,
+            wcvPolicy.OptionalTickets, wcvPolicy.FreeFatigueTickets, null, now, default);
+        Check.True(wcvRes.Success, wcvRes.FailureAnnouncement ?? "Expected 0 PL fallback to free-fatigue ticket 10343972");
+        Check.Equal(10343972u, wcvRes.ChargedTickets[0].ConsumedTicketId);
+        Check.Equal(0u, CountItem(session.Snapshot.Get<LocalAssetsSnapshot>()!, 10343972u));
+        Check.Equal(1u, CountItem(session.Snapshot.Get<LocalAssetsSnapshot>()!, 490033759u));
+
+        // 4. 毁坏的寂静城普通难度 0 疲劳：自动消耗普通免疲劳券 10337713，绝不误扣勇士券 10325897
+        var dcodRes = await Client110EndgameEntryCostHelper.TryChargeMembersAsync(
+            [target], "test:dcod:normal:zeropl", "毁坏的寂静城", 30, default,
+            dcodNormal.OptionalTickets, dcodNormal.FreeFatigueTickets, null, now, default,
+            priorityTickets: dcodNormal.EnhancedTickets);
+        Check.True(dcodRes.Success, dcodRes.FailureAnnouncement ?? "Expected 0 PL dcod normal free-fatigue ticket 10337713");
+        Check.Equal(10337713u, dcodRes.ChargedTickets[0].ConsumedTicketId);
+        Check.Equal(0u, CountItem(session.Snapshot.Get<LocalAssetsSnapshot>()!, 10337713u));
+        Check.Equal(1u, CountItem(session.Snapshot.Get<LocalAssetsSnapshot>()!, 10325897u));
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 7: 100 级深渊（智慧的引导 & 裂缝注视者）限时通行证优先 + 活动引导石优先混用
+    // -------------------------------------------------------------------------
+    private static Task WisdomAndWatcherEventStoneAndExpiryPassPriority()
+    {
+        var now = DateTimeOffset.UtcNow;
+        long soonExp = now.AddHours(2).ToUnixTimeSeconds();
+        var (account, emptyAssets) = CreateAccountAndAssets(Guid.NewGuid(), 2103, "ClassicAbyssTester", fatigue: 156, items: []);
+
+        // 1. 智慧的引导：限时通行证优先于排在更前面的永久通行证
+        var permPass = MakeStackable(10314853u, 100);
+        var expPass = MakeTimedStackable(490014522u, 100, soonExp);
+        ImmutableArray<LocalWisdomPass> wisdomPasses = [new(10314853u, 1), new(490014522u, 1)];
+        var assetsWisdomPasses = SeedBagItems(emptyAssets, (permPass, 1u, null), (expPass, 1u, soonExp));
+        Check.True(LocalWisdomRules.TryEntryDebits(assetsWisdomPasses, 18, wisdomPasses, out var wpDebits));
+        Check.Equal(1, wpDebits.Length);
+        Check.Equal(490014522u, wpDebits[0].Expected!.Template.TemplateId);
+
+        // 2. 智慧的引导：无通行证时，优先扣 [活动]时间引导石 10319281 (10) 再由永久 10312874 (8) 补齐 18 个
+        var permStone = MakeStackable(10312874u, 1000);
+        var eventStone = MakeTimedStackable(10319281u, 1000, soonExp);
+        var assetsWisdomStones = SeedBagItems(emptyAssets, (permStone, 50u, null), (eventStone, 10u, soonExp));
+        Check.True(LocalWisdomRules.TryEntryDebits(assetsWisdomStones, 18, wisdomPasses, out var wsDebits,
+            extraMaterials: [10319281u]));
+        Check.Equal(2, wsDebits.Length);
+        Check.Equal(10319281u, wsDebits[0].Expected!.Template.TemplateId);
+        Check.Equal(10u, wsDebits[0].Count);
+        Check.Equal(10312874u, wsDebits[1].Expected!.Template.TemplateId);
+        Check.Equal(8u, wsDebits[1].Count);
+
+        // 3. 裂缝注视者：限时通行证优先；无通行证时优先扣 ExtraStones 活动引导石 (12) + 永久引导石 (15) = 27
+        var wPermPass = MakeStackable(10323926u, 100);
+        var wExpPass = MakeTimedStackable(10323336u, 100, soonExp);
+        var watcherTickets = new LocalWatcherTickets(
+            27,
+            new LocalWatcherPass(10312874u, SampleHash, false),
+            [new LocalWatcherPass(10323926u, SampleHash, false), new LocalWatcherPass(10323336u, SampleHash, false)],
+            SampleHash)
+        {
+            ExtraStones = [new LocalWatcherPass(10319281u, SampleHash, false)]
+        };
+        var assetsWatcherPasses = SeedBagItems(emptyAssets, (wPermPass, 1u, null), (wExpPass, 1u, soonExp));
+        Check.True(LocalWatcherTicketRules.TrySelect(assetsWatcherPasses, watcherTickets, now, out var wPassSel));
+        Check.Equal(1, wPassSel.Debits.Length);
+        Check.Equal(10323336u, wPassSel.Debits[0].Expected!.Template.TemplateId);
+
+        var assetsWatcherStones = SeedBagItems(emptyAssets, (permStone, 50u, null), (eventStone, 12u, soonExp));
+        Check.True(LocalWatcherTicketRules.TrySelect(assetsWatcherStones, watcherTickets, now, out var wStoneSel));
+        Check.Equal(2, wStoneSel.Debits.Length);
+        Check.Equal(10319281u, wStoneSel.Debits[0].Expected!.Template.TemplateId);
+        Check.Equal(12u, wStoneSel.Debits[0].Count);
+        Check.Equal(10312874u, wStoneSel.Debits[1].Expected!.Template.TemplateId);
+        Check.Equal(15u, wStoneSel.Debits[1].Count);
+        return Task.CompletedTask;
+    }
+
+    private static LocalItemTemplate MakeTimedStackable(uint templateId, uint stackLimit, long expiresAt)
+        => MakeStackable(templateId, stackLimit) with { PvfGiftItem = true, RelativeLifetimeSeconds = 86400u, ResourceExpiration = expiresAt };
+
+    private static LocalAssetsSnapshot SeedBagItems(LocalAssetsSnapshot baseAssets, params (LocalItemTemplate Template, uint Count, long? ExpiresAt)[] specs)
+    {
+        var list = baseAssets.Items.ToBuilder();
+        ushort slot = 121;
+        foreach (var (tpl, cnt, exp) in specs)
+        {
+            byte[] raw = new byte[119];
+            if (exp is { } expVal)
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(56, 4), checked((int)expVal));
+            list.Add(new LocalItemAsset(Guid.NewGuid(), tpl, cnt, 0, slot++, new(0, 0, ExpiresAt: exp), raw.ToImmutableArray(), []));
+        }
+        return baseAssets with { Items = list.ToImmutable() };
     }
 
     private sealed class SimpleItemTemplates : ILocalItemTemplates
