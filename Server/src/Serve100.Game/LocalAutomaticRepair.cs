@@ -25,8 +25,8 @@ public static class LocalAutomaticRepairRules
             throw new InvalidDataException("Automatic repair requires a ready ordinary town or dungeon");
         if(account.Premium.Services.Get(6)<=now.ToUnixTimeSeconds())throw new InvalidDataException("Automatic repair entitlement is inactive");
         var candidates=LocalItemRules.All(before).Where(row=>row.Location is 0 or 3&&row.Template.Kind!=LocalItemKind.Stackable
-            &&!row.Template.CharmEnergy&&row.Template.MaximumDurability>0).ToArray();
-        // The 100 client requests mode1 only after worn or quick-slot equipment
+            &&!LocalItemRules.DurabilityFreeEquipment(row.Template)&&!row.Template.CharmEnergy&&row.Template.MaximumDurability>0).ToArray();
+        // Native mode1 is requested only after worn or quick-slot equipment
         // reaches zero. Ordinary damaged bag items alone cannot claim a free use.
         if(!candidates.Any(row=>row.Attributes.Durability==0&&(row.Location==3||row.Location==0&&row.Slot<9)))
             return new(request,run,now,character,before,[],catalog,townScene);
