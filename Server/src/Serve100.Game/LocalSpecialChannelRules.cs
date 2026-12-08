@@ -172,8 +172,10 @@ public static class LocalSpecialChannelRules
             return Outcome(LocalEntryStatus.Invalid,account); // The real raid party authorizes its waiting room.
         if(!Ready(account,channel,routes))return Outcome(LocalEntryStatus.InvalidPhase,account);
         var origin=channel.Position!;
-        if(change.NativeNpc||change.TransitionKind!=0||change.TargetNpcId!=0||change.Town!=origin.Town
-            ||!Find(channel.SpecialChannelId)!.AllowsArea(change.Area))
+        var definition=Find(channel.SpecialChannelId)!;
+        bool allowClient110TargetNpc=IsClient110(channel.SpecialChannelId)&&change.TargetNpcId!=0;
+        if(change.NativeNpc||change.TransitionKind!=0||change.TargetNpcId!=0&&!allowClient110TargetNpc||change.Town!=origin.Town
+            ||!definition.AllowsArea(change.Area))
             return Outcome(LocalEntryStatus.Invalid,account);
         var target=new LocalTownPoint(origin.Town,change.Area,change.X,change.Y,change.Direction);
         bool replay=channel.LastTransition is {} prior&&prior.CharacterId==account.Selected!.Id

@@ -283,7 +283,7 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
         }
     }
     private CommerceItemPreheat ReadItemPreheat(ResourceItemFacts facts)
-        =>_resources.Cached("commerce-item-sale-v3",facts.Id.ToString(CultureInfo.InvariantCulture),()=>ParseItemPreheat(facts));
+        =>_resources.Cached("commerce-item-sale-v4",facts.Id.ToString(CultureInfo.InvariantCulture),()=>ParseItemPreheat(facts));
     private void PublishItemPreheat(uint id,CommerceItemPreheat item)
     {
         if(item.SalePrice is {} price)_sale.TryAdd(id,price);
@@ -385,6 +385,7 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
             if(_client110SaleShops.Contains((effectiveNpc,shop)))return;
         }
         bool verified=false;
+        bool npcHasMerchantRole=false;
         if(_resources.TryResolve("npc",effectiveNpc) is {} declaredNpc)
         {
             string npcPath=TownResourcePathResolver.TryNormalize(declaredNpc,"npc",".npc",out string normalized)?normalized:declaredNpc;
@@ -394,6 +395,7 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
                 {
                     string role=CommerceResourceTexts.Block(npcScript,"role");
                     verified=Regex.IsMatch(role,$@"`\[item shop(?: 2nd)?\]`\s+{shop}\b",RegexOptions.IgnoreCase);
+                    npcHasMerchantRole=verified||Regex.IsMatch(role,@"`\[(?:item shop(?: 2nd)?|limit trading system|raid shop|simple shop)\]`",RegexOptions.IgnoreCase);
                 }
                 catch(InvalidDataException){}
             }
@@ -406,7 +408,12 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
                 try
                 {
                     string npcField=CommerceResourceTexts.Section(shopScript,"NPC").Trim();
-                    verified=uint.TryParse(npcField,NumberStyles.None,CultureInfo.InvariantCulture,out uint ownerNpc)&&ownerNpc==effectiveNpc;
+                    if(uint.TryParse(npcField,NumberStyles.None,CultureInfo.InvariantCulture,out uint ownerNpc)&&ownerNpc!=0)
+                    {
+                        // 110CN 幽暗岛/神界限时交易/光迹商店等聚合商店（如 NPC 100001953 柏妮丝 -> 子商店 100000826/100000704）：
+                        // C22 卖出线包携带当前对话 NPC ID 与当前打开的子商店 ID，只要子商店存在合法归属且对话 NPC 具备商店/交易角色即合法放行。
+                        verified=ownerNpc==effectiveNpc||npcHasMerchantRole;
+                    }
                 }
                 catch(InvalidDataException){}
             }

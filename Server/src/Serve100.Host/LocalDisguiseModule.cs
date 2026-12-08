@@ -11,7 +11,7 @@ public static class LocalDisguiseModule
         var account=subject.Get<LocalAccountSnapshot>();
         var state=subject.Get<LocalDisguiseState>();
         var run=subject.Get<LocalDungeonState>();
-        if(account is null||state is null||!state.Current(account)||account.Phase!=LocalEntryPhase.TownReady
+        if(account is null||state is null||!state.Current(account)||account.Phase is not (LocalEntryPhase.TownReady or LocalEntryPhase.Selected)
             ||state.Character!=view.Id||state.Town!=view.Town||state.Area!=view.Area||state.Kind==0||state.EndsAt<=DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             ||run is not null&&run.Current(account)&&run.Phase is not (LocalDungeonPhase.Idle or LocalDungeonPhase.Selecting))return view;
         return view with {Disguise=new(state.Kind,state.Form)};

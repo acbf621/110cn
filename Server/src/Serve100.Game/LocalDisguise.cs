@@ -3,7 +3,11 @@ namespace Serve100.Game;
 
 public sealed record LocalDisguiseForm(byte Kind,uint Template,int Seconds);
 public sealed record LocalDisguiseDefinition(LocalItemTemplate Source,ImmutableArray<LocalDisguiseForm> Forms);
-public interface ILocalDisguiseCatalog {LocalDisguiseDefinition? Definition {get;}}
+public interface ILocalDisguiseCatalog
+{
+    LocalDisguiseDefinition? Definition {get;}
+    LocalDisguiseDefinition? Find(uint templateId)=>templateId==LocalDisguiseRules.Book?Definition:null;
+}
 public sealed record LocalDisguiseUseCommand(LocalPotionUseCommand Request):SessionCommand;
 public sealed record LocalDisguiseApplyCommand(ushort Sequence,byte Kind,uint Form,uint Source):SessionCommand;
 public sealed record LocalDisguiseCancelCommand(ushort Sequence):SessionCommand;
@@ -32,12 +36,17 @@ public static class LocalDisguiseRules
     {
         LocalAssetsRules.Validate(before,account);
         var c=account.Selected??throw new InvalidDataException("Disguise requires a selected character");
-        if(account.Phase!=LocalEntryPhase.TownReady||!c.Gameplay.Initialized||c.Gameplay.Progression.Hp==0||now<=0
-            ||use.List!=0||use.Reserved!=0||use.NativeReference==0||use.TemplateId!=Book)
+        if(account.Phase is not (LocalEntryPhase.TownReady or LocalEntryPhase.Selected)||!c.Gameplay.Initialized||c.Gameplay.Progression.Hp==0||now<=0
+            ||use.List!=0||use.Reserved!=0||use.NativeReference==0||use.TemplateId!=definition.Source.TemplateId)
             throw new InvalidDataException("Disguise source requires native44 and a living ready town character");
         var source=LocalItemRules.All(before).SingleOrDefault(x=>x.Location==0&&x.Slot==use.Slot)
             ??throw new InvalidDataException("Disguise source is absent");
-        if(source.Template.TemplateId!=Book||!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)
+        bool templateMatches=definition.Source.TemplateId==Book
+            ?LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)
+            :source.Template.Kind==LocalItemKind.Stackable
+                &&source.Template.TemplateId==definition.Source.TemplateId
+                &&source.Template.ResourceHash==definition.Source.ResourceHash;
+        if(source.Template.TemplateId!=definition.Source.TemplateId||!templateMatches
             ||!LocalItemRules.OrdinaryNew(source)||source.InstanceId==Guid.Empty||source.Count==0||source.Attributes.Locked
             ||!LocalItemQuickSlots.OpenInventory(source,before)||c.Level<source.Template.MinimumLevel
             ||!LocalItemRules.PermitsJob(source.Template.UsableJobs,c.Job)||LocalFixedExpirationPolicy.IsExpired(source,now)||definition.Forms.IsDefaultOrEmpty)
@@ -48,7 +57,7 @@ public static class LocalDisguiseRules
         LocalDisguiseDefinition definition,long now)
     {
         if(!state.Current(account)||account.Selected is not {} c||c.Town!=state.Town||c.Area!=state.Area
-            ||request.Source!=state.Use.TemplateId||request.Source!=Book||now<state.UsedAt
+            ||request.Source!=state.Use.TemplateId||request.Source!=definition.Source.TemplateId||now<state.UsedAt
             ||!definition.Forms.Any(x=>x.Kind==request.Kind&&x.Template==request.Form))
             throw new InvalidDataException("Disguise follow-up does not match a committed source and PVF form");
         if(state.Kind!=0)
@@ -84,19 +93,20 @@ public sealed class LocalDisguiseExecutor(ILocalAssetsStore store,ILocalDisguise
                 return new("LocalDisguise",new LocalDisguiseOutcome(LocalDisguiseStatus.Cancelled,account,Receipt:receipt with {Kind=0,Form=0,UsedAt=0,EndsAt=0}));
             }
             var townScene=LocalNativeItemSceneRules.RequireOrdinaryTownOrClient110Lobby(context,account,towns);
-            var definition=catalog.Definition??throw new InvalidDataException("Disguise resource is unavailable");
             if(command is LocalDisguiseApplyCommand apply)
             {
+                var definition=catalog.Find(apply.Source)??throw new InvalidDataException("Disguise resource is unavailable");
                 if(receipt is null)throw new InvalidDataException("Disguise requires a committed native44 source use");
                 items=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();
                 var next=LocalDisguiseRules.Apply(account,items,receipt,apply,definition,now);
                 return new("LocalDisguise",new LocalDisguiseOutcome(next==receipt?LocalDisguiseStatus.Replay:LocalDisguiseStatus.Applied,account,Receipt:next));
             }
             var use=((LocalDisguiseUseCommand)command).Request;
+            var useDefinition=catalog.Find(use.TemplateId)??throw new InvalidDataException("Disguise resource is unavailable");
             items=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();
             if(receipt is not null&&receipt.Current(account)&&receipt.Use==use&&receipt.Revision==items.Revision&&receipt.AccountRevision==items.AccountRevision)
                 return Reject(LocalDisguiseStatus.Replay,"Disguise source was already consumed; suppress native callback");
-            var nextItems=LocalDisguiseRules.Consume(account,items,use,definition,now);
+            var nextItems=LocalDisguiseRules.Consume(account,items,use,useDefinition,now);
             var write=townScene is null
                 ?await store.PrepareGameplayChangeAsync(account,items,account.Selected!,nextItems,token)
                 :await store.PrepareTownSceneGameplayChangeAsync(account,items,account.Selected!,nextItems,townScene,token);

@@ -127,15 +127,49 @@ public sealed partial class LocalCommerceCatalog
         try
         {
             var fields=(facts?.Script??new GiftResourceScript(text)).Fields;
+            bool isClient110=_resources.BudgetPolicy.IsClient110;
             string Unique(string name)
             {
                 var found=fields.Where(field=>field.Name==name).ToArray();
                 return found.Length==1?found[0].Value.Trim():"";
             }
-            string priceText=Unique("repair price"),gradeText=Unique("grade"),durabilityText=Unique("durability");
-            if(!int.TryParse(priceText,NumberStyles.None,CultureInfo.InvariantCulture,out int price)
-                || !int.TryParse(gradeText,NumberStyles.None,CultureInfo.InvariantCulture,out int grade)
-                || !ushort.TryParse(durabilityText,NumberStyles.None,CultureInfo.InvariantCulture,out ushort durability))return null;
+            bool TryParseTopOrLinearInt(string name,out int value)
+            {
+                value=0;
+                if(!isClient110)return int.TryParse(Unique(name),NumberStyles.None,CultureInfo.InvariantCulture,out value);
+                bool inLinear=false;
+                int? linearMax=null;
+                int topCount=0;
+                int topVal=0;
+                foreach(var field in fields)
+                {
+                    if(field.Name=="level linear ability"){inLinear=true;continue;}
+                    if(field.Name=="/level linear ability"){inLinear=false;continue;}
+                    if(field.Name!=name)continue;
+                    var tokens=field.Value.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+                    if(!inLinear)
+                    {
+                        if(tokens.Length==1&&int.TryParse(tokens[0],NumberStyles.None,CultureInfo.InvariantCulture,out int parsed))
+                        {topCount++;topVal=parsed;}
+                    }
+                    else if(tokens.Length>=1&&int.TryParse(tokens[^1],NumberStyles.None,CultureInfo.InvariantCulture,out int parsedMax))
+                    {
+                        linearMax=parsedMax;
+                    }
+                }
+                if(topCount==1){value=topVal;return true;}
+                if(linearMax is {} maxVal){value=maxVal;return true;}
+                return false;
+            }
+            string durabilityText=Unique("durability");
+            if(!ushort.TryParse(durabilityText,NumberStyles.None,CultureInfo.InvariantCulture,out ushort durability))return null;
+            if(!TryParseTopOrLinearInt("grade",out int grade))return null;
+            if(!TryParseTopOrLinearInt("repair price",out int price))
+            {
+                if(!isClient110||durability==0)return null;
+                // 110CN 部分活动/特殊装备（带 [durability]>0）缺省 [repair price]；按 [price] 或 0 兜底，防止拖死一键全修与自动修理。
+                if(!TryParseTopOrLinearInt("price",out price))price=0;
+            }
             EnsureRepairRatesPrepared();
             if(_repairRate is not {} preparedRate)return null;
             var definition=new LocalEquipmentRepairDefinition(id,facts?.Hash??_resources.Hash(path),grade,price,durability,preparedRate){SupportsCrafted=_craftedRepair};

@@ -1,10 +1,18 @@
-# S9A1 / Server100
+# DNF 110 级服务端（幽暗岛版本）
 
-面向匹配 DNF100 客户端的本地服务端，包含 **C# / .NET 10 服务端、MySQL 8.4 存储、抓包工具、启动器、资源兼容工具和客户端测试插件源码**。
+面向 **DNF 110 级幽暗岛版本（110CN 64 位客户端）** 的开源学习与研究服务端，包含 **C# / .NET 10 服务端、MySQL 8.4 存储、110CN 协议与函数知识库、云服登录器、GM 管理台、抓包工具、启动器、资源兼容工具和客户端测试插件源码**。
 
-已接入账号、角色、城镇、技能、任务、资产、商店、邮件及格兰之森、天空之城和后续主线资源副本流程。当前支持范围和未完成项见[功能状态](Docs/Features.md)。
+> 说明：项目由早期 100 级服务端架构演进而来，已完整桥接并接入 110 级幽暗岛版本协议与核心玩法；源码中部分历史工程/工具目录仍沿用 `Serve100.*`、`DNF100Launcher`、`QuickTest100` 等命名以保持兼容性，实际面向 110 级幽暗岛客户端运行。
 
-云服登录器与多账号适配的独立构建、初始化和验证边界见[云服登录器](CloudLauncher/README.md)。账号凭据和游戏存档统一使用一个 MySQL 数据库。
+### 110 级幽暗岛版本已接入核心内容
+
+- **职业与角色成长**：全职业（含弓箭手：旅人 / 缪斯）建角、转职与三觉成长，成长/装备指南、畅玩任务、战令系统、活动收集箱与每日/每周签到。
+- **110 级装备体系**：188B 装备扩展词条喂养与成长、属性传送、自定义史诗、装备融合/贴膜、装备之力魔法书、装备跨界、附魔/徽章/增幅强化与防具转甲。
+- **高级地下城与神界内容**：神界主线与普通/英豪白图、白云溪谷、索利达里斯、均衡仲裁者、风暴逆鳞、毁坏的寂静城、机械七战神实验室、贵族机要（含 48 格棋盘）、代号：盖波加、噩梦回廊。
+- **军团本与攻坚战**：**幽暗岛**、大魔法师的次元回廊、机械崛起：开战、失落之地：伊斯大陆、**机械崛起：巴卡尔攻坚战**（含 12 人团本流程与组队 P2P / 中继连接仲裁），同时兼容流放者山脉、黑鸦之境、希洛克、奥兹玛、未央幻境等经典玩法。
+- **社交与经济系统**：公会系统（大厅/训练/排行/红包）、拍卖行、跨账号邮寄、面对面交易、好友系统、宠物养成与变装、商城时装/礼包/契约等完整闭环。
+
+当前详细功能验收范围见[功能状态](Docs/Features.md)；云服登录器与多账号适配的独立构建、初始化和验证边界见[云服登录器](CloudLauncher/README.md)。账号凭据和游戏存档统一使用一个 MySQL 数据库。
 
 ## 使用说明与免责声明
 
@@ -18,7 +26,7 @@
 
 ## 启动
 
-需要 Windows x64、Git、.NET 10 SDK、Windows PowerShell 5.1，以及匹配的完整客户端。启动器和资源兼容工具可从本仓库编译，首次编译需要访问 NuGet。
+需要 Windows x64、Git、.NET 10 SDK、Windows PowerShell 5.1，以及匹配的 **DNF 110 级幽暗岛完整客户端**。启动器和资源兼容工具可从本仓库编译，首次编译需要访问 NuGet。
 
 Git 仓库不提供 `Script.pvf`，需自行提供与客户端一致的 PVF 文件（支持自行修改）。一键启动可从客户端准备服务端副本，也可手动放到 `Server/Data/Pvf/Script.pvf` 后按[Setup](Docs/Setup.md)检查资源；服务端将其作为本地只读输入。
 
@@ -27,10 +35,10 @@ Git 仓库不提供 `Script.pvf`，需自行提供与客户端一致的 PVF 文�
 也可提前单独编译并安装客户端工具：
 
 ```powershell
-.\Tool\Commands\BUILD_CLIENT_TOOLS.bat -ClientDirectory "D:\DNF\DNF100"
+.\Tool\Commands\BUILD_CLIENT_TOOLS.bat -ClientDirectory "D:\DNF\110CN"
 ```
 
-此入口构建 `DNF100Launcher.exe` 与配套 `ResourceCompatibility`，按实际产物哈希登记到客户端 `LocalTools/SourceBuilds`；之后使用下面的日常启动入口。安装前关闭该客户端。仅编译时省略 `-ClientDirectory`，候选留在 `Work/ClientToolsBuild`。详细步骤见[客户端工具](ClientTools/README.md)。
+此入口构建启动器与配套 `ResourceCompatibility`，按实际产物哈希登记到客户端 `LocalTools/SourceBuilds`；之后使用下面的日常启动入口。安装前关闭该客户端。仅编译时省略 `-ClientDirectory`，候选留在 `Work/ClientToolsBuild`。详细步骤见[客户端工具](ClientTools/README.md)。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -48,10 +56,10 @@ Git 仓库不提供 `Script.pvf`，需自行提供与客户端一致的 PVF 文�
 也可指定客户端目录：
 
 ```powershell
-.\一键启动.bat -ClientDirectory "D:\DNF\DNF100"
+.\一键启动.bat -ClientDirectory "D:\DNF\110CN"
 ```
 
-默认连接 `127.0.0.1`，频道端口 `7001`、游戏端口 `10019`。当前客户端连接方案用于本机运行。详细配置见[开始使用](开始使用.md)和[Setup](Docs/Setup.md)。
+默认连接 `127.0.0.1`，详细端口与运行配置见[开始使用](开始使用.md)和[Setup](Docs/Setup.md)。
 
 ## 编译与测试
 
@@ -63,19 +71,19 @@ Git 仓库不提供 `Script.pvf`，需自行提供与客户端一致的 PVF 文�
 .\Tool\Commands\START_SERVER.bat
 ```
 
-第三条命令仅启动服务端。构建输出位于 `Server/artifacts`；TEST默认快速smoke，使用独立合成数据，不需要客户端。普通修复可用`TEST.bat --group quests`或`--case '<用例名称子串>'`运行受影响回归；`--list`查看用例，`--rerun-failed '<JSON报告路径>'`复跑失败项。源码、配置和产物哈希匹配时复用构建，源码变化自动构建，`--rebuild`强制重编译。
+第三条命令仅启动服务端。构建输出位于 `Server/artifacts`；`TEST.bat` 默认快速 smoke，使用独立合成数据，不需要客户端。普通修复可用 `TEST.bat --group quests` 或 `--case '<用例名称子串>'` 运行受影响回归；`--list` 查看用例，`--rerun-failed '<JSON报告路径>'` 复跑失败项。源码、配置和产物哈希匹配时复用构建，源码变化自动构建，`--rebuild` 强制重编译。
 
-公共静态检查与smoke使用 `.\Tool\Commands\CHECK.bat`，另需 Python 3，也可用`--group`/`--case`选择回归。完整basic用`CHECK.bat --all`或`TEST.bat --suite basic`显式执行，完整full用`TEST.bat --suite full`；完整套件按需要选择，不是普通修复的默认门槛。开发与验证要求见[CONTRIBUTING](CONTRIBUTING.md)、[AGENTS](AGENTS.md)和[Testing](Docs/Testing.md)。
+公共静态检查与 smoke 使用 `.\Tool\Commands\CHECK.bat`（另需 Python 3），也可用 `--group`/`--case` 选择回归。完整 basic 用 `CHECK.bat --all` 或 `TEST.bat --suite basic` 显式执行，完整 full 用 `TEST.bat --suite full`；完整套件按需要选择，不是普通修复的默认门槛。开发与验证要求见[CONTRIBUTING](CONTRIBUTING.md)、[AGENTS](AGENTS.md)和[Testing](Docs/Testing.md)。
 
 ## 构建 Release 发布包
 
-双击根目录的[构建Release.bat](构建Release.bat)，或运行 `.\Tool\Commands\PUBLISH.bat`。脚本冻结当前源码，在临时隔离目录构建 Windows x64 自包含服务端，输出到 `dist/Server100-win-x64-时间戳/`，同时生成同名 ZIP 和 `.zip.sha256`。构建完成后显示路径；双击运行时窗口保留，便于查看成功或失败信息。
+双击根目录的[构建Release.bat](构建Release.bat)，或运行 `.\Tool\Commands\PUBLISH.bat`。脚本冻结当前源码，在临时隔离目录构建 Windows x64 自包含服务端，输出到 `dist/` 目录，同时生成同名 ZIP 和 `.zip.sha256`。构建完成后显示路径；双击运行时窗口保留，便于查看成功或失败信息。
 
-构建机器需要 Git、.NET 10 SDK、NuGet 访问、Zig 0.16.0，以及本地 `Server/Data/Pvf/Script.pvf`。收件人无需安装 .NET，解压后双击包内“一键启动.bat”，首次选择客户端目录，后续直接启动服务端和游戏。包内包含四个配套运行资源、自包含客户端启动工具与测试插件，首次配置默认开启本地 GM；不包含游戏客户端、玩家存档、个人配置或抓包工具。构建不启停现有服务，也不替换在线程序；未提交的当前源码会纳入快照并在发布身份中标记。详情见[程序包分发](Docs/Distribution.md)。
+构建机器需要 Git、.NET 10 SDK、NuGet 访问、Zig 0.16.0，以及本地 `Server/Data/Pvf/Script.pvf`。收件人无需安装 .NET，解压后双击包内“一键启动.bat”，首次选择客户端目录，后续直接启动服务端和游戏。包内包含配套运行资源、自包含客户端启动工具与测试插件，首次配置默认开启本地 GM；不包含游戏客户端、玩家存档、个人配置或抓包工具。构建不启停现有服务，也不替换在线程序；未提交的当前源码会纳入快照并在发布身份中标记。详情见[程序包分发](Docs/Distribution.md)。
 
 ## 客户端测试插件
 
-测试插件 QuickTest100 提供怪物秒杀与移速调整。已安装插件版本后，通过“一键启动”或“编译并启动”进入游戏，启动脚本会在游戏窗口就绪后自动加载。运行版本由 `runtime/plugins/QuickTest100/current.json` 指向 `releases/<版本>`；只有源码、没有已安装版本时不会自动加载。源码、安装边界与版本说明见 [Plugins/QuickTest100](Plugins/QuickTest100/README.md)。
+客户端测试插件（目录沿用历史命名 `QuickTest100`）提供怪物秒杀与移速调整。已安装插件版本后，通过“一键启动”或“编译并启动”进入游戏，启动脚本会在游戏窗口就绪后自动加载。运行版本由 `runtime/plugins/QuickTest100/current.json` 指向 `releases/<版本>`；只有源码、没有已安装版本时不会自动加载。源码、安装边界与版本说明见 [Plugins/QuickTest100](Plugins/QuickTest100/README.md)。
 
 每次加载后两项功能默认关闭。在游戏窗口处于前台时，单独按下并松开对应按键即可切换，再按一次关闭：
 
@@ -121,31 +129,30 @@ GM 命令默认关闭，与测试插件快捷键分别控制。当前支持本�
 | `//item 物品ID [数量]` | 发放支持的物品，数量省略时为 1；例如 `//item 1107 10`。必须在城镇就绪状态，仍检查包格、堆叠和负重。输入时不带方括号。 |
 | `//quest 任务ID` | 在城镇强制接取已知且支持的任务，跳过等级和前置任务条件；仍检查职业分支和最多 20 个活动任务的容量。接取不等于完成目标。 |
 | `//questclear2 任务ID` | 在城镇写入任务完成标记，并移除对应活动任务；不发经验、物品、SP 或觉醒奖励，也不扣交付材料。不能用它代替正常觉醒任务领奖。 |
-| `//apc 编号 [等级] [阵营]` | 副本中召唤APC；例如 `//apc 5409`。等级默认-1（当前人物等级），阵营默认友方，也支持中立/敌方；详见[GM命令](Docs/Modules/Gm.md)。 |
+| `//apc 编号 [等级] [阵营]` | 副本中召唤 APC；例如 `//apc 5409`。等级默认 -1（当前人物等级），阵营默认友方，也支持中立/敌方；详见[GM命令](Docs/Modules/Gm.md)。 |
 | `//kill` | 角色存活且副本房间加载完成后，清除当前房间的活怪，沿现有流程处理经验、掉落及任务进度。这是一次性命令，换房后需要再次输入。 |
 
 未知 ID、未支持的特殊物品或任务、职业不匹配、背包空间不足和场景不符会被拒绝。已经完成的任务不会重复修改；已经处理的怪物不会重复发奖。游戏内以背包、任务列表和怪物状态的实际更新为准；无变化时先检查授权、启动方式、场景及 ID，再查看服务端 `LocalGm*` 诊断。
 
-目前聊天桥接只支持上表四种命令。点券发放使用独立的本机运营入口，不是聊天命令；详细权限、限制与运营入口见 [GM 说明](Docs/Modules/Gm.md)。
+点券发放与物品定制使用独立的本机/Web 运营入口，不是聊天命令；详细权限、限制与运营入口见 [GM 说明](Docs/Modules/Gm.md)。
 
 ## 目录与数据
 
 | 路径 | 内容 |
 | --- | --- |
-| `Server/src`、`Server/tests` | 服务端五项目源码与测试 |
-| `Server/Data` | 频道脚本、sk.dat、资源解码配置及校验清单；PVF由用户在本地补齐 |
+| `Server/src`、`Server/tests` | 服务端五项目源码与测试（工程沿用 `Serve100.*` 历史命名，面向 110 级幽暗岛协议） |
+| `Server/Data` | 频道脚本、`sk.dat`、`Client110Profile.json` 解码配置及校验清单；PVF 由用户在本地补齐 |
+| `CloudLauncher` | 云服登录器、多账号转发与部署脚本 |
 | `Plugins/QuickTest100` | 客户端测试插件源码 |
-| `ClientTools` | 客户端启动与插件加载脚本 |
-| `ClientTools/Launcher`、`ClientTools/ResourceCompatibility` | DNF100Launcher 与贴图、音乐、音效路径兼容工具源码及生成器 |
+| `ClientTools` | 客户端启动器、WebView2 登录器与插件加载脚本 |
+| `ClientTools/Launcher`、`ClientTools/ResourceCompatibility` | 客户端启动器与贴图、音乐、音效路径兼容工具源码及生成器 |
 | `Tool` | 编译、启停、抓包和仓库检查工具 |
-| `Docs` | 配置、协议、模块和开发说明 |
+| `Docs`、`Docs/110CN` | 配置、模块说明、110CN 协议与函数知识库（`Docs/110CN/protocol-db`）及开发规范 |
 
 玩家数据库位于 `Server/runtime/data`；完整应用层原始帧和可解码明文写入 `Server/runtime/logs/frames.jsonl`，实时窗口日志位于 `Server/runtime/logs/captures/<id>/packets.log`。抓包与解码范围见[Capture](Docs/Capture.md)。
 
 ## 仓库范围
 
-主分支为 `main`，远程地址为 [codeberg.org/hongye/S9A1](https://codeberg.org/hongye/S9A1)。服务端与测试插件位于同一仓库，服务端直接放在 `Server` 下。
-
-仓库包含服务端、启动器、资源兼容工具、插件的源码、文档、配置示例，以及[资源清单](Server/Data/resource-manifest.json)中 `IncludedInGit=true` 的三个运行资源：频道脚本、sk.dat和资源解码配置。`Script.pvf` 保留在本地并由Git忽略，禁止重新加入跟踪；清单中的 PVF 大小与 SHA256 仅保留为来源参考，不限制本地修改。客户端、启动器二进制、编译输出、玩家数据库、本机配置和原始抓包不提交。后续上传步骤见[RepositoryUpload](Docs/RepositoryUpload.md)。
+仓库包含 110 级幽暗岛服务端、云服登录器、启动器、资源兼容工具、插件的源码、文档、配置示例，以及[资源清单](Server/Data/resource-manifest.json)中 `IncludedInGit=true` 的运行资源（频道脚本、`sk.dat` 和资源解码配置）。`Script.pvf` 保留在本地并由 Git 忽略，禁止重新加入跟踪；清单中的 PVF 大小与 SHA256 仅保留为来源参考，不限制本地修改。客户端、启动器二进制、编译输出、玩家数据库、本机配置和原始抓包不提交。后续上传步骤见[RepositoryUpload](Docs/RepositoryUpload.md)。
 
 非官方研究项目，顶层许可证待定。保留[资源来源](Docs/BundledResources.md)、[许可状态](LICENSE_STATUS.md)和[第三方通知](THIRD_PARTY_NOTICES.md)。

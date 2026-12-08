@@ -26,7 +26,7 @@ public sealed class LocalEvildomChallengeHost(LocalPartyWorld world,LocalEvildom
         var identity=LocalPartyIdentity.CaptureEvildomChallenge(source.Session,66,false);
         var capturedRun=source.Session.Snapshot.Get<LocalDungeonState>();
         var scope=capturedRun?.Scene is {} room?new LocalEvildomChallengeSceneScope(capturedRun.RunId,room.X,room.Y,capturedRun.Phase):null;
-        SessionCommand? command=Parse(packet,captured?.Roster.Members.Single(m=>m.Identity.Session==source.Session).Slot??0);
+        SessionCommand? command=Parse(packet,captured?.Roster.Members.Single(m=>m.Identity.Session==source.Session).Slot??0,source.Client110Bridge);
         var gate=Gate(source);await gate.WaitAsync(token);
         try
         {
@@ -204,12 +204,12 @@ public sealed class LocalEvildomChallengeHost(LocalPartyWorld world,LocalEvildom
         recipient.TrySendBatchChunked(frames,guard);
     }
     private static byte[] Frame(byte cls,ushort opcode,ushort sequence,byte[] body)=>PacketCodec.EncodeGame(PacketDirection.ServerToClient,cls,opcode,sequence,body);
-    private static SessionCommand? Parse(WirePacket packet,byte member)
+    private static SessionCommand? Parse(WirePacket packet,byte member,bool client110Bridge)
     {
         switch(packet.Opcode)
         {
             case 15:if(packet.Body.Length!=4)throw new ProtocolException("CN native selector requires its complete U32 dungeon");return new LocalDungeonSelectCommand(LocalDungeonPackets.ReadSelector(packet.Body));
-            case 16:var enter=RequestParser.Enter(packet.Body);return new LocalDungeonEnterCommand(enter.Dungeon,LocalDungeonPackets.SupportedOptions(enter),enter.QuestHint){Difficulty=enter.Difficulty,ChallengeStage=enter.Field5};
+            case 16:var enter=RequestParser.Enter(packet.Body);return new LocalDungeonEnterCommand(enter.Dungeon,client110Bridge?Client110DungeonModule.SupportedOptions110(enter):LocalDungeonPackets.SupportedOptions(enter),enter.QuestHint){Difficulty=enter.Difficulty,ChallengeStage=enter.Field5};
             case 37:LocalDungeonPackets.ReadLoaded(packet.Body);return new LocalDungeonLoadedCommand();
             case 39:var death=LocalDungeonPackets.ReadDeathReport(packet.Body);return new LocalDungeonDeathCommand(death.ActorKey,death.ReportedOwnerKey,death.CompleteBody);
             case 40:var player=LocalRevivalPackets.ReadDeath(packet.Body);return new LocalPlayerDeathCommand(player.X,player.Y,player.Related);

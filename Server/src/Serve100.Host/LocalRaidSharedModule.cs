@@ -261,9 +261,10 @@ public sealed class LocalRaidSharedModule
                             case 16:
                                 var enter=RequestParser.Enter(packet.Body);
                                 requestedDungeon=enter.Dungeon;
+                                bool supportedOptions=context.Client110Bridge?Client110DungeonModule.SupportedOptions110(enter):LocalDungeonPackets.SupportedOptions(enter);
                                 if(fence is null||projection.Run is not {} selected||enter.Dungeon!=selected.Prepared.Dungeon
                                     ||enter.Difficulty!=selected.Prepared.Layout.Difficulty||enter.Field5!=selected.Prepared.Layout.ChallengeStage
-                                    ||!LocalDungeonPackets.SupportedOptions(enter)||enter.QuestHint is not (0 or uint.MaxValue))
+                                    ||!supportedOptions||enter.QuestHint is not (0 or uint.MaxValue))
                                     refusal="Entry options do not match the current prepared shared dungeon";
                                 else input=new LocalRaidSharedEnterInput(fence,packet.Sequence);
                                 break;

@@ -69,13 +69,17 @@ public static partial class Client110FestivalItemsModule
         Action<uint, uint>? preparePetEvolution = null,
         Client110GrowthSupportCatalogData? growthSupportCatalog = null,
         Client110NightmareCloisterCatalogData? nightmareCloisterCatalog = null,
-        ILocalExpertJobCatalog? expertJobs = null)
+        ILocalExpertJobCatalog? expertJobs = null,
+        ILocalDisguiseCatalog? disguises = null)
     {
         var collectHandler = new CollectBoxHandler(catalog, collectBoxes, clock);
+        var disguiseFollowUpHandler = new DisguiseFollowUpHandler();
         return new Dictionary<ushort, IFrameHandler>
         {
             [Client110FestivalItemsPackets.DisassembleOpcode] = new DisassembleHandler(battlePass),
-            [Client110FestivalItemsPackets.PotionOpcode] = new PotionHandler(experienceItems, quests, unlockSpecialChannelQuests, expertJobs),
+            [Client110FestivalItemsPackets.PotionOpcode] = new PotionHandler(experienceItems, quests, unlockSpecialChannelQuests, expertJobs, disguises),
+            [211] = disguiseFollowUpHandler,
+            [212] = disguiseFollowUpHandler,
             [Client110FestivalItemsPackets.UpgradeOpcode] = new Upgrade80Handler(prepareCraft),
             [Client110FestivalItemsPackets.QualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.QualityBoxOpcode),
             [Client110FestivalItemsPackets.AvatarEmblemOpcode] = new AvatarEmblemHandler(quests, unlockSpecialChannelQuests),
@@ -423,7 +427,8 @@ public static partial class Client110FestivalItemsModule
         ILocalExperienceItemCatalog? experienceItems = null,
         ILocalQuestCatalog? quests = null,
         bool unlockSpecialChannelQuests = false,
-        ILocalExpertJobCatalog? expertJobs = null) : IFrameHandler
+        ILocalExpertJobCatalog? expertJobs = null,
+        ILocalDisguiseCatalog? disguises = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -462,6 +467,41 @@ public static partial class Client110FestivalItemsModule
             // 110CN 经验药水 / 经验胶囊同样走 C44，必须优先分流到 LocalExperienceItemCommand 并按 110CN 协议回推 188B 资产与角色刷新。
             if (experienceItems?.GetExperienceItem(use.TemplateId) is not null)
                 return await HandleExperienceItemAsync(use, packet.Sequence, context, quests, unlockSpecialChannelQuests, token);
+
+            // 110CN 变装玩具 / 变装书（[disguise] / [random disguise]，如 490714401 徐福记变装玩具）走 C44 消费并下发 ACK44 + 188B N14。
+            if (disguises?.Find(use.TemplateId) is not null)
+            {
+                var disguiseEffect = await context.Session.SubmitAsync(
+                    new LocalDisguiseUseCommand(new(packet.Sequence, use.Slot, use.List, use.NativeReference, use.TemplateId, use.Reserved)),
+                    token);
+                var disguiseOutcome = disguiseEffect.Outcome as LocalDisguiseOutcome
+                    ?? throw new ProtocolException("Disguise owner omitted its result");
+                if (disguiseOutcome.Result == LocalDisguiseStatus.LeaseLost)
+                    throw new ProtocolException("Disguise account owner is retired");
+
+                var disguiseBodies = new List<(byte Class, ushort Opcode, byte[] Body)>
+                {
+                    (1, Client110FestivalItemsPackets.PotionOpcode,
+                        disguiseOutcome.Result == LocalDisguiseStatus.Used
+                            ? LocalPotionPackets.Accepted(use)
+                            : LocalPotionPackets.Rejected(use))
+                };
+                if (disguiseOutcome.Result is LocalDisguiseStatus.Used or LocalDisguiseStatus.Replay
+                    && disguiseOutcome.Assets is { } disguiseAssets)
+                {
+                    disguiseBodies.Add((0, 14, ConsumableSlotDelta188(disguiseAssets, use.Slot)));
+                }
+                await SendAllAsync(context, packet.Sequence, disguiseBodies, token);
+                await context.RecordResultAsync("Client110Disguise" + disguiseOutcome.Result, JsonSerializer.Serialize(new
+                {
+                    use.TemplateId,
+                    use.Slot,
+                    use.List,
+                    disguiseOutcome.Reason,
+                    Revision = disguiseOutcome.Assets?.Revision
+                }));
+                return new("Client110Disguise" + disguiseOutcome.Result, disguiseOutcome.Reason);
+            }
 
             var command = new LocalPotionUseCommand(packet.Sequence, use.Slot, use.List, use.NativeReference, use.TemplateId, use.Reserved)
             {
@@ -580,6 +620,58 @@ public static partial class Client110FestivalItemsModule
                 Level = outcome.Account.Selected?.Level
             }));
             return new("Client110ExperienceItem" + outcome.Result, outcome.Reason);
+        }
+    }
+
+    // ======================== C211 / C212 变装生效与取消（无 ACK，仅投影 110CN N2 Mode0） ========================
+
+    private sealed class DisguiseFollowUpHandler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            SessionCommand command;
+            if (packet.Opcode == 211)
+            {
+                var request = LocalDisguisePackets.Read(packet.Body);
+                command = new LocalDisguiseApplyCommand(packet.Sequence, request.Kind, request.Form, request.Source);
+            }
+            else
+            {
+                // 贵族机要切棋盘等场景客户端可能附带发送 C212（0B 或零填充），无活跃变装时保持静默兼容。
+                if (packet.Body.AsSpan().IndexOfAnyExcept((byte)0) >= 0)
+                    LocalDisguisePackets.ReadCancel(packet.Body);
+                command = new LocalDisguiseCancelCommand(packet.Sequence);
+            }
+
+            var effect = await context.Session.SubmitAsync(command, token);
+            var outcome = effect.Outcome as LocalDisguiseOutcome
+                ?? throw new ProtocolException("Disguise owner omitted its result");
+            if (outcome.Result == LocalDisguiseStatus.LeaseLost)
+                throw new ProtocolException("Disguise account owner is retired");
+
+            if (outcome.Result is LocalDisguiseStatus.Applied or LocalDisguiseStatus.Cancelled or LocalDisguiseStatus.Replay
+                && outcome.Account.Selected is { } character)
+            {
+                var run = context.Session.Snapshot.Get<LocalDungeonState>();
+                if (outcome.Account.Phase is LocalEntryPhase.TownReady or LocalEntryPhase.Selected
+                    && (run is null || !run.Current(outcome.Account) || run.Phase is LocalDungeonPhase.Idle or LocalDungeonPhase.Selecting))
+                {
+                    var view = LocalEntryModule.View(character);
+                    await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, packet.Sequence,
+                        LocalActorProjection.Mode0(context, view)), token);
+                }
+            }
+
+            string resultName = packet.Opcode == 212 && outcome.Result == LocalDisguiseStatus.Rejected
+                ? "Client110DisguiseCancelObserved"
+                : "Client110Disguise" + outcome.Result;
+            await context.RecordResultAsync(resultName, JsonSerializer.Serialize(new
+            {
+                packet.Opcode,
+                outcome.Reason,
+                Revision = outcome.Assets?.Revision
+            }));
+            return new(resultName, outcome.Reason);
         }
     }
 

@@ -1,6 +1,6 @@
 # 110CN 协议与函数知识库 (`dnf110_knowledge.db`)
 
-> 生成时间：`2026-12-07T12:58:22Z` | 构建耗时：`2.21s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
+> 生成时间：`2026-12-08T02:23:17Z` | 构建耗时：`1.8s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
 
 ## 1. 数据总览
 
@@ -10,8 +10,8 @@
 | **客户端函数 (`functions`)** | **708** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
 | **关键流程/避坑 (`flows`)** | **138** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
 | **DNF.exe 二进制直扫** | C2S 1297 / ACK 1147 / NOTI 1708 | 附官方枚举名表 CMD 2163 + NOTI 2475 |
-| **C2S 服务端对接状态** | implemented 420 / silent 24 / missing 877 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
-| **协议验证层级** | curated 768 / index_asset 111 / auto_binary 3304 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
+| **C2S 服务端对接状态** | implemented 422 / silent 24 / missing 875 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
+| **协议验证层级** | curated 771 / index_asset 111 / auto_binary 3301 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
 
 ## 2. 常用秒查与增量回写命令
 
@@ -47,15 +47,15 @@ python build_knowledge_db.py --no-cache
 | `uncategorized` | 1119 | 323 | 320 | 476 | 25 | 4 | 1 |
 | `dungeon_combat` | 729 | 220 | 159 | 350 | 38 | 3 | 97 |
 | `events_misc` | 362 | 70 | 76 | 216 | 10 | 2 | 21 |
-| `quest_adventure` | 270 | 107 | 97 | 66 | 27 | 2 | 62 |
+| `quest_adventure` | 271 | 108 | 97 | 66 | 29 | 2 | 64 |
 | `inventory_assets` | 268 | 95 | 92 | 81 | 39 | 0 | 47 |
 | `social_guild` | 182 | 60 | 78 | 44 | 19 | 0 | 30 |
 | `entry_assets` | 148 | 80 | 31 | 37 | 73 | 7 | 148 |
-| `entry_system` | 145 | 41 | 43 | 61 | 3 | 0 | 6 |
+| `entry_system` | 145 | 41 | 43 | 61 | 3 | 1 | 7 |
 | `commerce_mall` | 133 | 38 | 39 | 56 | 2 | 4 | 4 |
 | `bakal_legion` | 128 | 46 | 28 | 54 | 42 | 1 | 118 |
 | `party_coop` | 123 | 36 | 25 | 62 | 1 | 0 | 2 |
-| `advanced_dungeon` | 104 | 37 | 30 | 37 | 36 | 1 | 103 |
+| `advanced_dungeon` | 103 | 36 | 30 | 37 | 36 | 0 | 103 |
 | `raid_shared` | 99 | 24 | 18 | 57 | 0 | 0 | 0 |
 | `social_chat` | 78 | 28 | 22 | 28 | 13 | 0 | 23 |
 | `equipment_growth` | 68 | 24 | 24 | 20 | 6 | 0 | 5 |

@@ -34,7 +34,7 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
         {
             SessionCommand? command=packet.Opcode switch
             {
-                1644=>Start(packet.Body),1645=>MovieCompleted(packet.Body),1735=>Fail(packet.Body),15=>Select(packet.Body),16=>Enter(packet.Body),
+                1644=>Start(packet.Body),1645=>MovieCompleted(packet.Body),1735=>Fail(packet.Body),15=>Select(packet.Body),16=>Enter(packet.Body,source.Client110Bridge),
                 37=>Loaded(packet.Body),39=>Death(packet.Body),45=>Move(packet),191=>Control(packet.Body),72=>Retreat(packet.Body,captured?.Run.RunId??Guid.Empty),
                 40=>PlayerDeath(packet.Body),41=>new LocalCoinRevivalCommand(LocalRevivalPackets.ReadRevive(packet.Body)),117=>Confirm(packet.Body),42 or 132=>Return(packet.Body),_=>null
             };
@@ -244,10 +244,10 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
     private static SessionCommand Fail(byte[] body){LocalOculusPackets.ReadFail(body);return new LocalEvildomWarFailCommand();}
     private static SessionCommand Select(byte[] body)
     {if(body.Length!=4)throw new ProtocolException("Evildom selector requires exactly four native bytes");return new LocalDungeonSelectCommand(LocalDungeonPackets.ReadSelector(body));}
-    private static SessionCommand Enter(byte[] body)
+    private static SessionCommand Enter(byte[] body,bool client110Bridge)
     {
         var dto=RequestParser.Enter(body);
-        return new LocalDungeonEnterCommand(dto.Dungeon,LocalDungeonPackets.SupportedOptions(dto),dto.QuestHint)
+        return new LocalDungeonEnterCommand(dto.Dungeon,client110Bridge?Client110DungeonModule.SupportedOptions110(dto):LocalDungeonPackets.SupportedOptions(dto),dto.QuestHint)
             {Difficulty=dto.Difficulty,ChallengeStage=dto.Field5};
     }
     private static SessionCommand Loaded(byte[] body){LocalDungeonPackets.ReadLoaded(body);return new LocalDungeonLoadedCommand();}

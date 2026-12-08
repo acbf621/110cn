@@ -11,8 +11,8 @@ public static class Client110BridgeModule
 {
     internal static readonly ushort[] ObservedNoReplyOpcodes =
     [
-        209, 212, 283, 284, 316, 469, 470, 495, 782, 822, 863, 1289, 1462, 1465, 1786, 1837, 1838, 1839, 1840,
-        1952, 2040, 2059, 2068, 2077, 2154, 2155, 2159, 2161
+        209, 283, 284, 316, 469, 470, 495, 782, 822, 863, 1289, 1462, 1465, 1786, 1837, 1838, 1839, 1840,
+        1952, 2040, 2059, 2068, 2077, 2114, 2154, 2155, 2159, 2161
     ];
 
     public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes(

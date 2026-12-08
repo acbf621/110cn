@@ -52,7 +52,31 @@ internal static class LocalPreparedGameplayProof
         if(!LocalAssetsRules.MatchesMaterialization(before,planned,assets))throw new InvalidDataException("Prepared gameplay changes its frozen asset plan");
         if(next.Selected is null||!LocalSpecialAssetsRules.MatchesSpecialMaterialization(character.Gameplay,next.Selected.Gameplay))
             throw new InvalidDataException("Prepared gameplay changes its frozen special acquisition plan");
-        var materializedCharacter=character with {Gameplay=character.Gameplay with {SpecialAssets=next.Selected.Gameplay.SpecialAssets}};
+        var actualRows=LocalItemRules.All(assets);
+        var priorIds=LocalItemRules.All(before).Concat(account.Selected?.Gameplay.ReservedAssets()??[]).Select(r=>r.InstanceId).ToHashSet();
+        var actualMailbox=next.Selected.Gameplay.Mailbox;
+        var plannedMailbox=character.Gameplay.Mailbox;
+        var normalizedMailbox=actualMailbox with {Mails=actualMailbox.Mails.Select(mail=>
+        {
+            var plan=plannedMailbox.Mails.SingleOrDefault(m=>m.MailId==mail.MailId);if(plan is null)return mail;
+            return mail with {Attachments=mail.Attachments.Select(a=>plan.Attachments.SingleOrDefault(p=>p.ClaimId==a.ClaimId) is {Asset.InstanceId:var id}&&id==Guid.Empty
+                ?a with {Asset=a.Asset with {InstanceId=Guid.Empty}}:a).ToImmutableArray()};
+        }).ToImmutableArray()};
+        var normalizedGameplay=next.Selected.Gameplay with {SpecialAssets=character.Gameplay.SpecialAssets,Mailbox=normalizedMailbox};
+        if(!LocalItemRules.SameProfile(normalizedGameplay,character.Gameplay))
+            throw new InvalidDataException("Prepared gameplay changes its character or unrelated account facts");
+        var reserved=next.Selected.Gameplay.ReservedAssets();
+        if(reserved.Any(r=>r.InstanceId==Guid.Empty)||reserved.Select(r=>r.InstanceId).Concat(actualRows.Select(r=>r.InstanceId)).Distinct().Count()!=reserved.Length+actualRows.Length)
+            throw new InvalidDataException("Prepared mailbox attachment identity is empty or has another owner");
+        foreach(var mail in plannedMailbox.Mails)
+            foreach(var attachment in mail.Attachments.Where(a=>a.Asset.InstanceId==Guid.Empty))
+            {
+                var committed=actualMailbox.Mails.Single(m=>m.MailId==mail.MailId).Attachments.Single(a=>a.ClaimId==attachment.ClaimId).Asset;
+                if(committed.InstanceId==Guid.Empty||priorIds.Contains(committed.InstanceId))
+                    throw new InvalidDataException("New mail attachment reused an existing asset identity");
+            }
+        LocalMailboxRules.Validate(actualMailbox);
+        var materializedCharacter=character with {Gameplay=character.Gameplay with {SpecialAssets=next.Selected.Gameplay.SpecialAssets,Mailbox=actualMailbox}};
         var expected=LocalAssetsRules.ProposedGameplayAccount(account,before,materializedCharacter,planned with
             {AccountRevision=assets.AccountRevision,Exchange=assets.Exchange,PendingExchange=null});
         if(!LocalAssetsRules.SameAccountFacts(expected,next))throw new InvalidDataException("Prepared gameplay changes its character or unrelated account facts");

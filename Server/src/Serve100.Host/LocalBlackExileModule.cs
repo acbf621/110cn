@@ -586,7 +586,7 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
             case 1851:LocalBlackPurgatoryPackets.ReadStart(packet.Body);return new LocalBlackPurgatoryStartCommand();
             case 1735:LocalExilePackets.ReadFail(packet.Body);return channel==72?new LocalExileFailCommand():new LocalBlackPurgatoryFailCommand();
             case 15:return new LocalDungeonSelectCommand(LocalDungeonPackets.ReadSelector(packet.Body));
-            case 16:var enter=RequestParser.Enter(packet.Body);return new LocalDungeonEnterCommand(enter.Dungeon,LocalDungeonPackets.SupportedOptions(enter),enter.QuestHint){Difficulty=enter.Difficulty,ChallengeStage=enter.Field5};
+            case 16:var enter=RequestParser.Enter(packet.Body);return new LocalDungeonEnterCommand(enter.Dungeon,client110Bridge?Client110DungeonModule.SupportedOptions110(enter):LocalDungeonPackets.SupportedOptions(enter),enter.QuestHint){Difficulty=enter.Difficulty,ChallengeStage=enter.Field5};
             case 37:LocalDungeonPackets.ReadLoaded(packet.Body);return new LocalDungeonLoadedCommand();
             case 45:
                 if(client110Bridge)

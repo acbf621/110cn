@@ -274,7 +274,8 @@ public static class GameplayRoutes
             preparePetEvolution: services.GetService<LocalPetEvolutionCatalog>() is { } petEvo110 ? petEvo110.PrepareAny : null,
             growthSupportCatalog: growthSupportCatalog110,
             nightmareCloisterCatalog: nightmareCloisterCatalog110,
-            expertJobs: expertJobs110);
+            expertJobs: expertJobs110,
+            disguises: services.GetService<LocalDisguiseCatalog>());
         var festivalProjector = Client110FestivalItemsModule.CreateEntryProjector(festival110, collectBoxes110, clock110, battlePass110);
         foreach (var kvp in festivalCommands)
         {

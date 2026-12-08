@@ -332,7 +332,7 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                     LocalEntryPackets.ReadEmptyRequest(packet.Body);command=new LocalOperationHopeSelectCommand();break;
                 case 16:
                     var dungeon=RequestParser.Enter(packet.Body);
-                    command=new LocalDungeonEnterCommand(dungeon.Dungeon,LocalDungeonPackets.SupportedOptions(dungeon),dungeon.QuestHint)
+                    command=new LocalDungeonEnterCommand(dungeon.Dungeon,context.Client110Bridge?Client110DungeonModule.SupportedOptions110(dungeon):LocalDungeonPackets.SupportedOptions(dungeon),dungeon.QuestHint)
                         {Difficulty=dungeon.Difficulty,ChallengeStage=dungeon.Field5};break;
                 case 37: LocalDungeonPackets.ReadLoaded(packet.Body);command=new LocalDungeonLoadedCommand();break;
                 case 191: var control=LocalDungeonPackets.ReadSceneControl(packet.Body);command=new LocalDungeonSceneControlCommand(control.State,control.Kind);break;
@@ -573,6 +573,11 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
             }
             if(packet.Opcode is 35 or LocalEntryPackets.MotionOpcode
                 && outcome.Status is LocalEntryStatus.Invalid or LocalEntryStatus.InvalidPhase)
+                return new("LocalEntry"+outcome.Status,outcome.FailurePhase);
+            // 110CN 玩家点击 C7 返回选择角色界面时，客户端在过渡帧可能滞后发来一条 C120；
+            // 与 C35/MotionOpcode 同等静默忽略，避免误抛 ProtocolException 把玩家踢断线。
+            if(context.Client110Bridge && packet.Opcode==LocalEntryPackets.BootstrapOpcode
+                && outcome.Status==LocalEntryStatus.InvalidPhase && outcome.State.Phase==LocalEntryPhase.CharacterList)
                 return new("LocalEntry"+outcome.Status,outcome.FailurePhase);
             if(packet.Opcode==LocalEntryPackets.TownChangeOpcode
                 && outcome.Status is LocalEntryStatus.Invalid or LocalEntryStatus.InvalidPhase or LocalEntryStatus.TownRouteUnavailable)

@@ -216,6 +216,8 @@ public static class Client110PacketCodec
             205 => 18,
             206 => 8,
             208 => 5,
+            211 => 9,
+            212 when decryptedBody.AsSpan().IndexOfAnyExcept((byte)0) < 0 => 0,
             Client110PreferencePackets.UdpCharacteristicOpcode => Client110PreferencePackets.UdpCharacteristicBytes,
             217 => 3,
             224 => TryDynamicStringLength(decryptedBody, 0, 20),

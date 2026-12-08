@@ -113,6 +113,8 @@ public static class Client110RuntimeFixesTests
             Client110MySqlFactoryCancelAvatarIconMarksAndWeiyangCompassMailClaim);
         yield return ("110CN C39 combat batch coalesces 10 kills into 1 DB commit + 1 N37/N561, keeps deferred cleanup stats replay idempotent, allows 110CN ordinary self-destruct, and streams receipt JSON",
             Client110CombatDeathBatchCoalescingDeferredStatsReplaySelfDestructAndStreamReceiptParser);
+        yield return ("110CN cloud-log 20261208 full-chain fixes: Bakal C36 TargetNpcId, linear-ability repair, mailbox proof, C16 SupportedOptions110, limit-trading C22, 490714401 disguise & C2114",
+            Client110CloudLog20261208FullChainFixes);
     }
 
     private static Task CodecTrimsLiveCapturedC283C469C684AndPreservesInvalidShapes()
@@ -8547,6 +8549,262 @@ public static class Client110RuntimeFixesTests
     {
         public ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
             => ValueTask.FromResult(new RouteResult("Noop"));
+    }
+
+    private static async Task Client110CloudLog20261208FullChainFixes()
+    {
+        var owner = Guid.NewGuid();
+        var stats = new LocalCharacterStats(new Dictionary<string, long>
+        {
+            ["hp_max"] = 1000, ["mp_max"] = 1000, ["strength"] = 100, ["vitality"] = 100,
+            ["intelligence"] = 100, ["spirit"] = 100, ["fire_resistance"] = 0, ["water_resistance"] = 0,
+            ["dark_resistance"] = 0, ["light_resistance"] = 0, ["inventory_limit"] = 10000,
+            ["hp_regen_speed"] = 10, ["mp_regen_speed"] = 10, ["move_speed"] = 1000,
+            ["attack_speed"] = 1000, ["cast_speed"] = 1000, ["hit_recovery"] = 500,
+            ["jump_power"] = 100, ["weight"] = 10000
+        }.ToImmutableDictionary());
+        var character = new LocalCharacter(76, 0, "守常先生", 2, 110, 1, 1, stats, 38, 1, 561, 234, 5, 0, new string('A', 64))
+        {
+            Gameplay = LocalGameplayProfile.Empty with
+            {
+                Initialized = true,
+                Progression = LocalProgressionState.Empty with { Hp = 1000 }
+            }
+        };
+        var selectedAccount = new LocalAccountSnapshot("cloud:81", owner, 1, LocalEntryPhase.Selected, [character], character);
+
+        // 1. Bakal / 110CN special channel C36 with TargetNpcId inside allowed areas of the same town
+        var bakalChannel = new LocalChannelState(LocalChannelKind.SpecialLobby, true, new LocalTownPoint(152, 2, 500, 200, 5))
+            { SpecialChannelId = 82, PendingPlacement = false, RelaxedClient110Admission = true };
+        var bakalReturn = new LocalTownChangeCommand(152, 1, 888, 185, 5, 152, 2) { TargetNpcId = 100001562 };
+        var bakalOutcome = (LocalEntryOutcome)LocalSpecialChannelRules.Change(selectedAccount, bakalChannel, bakalReturn, routes: null).Outcome!;
+        Check.Equal(LocalEntryStatus.SpecialLobbyAreaChanged, bakalOutcome.Status);
+        Check.Equal(new LocalTownPoint(152, 1, 888, 185, 5), bakalOutcome.Channel!.Position);
+
+        var duskyChannel = new LocalChannelState(LocalChannelKind.SpecialLobby, true, new LocalTownPoint(178, 2, 300, 200, 5))
+            { SpecialChannelId = 91, PendingPlacement = false, RelaxedClient110Admission = true };
+        var duskyReturn = new LocalTownChangeCommand(178, 1, 70, 285, 5, 178, 2) { TargetNpcId = 100001953 };
+        var duskyOutcome = (LocalEntryOutcome)LocalSpecialChannelRules.Change(selectedAccount, duskyChannel, duskyReturn, routes: null).Outcome!;
+        Check.Equal(LocalEntryStatus.SpecialLobbyAreaChanged, duskyOutcome.Status);
+
+        // Cross-town TargetNpcId or legacy 100-cap special channel with TargetNpcId must still be rejected
+        var crossTownOutcome = (LocalEntryOutcome)LocalSpecialChannelRules.Change(
+            selectedAccount, bakalChannel, bakalReturn with { Town = 38 }, routes: null).Outcome!;
+        Check.Equal(LocalEntryStatus.Invalid, crossTownOutcome.Status);
+
+        var exileChannel = new LocalChannelState(LocalChannelKind.SpecialLobby, true, new LocalTownPoint(93, 1, 500, 200, 5))
+            { SpecialChannelId = 72, PendingPlacement = false, RelaxedClient110Admission = true };
+        var exileWithNpc = (LocalEntryOutcome)LocalSpecialChannelRules.Change(
+            selectedAccount, exileChannel, new LocalTownChangeCommand(93, 1, 500, 200, 5, 93, 1) { TargetNpcId = 100001562 }, routes: null).Outcome!;
+        Check.Equal(LocalEntryStatus.Invalid, exileWithNpc.Status);
+
+        // 2. Equipment repair with [level linear ability] duplicate/dual fields & missing [repair price] + 110CN limit trading C22
+        const string priceTable = "[rate]\n200 150 30\n[repair cost]\n0.08415\n[quick repair cost rate]\n150\n";
+        string unitUpgrade = "[repair cost rate by upgrade level]\n" + string.Join(' ', Enumerable.Repeat("1", 110)) + "\n[/repair cost rate by upgrade level]\n";
+        const string growthWeaponEqu = """
+            [name]
+            `成长重炮`
+            [grade]
+            111
+            [rarity]
+            4
+            [repair price]
+            177600
+            [durability]
+            38
+            [level linear ability]
+            1 105
+            [grade]
+            7 111
+            [repair price]
+            11200 177600
+            [/level linear ability]
+            """;
+        const string growthArmorEqu = """
+            [name]
+            `成长上衣`
+            [grade]
+            111
+            [rarity]
+            4
+            [durability]
+            40
+            [level linear ability]
+            1 105
+            [grade]
+            7 111
+            [repair price]
+            8960 142080
+            [/level linear ability]
+            """;
+        const string noRepairPriceEqu = """
+            [name]
+            `活动装`
+            [grade]
+            100
+            [rarity]
+            4
+            [price]
+            50000
+            [durability]
+            44
+            """;
+        const string bernersNpc = "[role]\n`[item shop]` 100000823 `[limit trading system]` 0\n[/role]\n";
+        const string nonMerchantNpc = "[role]\n`[quest]` 1\n[/role]\n";
+        const string limitShop = "[NPC]\n100002208\n[sell info]\n[/sell info]\n";
+        var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["equipment/pricetable.tbl"] = priceTable,
+            ["etc/upgrade.etc"] = unitUpgrade,
+            ["etc/amplifyupgrade.etc"] = unitUpgrade,
+            ["etc/disjoint.etc"] = "[disjoint]\n[/disjoint]\n",
+            ["etc/(r)cerashop.etc"] = "[recoveryitem]\n100001 999999 1 0 0 100 `dummy` 0 0\n[/recoveryitem]\n",
+            ["etc/chn_coupon.etc"] = "",
+            ["etc/chn_cerashop_multibonus.etc"] = "",
+            ["etc/accountcargo.etc"] = "",
+            ["etc/mileage.etc"] = "",
+            ["etc/package.etc"] = "",
+            ["equipment/104030840.equ"] = growthWeaponEqu,
+            ["equipment/400080210.equ"] = growthArmorEqu,
+            ["equipment/117010000.equ"] = noRepairPriceEqu,
+            ["npc/100001953.npc"] = bernersNpc,
+            ["npc/100009999.npc"] = nonMerchantNpc,
+            ["itemshop/100000826.shp"] = limitShop
+        };
+        var indices = new Dictionary<string, IReadOnlyDictionary<long, string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["town"] = new Dictionary<long, string>(),
+            ["equipment"] = new Dictionary<long, string>
+            {
+                [104030840] = "equipment/104030840.equ",
+                [400080210] = "equipment/400080210.equ",
+                [117010000] = "equipment/117010000.equ"
+            },
+            ["stackable"] = new Dictionary<long, string>(),
+            ["npc"] = new Dictionary<long, string>
+            {
+                [100001953] = "npc/100001953.npc",
+                [100009999] = "npc/100009999.npc"
+            },
+            ["itemshop"] = new Dictionary<long, string>
+            {
+                [100000826] = "itemshop/100000826.shp"
+            }
+        };
+        var catalog110 = LocalCommerceCatalog.Parse(texts, indices, ResourceBudgetPolicy.Client110);
+        catalog110.Prepare();
+
+        var defWeapon = catalog110.FindRepair(104030840u);
+        Check.True(defWeapon is not null, "110CN growth weapon with duplicate [level linear ability] grade/repair price must resolve");
+        Check.Equal(111, defWeapon!.Grade);
+        Check.Equal(177600, defWeapon.RepairPrice);
+        Check.Equal((ushort)38, defWeapon.MaximumDurability);
+        Check.True(LocalEquipmentRepairRules.Cost(defWeapon, 9) > 0);
+
+        var defArmor = catalog110.FindRepair(400080210u);
+        Check.True(defArmor is not null, "110CN growth armor with repair price only inside [level linear ability] must resolve");
+        Check.Equal(111, defArmor!.Grade);
+        Check.Equal(142080, defArmor.RepairPrice);
+        Check.Equal((ushort)40, defArmor.MaximumDurability);
+
+        var defEvent = catalog110.FindRepair(117010000u);
+        Check.True(defEvent is not null, "110CN event gear with durability>0 and missing [repair price] must fall back to [price]");
+        Check.Equal(50000, defEvent!.RepairPrice);
+
+        var catalog100 = LocalCommerceCatalog.Parse(texts, indices, ResourceBudgetPolicy.Default100);
+        catalog100.Prepare();
+        catalog100.PreheatItem(104030840u);
+        catalog100.PreheatItem(400080210u);
+        Check.True(catalog100.FindRepair(104030840u) is null, "100-cap strict repair parser must remain unchanged");
+        Check.True(catalog100.FindRepair(400080210u) is null, "100-cap strict repair parser must remain unchanged");
+
+        // 3. 110CN limit trading C22 cross-NPC sale verification
+        catalog110.RequireSale(character, 100001953u, 100000826u);
+        Check.Throws<InvalidDataException>(() => catalog110.RequireSale(character, 100009999u, 100000826u));
+        Check.Throws<InvalidDataException>(() => catalog110.RequireSale(character, 100001953u, 999999999u));
+
+        // 4. LocalPreparedGameplayProof mailbox attachment Guid.Empty -> materialized Guid validation
+        var f = await LocalGmGameTests.New("client110-mailbox-proof-20261208");
+        var zero119 = ImmutableArray.Create(new byte[119]);
+        var mailTpl = new LocalItemTemplate(10350727u, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, new string('B', 64));
+        var mailDraft = new LocalSystemMailDraft("系统", "仲夏抽签奖励", "背包已满，奖励已发送至邮箱。", 0,
+            [new LocalAssetGrant(mailTpl, 1, new LocalItemAttributes(0, 0), zero119, ImmutableArray<byte>.Empty, Guid.Empty)]);
+        var deliveredMailbox = LocalMailboxRules.Deliver(f.Account.Selected!.Id, f.Account.Selected.Gameplay.Mailbox, "midsummer:proof-test:1", mailDraft, 1733570000u).Next;
+        var plannedChar = f.Account.Selected! with
+        {
+            Gameplay = f.Account.Selected.Gameplay with { Mailbox = deliveredMailbox }
+        };
+        var plannedAssets = f.Assets with { Revision = f.Assets.Revision + 1 };
+        using (var write = await f.Store.PrepareGameplayChangeAsync(f.Account, f.Assets, plannedChar, plannedAssets, default))
+        {
+            LocalPreparedGameplayProof.Validate(write, f.Account, f.Assets, plannedChar, plannedAssets);
+            var materializedId = write.ProposedAccount.Selected!.Gameplay.Mailbox.Mails.Single().Attachments.Single().Asset.InstanceId;
+            Check.True(materializedId != Guid.Empty, "Prepared mailbox attachment must materialize non-empty Guid");
+        }
+
+        // 5. 110CN disguise toy 490714401 parsing + Consume/Apply + C211/C212 padding trim
+        const string toy490714401Stk = """
+            [name]
+            `徐福记变装玩具`
+            [grade]
+            1
+            [rarity]
+            2
+            [usable job]
+            `[all]`
+            [/usable job]
+            [attach type]
+            `[account]`
+            [minimum level]
+            1
+            [price]
+            15
+            [stackable type]
+            `[disguise]` 0
+            [string data]
+            `npc`
+            [/string data]
+            [int data]
+            400001546 300
+            [/int data]
+            """;
+        var disguiseDef = LocalDisguiseCatalog.TryParseClient110(490714401u, toy490714401Stk, new string('C', 64));
+        Check.True(disguiseDef is not null, "110CN [disguise] toy 490714401 must parse cleanly");
+        Check.Equal(1, disguiseDef!.Forms.Length);
+        Check.Equal((byte)1, disguiseDef.Forms[0].Kind);
+        Check.Equal(400001546u, disguiseDef.Forms[0].Template);
+        Check.Equal(300, disguiseDef.Forms[0].Seconds);
+
+        var townAccount = selectedAccount with { Phase = LocalEntryPhase.TownReady };
+        var toyInstance = new LocalItemAsset(Guid.NewGuid(), disguiseDef.Source, 2, 0, 81, new LocalItemAttributes(0, 0), zero119, ImmutableArray<byte>.Empty);
+        var bagBefore = new LocalAssetsSnapshot(owner, 1, character.Id, character.Revision, []) { Items = [toyInstance] };
+        var useReq = new LocalPotionUseCommand(1, 81, 0, 12345, 490714401u, 0);
+        var bagAfter = LocalDisguiseRules.Consume(townAccount, bagBefore, useReq, disguiseDef, 1733570000);
+        Check.Equal(1u, LocalItemRules.All(bagAfter).Single(r => r.Slot == 81).Count);
+        var pendingState = new LocalDisguiseState(owner, 1, character.Id, useReq, bagAfter.Revision, bagAfter.AccountRevision, 1733570000, character.Town, character.Area);
+        var appliedState = LocalDisguiseRules.Apply(townAccount, bagAfter, pendingState, new LocalDisguiseApplyCommand(2, 1, 400001546u, 490714401u), disguiseDef, 1733570001);
+        Check.Equal((byte)1, appliedState.Kind);
+        Check.Equal(400001546u, appliedState.Form);
+        Check.Equal(1733570301L, appliedState.EndsAt);
+
+        byte[] paddedC211 = new byte[16];
+        paddedC211[0] = 1;
+        BinaryPrimitives.WriteUInt32LittleEndian(paddedC211.AsSpan(1, 4), 400001546u);
+        BinaryPrimitives.WriteUInt32LittleEndian(paddedC211.AsSpan(5, 4), 490714401u);
+        byte[] trimmedC211 = Client110PacketCodec.TrimKnownC2SPadding(1, 211, paddedC211);
+        Check.Equal(9, trimmedC211.Length);
+        var parsedC211 = LocalDisguisePackets.Read(trimmedC211);
+        Check.Equal((byte)1, parsedC211.Kind);
+        Check.Equal(400001546u, parsedC211.Form);
+        Check.Equal(490714401u, parsedC211.Source);
+        Check.Equal(0, Client110PacketCodec.TrimKnownC2SPadding(1, 212, new byte[16]).Length);
+
+        // 6. C16 SupportedOptions110 & C2114 ObservedNoReplyOpcodes
+        var exileEnter110 = new EnterDungeonRequest(12345u, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0);
+        Check.True(!LocalDungeonPackets.SupportedOptions(exileEnter110), "100-cap SupportedOptions must still reject Field7=1");
+        Check.True(Client110DungeonModule.SupportedOptions110(exileEnter110), "110CN SupportedOptions110 must admit Field7=1 across Exile/Black/SharedRaid/Evildom");
+        Check.True(Client110BridgeModule.ObservedNoReplyOpcodes.Contains((ushort)2114), "C2114 gamepad log must be silently observed");
+        Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains((ushort)212), "C212 disguise cancel must be handled by DisguiseFollowUpHandler");
     }
 
     private sealed record AccountFlagSeedCommand(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalChannelState? Channel = null) : SessionCommand;

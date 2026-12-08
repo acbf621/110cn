@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.RegularExpressions;
@@ -7,12 +8,56 @@ namespace Serve100.Infrastructure.Resources;
 public sealed class LocalDisguiseCatalog:ILocalDisguiseCatalog
 {
     private readonly CommerceResourceTexts _resources;
+    private readonly ConcurrentDictionary<uint,LocalDisguiseDefinition?> _client110Cache=new();
     public LocalDisguiseDefinition? Definition {get;private set;}
     public LocalDisguiseCatalog(PvfResourceProvider provider)=>_resources=new(provider);
     public void Prepare()
     {
         if(_resources.OptionalIndex("stackable").GetValueOrDefault(LocalDisguiseRules.Book) is not {} path)return;
         Definition=Parse(_resources.Text(path),_resources.Hash(path));
+    }
+    public LocalDisguiseDefinition? Find(uint templateId)
+    {
+        if(templateId==LocalDisguiseRules.Book)return Definition;
+        if(!_resources.BudgetPolicy.IsClient110||templateId==0)return null;
+        return _client110Cache.GetOrAdd(templateId,id=>
+        {
+            if(_resources.OptionalIndex("stackable").GetValueOrDefault(id) is not {} path)return null;
+            string? text=_resources.OptionalText(path);
+            if(text is null)return null;
+            return TryParseClient110(id,text,_resources.Hash(path));
+        });
+    }
+    public static LocalDisguiseDefinition? TryParseClient110(uint id,string text,string hash)
+    {
+        try
+        {
+            var script=new GiftResourceScript(text);
+            string stackableType=script.Section("stackable type").Trim();
+            if(!stackableType.StartsWith("`[disguise]`",StringComparison.OrdinalIgnoreCase)
+                &&!stackableType.StartsWith("`[random disguise]`",StringComparison.OrdinalIgnoreCase))
+                return null;
+            var strings=Regex.Matches(script.Section("string data"),"`([^`]*)`")
+                .Select(x=>x.Groups[1].Value.Trim().ToLowerInvariant()).ToArray();
+            string[] tokens=script.Section("int data").Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+            if(tokens.Length<2||tokens.Length%2!=0||tokens.Length>512||strings.Length==0)return null;
+            var forms=ImmutableArray.CreateBuilder<LocalDisguiseForm>();
+            int pairs=tokens.Length/2;
+            for(int i=0;i<pairs;i++)
+            {
+                string kindText=i<strings.Length?strings[i]:strings[0];
+                byte kind=kindText switch {"npc"=>1,"monster"=>2,_=>0};
+                if(kind==0)continue;
+                if(!uint.TryParse(tokens[i*2],NumberStyles.None,CultureInfo.InvariantCulture,out uint formId)||formId is 0 or >int.MaxValue
+                    ||!int.TryParse(tokens[i*2+1],NumberStyles.None,CultureInfo.InvariantCulture,out int seconds)||seconds is <1 or >2147483)
+                    continue;
+                forms.Add(new(kind,formId,seconds));
+            }
+            if(forms.Count==0)return null;
+            var template=LocalPvfItemTemplates.ParseGm(id,false,text,hash);
+            return template is null?null:new(template,forms.ToImmutable());
+        }
+        catch(InvalidDataException){return null;}
     }
     public static LocalDisguiseDefinition Parse(string text,string hash)
     {
