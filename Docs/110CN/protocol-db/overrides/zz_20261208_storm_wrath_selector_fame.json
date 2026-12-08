@@ -1,0 +1,46 @@
+{
+  "functions": [
+    {
+      "rva": "0x16a5f80",
+      "name": "DungeonSelectorConditionTooltip_Fame",
+      "class_or_module": "Dungeon selector tooltip",
+      "domain": "dungeon_combat",
+      "summary_cn": "选图条件提示先按传入副本ID查selector row并读取row+0x10作为名望查询难度，不直接使用C16请求中的难度。0x16a8488经0x46ca5a0调用静态名望查询0x3f17d50；仅DGN+0x1900为真时再查N2407映射。",
+      "related_opcodes": [5, 15, 16, 2407],
+      "key_offsets": "0x16a60aa..0x16a60bf: dungeonId -> 0x58de5d0(row index) -> 0x58de220(row+0x10); 0x16a8488 static fame; 0x16a8505 checks DGN+0x1900; 0x16a8521 variable fame",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B, ImageBase0x140000000, Capstone5.0.7+pefile2024.8.26只读原始字节反汇编；未使用REA/Ghidra，未作客户端运行验证。"
+    },
+    {
+      "rva": "0x58c65d0",
+      "name": "DungeonSelectorRow_Construct_CurrentAndAllowedDifficulty",
+      "class_or_module": "Dungeon selector row",
+      "domain": "dungeon_combat",
+      "summary_cn": "构造0x98字节selector row，row+0为副本ID、+8为DGN数据指针、+0x10为当前难度、+0x14为最大权限。0x58d1bb0先将+0x10/+0x14清零，调用方0x58ccf80取得GetDungeonPermission结果传入r8，构造器将其写到+0x14。+0x10由DGN条件分支覆盖，不能把N5权限值当作当前难度同步字段。",
+      "related_opcodes": [5, 15, 16],
+      "key_offsets": "0x58d1bd3: qword[row+0x10]=0; 0x58cd32a:GetDungeonPermission; 0x58cd4eb:r8=r14; 0x58c66d8:row+0x14=ecx; 0x58c66f7..0x58c66fd: DGN+0xad4 -> row+0x10 when !=5; 0x58cd685..0x58cd693: max(row+0x10,DGN+0xfac). N5 setter0x3f1b730写独立权限map，不写row+0x10。",
+      "verified_source": "同SHA256客户端原始字节，Capstone5.0.7/pefile2024.8.26；DGN+0xad4与[designate dungeon difficulty]标签的解析映射尚未直接证实，不把标签候选登记为已证实字段。"
+    },
+    {
+      "rva": "0x37d9110",
+      "name": "VariableFameLookup_OnlySupportedDungeonTypes",
+      "class_or_module": "N2407 variable fame",
+      "domain": "dungeon_combat",
+      "summary_cn": "N2407查询先读取目标DGN+0xa04，只有类型0x90或0x97继续查可变名望map，其余类型或缺失行返回999999。不能假定N2407任意副本行都能覆盖静态antievilinfo名望。",
+      "related_opcodes": [2407],
+      "key_offsets": "0x37d9144..0x37d9156: DGN+0xa04 == 0x90 || 0x97; 0x37d91ab: fame[difficulty]; 0x37d91c3:999999",
+      "verified_source": "同SHA256客户端原始字节：8b80040a00003d9000000074073d970000007566；Capstone5.0.7/pefile2024.8.26只读静态分析，非动态运行。"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "client110_storm_wrath_selector_fame_mismatch_boundary",
+      "domain": "dungeon_combat",
+      "title": "110CN风暴逆鳞普通勇士提示11914与实际准入30998的分离证据",
+      "sequence_summary": "实际C16的副本100003297、difficulty2、正文E1EDF5050200000100FFFF0000000000C530000000；服务端Client110DungeonRejected明确要求30998并保留Selecting。用户截图普通勇士的左下提示11914、当前名望24463。匹配PVF antievilinfo中3296/3297的normal=11914、expert=25407、master=30998；3295另缺normal值，server绑定为0。普通子图3296/3297无designate dungeon difficulty，周常3220/3294有1/2。静态提示读取selector row+0x10，N5写最大权限+0x14，不能直接用N5改成2修显示。",
+      "pitfalls": "C16门槛正确，不能降低到11914迎合提示，也不能伪造完成或DGN类型。N36为疲劳，N27为44B固定怪物表，N5为ID+I8权限，均无名望阈值字段。普通子图追加designate dungeon difficulty1/2只是待审资源候选，标签到DGN+0xad4的解析及客户端运行效果未闭合；未修改客户端或PVF，尚不能声称显示问题已修复或只能改PVF。",
+      "related_opcodes": ["C15", "C16", "N5", "N36", "N27", "N2407"],
+      "related_rvas": ["0x16a5f80", "0x58c65d0", "0x58d1bb0", "0x58ccf80", "0x58de220", "0x3f17d50", "0x37d9110"],
+      "verified_source": "DNF.exe E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，PVF 918807E503237C5B8B8F197544104C45C8B198F99396D9BEA102B807DA5A701C，antievilinfo原始SHA256081A97F4BB7F949F2BE3F475B983977D9AE352F88E0561BDFBF34814D9BD9D42；线上C16/拒绝日志及用户截图；无修复后客户端验收。"
+    }
+  ]
+}
