@@ -2,7 +2,7 @@
 
 S9A1 服务端使用 MySQL 8.4 与 InnoDB。Host 通过 [MySqlStateStore](../../Server/src/Serve100.Infrastructure/Storage/MySqlStateStore.cs) 接入存储。[连接工厂](../../Server/src/Serve100.Infrastructure/Storage/MySqlConnectionFactory.cs)核对 MySQL 版本、实例 UUID 和 schema，并统一会话的 UTC 时区和锁等待设置。连接串由本机环境注入，发布包提供配置模板。
 
-职业存储使用 `format_version=13`：角色表允许职业 0～16，与 110CN 弓箭手入口一致；职业 17 及以上仍拒绝，100 版本的业务准入不变。停服备份后经 `--upgrade-cloud-database`（本地模块用 `--upgrade-local-database`）升级，仅将精确旧表的职业 CHECK 从 0～15 扩展至 0～16，保留全部角色及存档字节。原子 ALTER 后可重试，完整结构核验通过才发布版本；未知结构漂移拒绝。旧程序不支持格式 13，不能只换回旧 DLL；回退须按离线维护合同处理配套备份与升级后的玩家写入。
+职业存储使用 `format_version=13`：角色表允许职业 0～16，与 110CN 弓箭手入口一致；职业 17 及以上仍拒绝，100 版本的业务准入不变。停服备份后经 `--upgrade-cloud-database`（本地模块用 `--upgrade-local-database`）升级，仅将精确旧表的职业 CHECK 从 0～15 扩展至 0～16，保留全部角色及存档字节。原子 ALTER 后可重试，完整结构核验通过才发布版本；未知结构漂移拒绝。Host 与云网关共用存储身份和格式校验，升级时须同步构建、部署两者及其存储依赖。旧程序不支持格式 13，不能只换回旧 DLL；回退须按离线维护合同处理配套备份与升级后的玩家写入。
 
 云端配置使用 `foundation,local-entry,cloud-auth` 模块清单。登录凭据和游戏数据保存在同一个 schema，`accounts.account_mid` 对应游戏身份 `cloud:<MID>`。账号表的 DDL、标记及字段由 [CloudAccountSchema](../../Server/src/Serve100.Infrastructure/Storage/CloudAccountSchema.cs) 统一定义，并进入正式结构核验和整库备份范围。现有本地模块清单继续按原定义核验。
 
