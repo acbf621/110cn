@@ -18,7 +18,7 @@ internal sealed record MySqlStorageState(Guid DatabaseId, string Modules, MySqlS
 
 internal static partial class MySqlSchemaMigrations
 {
-    internal const int FormatVersion = 13;
+    internal const int FormatVersion = 14;
     private static readonly string[] ModuleOrder = ["foundation", "counter", "adjustment", "local-entry", CloudAccountSchema.Module];
     internal static readonly MySqlTableDefinition StateTable = new("s9a1_storage_state", """
         CREATE TABLE `s9a1_storage_state` (
@@ -107,13 +107,17 @@ internal static partial class MySqlSchemaMigrations
                 throw new InvalidDataException("The older local-entry schema requires explicit stopped database maintenance");
             await UpgradeCloudAccountsV2Async(db, present, token);
             await UpgradeArcherCharactersAsync(db, present, token);
+            await UpgradeBlackDiamondPremiumAsync(db, present, token);
             await UpgradeMileageV3Async(db,present,token);
             // Receipt upgrades validate the complete current asset schema.
             // Upgrade both inventory tables before checking append/digest layouts.
             await UpgradeWeiyangInventoriesAsync(db,present,token);
             await UpgradeGuildAsync(db,present,state.Phase==MySqlStoragePhase.Preparing,token);
             if (marked < FormatVersion || state.Phase == MySqlStoragePhase.Preparing)
+            {
                 await UpgradeExtendedCargoAsync(db, present, token);
+                await UpgradeExtendedCargoCapacityAsync(db, present, token);
+            }
             await UpgradeReceiptAppendsAsync(db, present, state.Phase == MySqlStoragePhase.Preparing, token);
             present = await MySqlSchemaValidator.ReadTablesAsync(db, token);
             var preRaidDefinitions=definitions.Where(table=>table!=MySqlSchemaDefinition.RentalBalance
@@ -190,6 +194,7 @@ internal static partial class MySqlSchemaMigrations
             await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=11 WHERE singleton=1 AND format_version=10",token);
             await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=12 WHERE singleton=1 AND format_version=11",token);
             await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=13 WHERE singleton=1 AND format_version=12",token);
+            await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=14 WHERE singleton=1 AND format_version=13",token);
         }
         if (state.Phase != MySqlStoragePhase.Preparing)
             return state;

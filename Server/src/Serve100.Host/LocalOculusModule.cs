@@ -69,9 +69,10 @@ public static class LocalOculusModule
 
     public static async ValueTask SendRetreatAsync(LocalOculusOutcome outcome,RouteContext context,ushort sequence,byte option,CancellationToken token)
     {
-        bool accepted=outcome.Result is LocalOculusStatus.Retreated or LocalOculusStatus.RetreatReplay;
+        bool preview=outcome.Result==LocalOculusStatus.ChoicePreview;
+        bool accepted=preview||outcome.Result is LocalOculusStatus.Retreated or LocalOculusStatus.RetreatReplay;
         await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,72,sequence,
-            accepted?LocalDungeonSettlementPackets.Exit(1,2):LocalDungeonSettlementPackets.ExitRejected(option)),token);
+            accepted?LocalDungeonSettlementPackets.Exit(preview?(byte)2:(byte)1,2):LocalDungeonSettlementPackets.ExitRejected(option)),token);
         if(outcome.Result==LocalOculusStatus.Retreated)await Lobby(outcome,context,sequence,token);
         await context.RecordResultAsync("LocalOculus"+outcome.Result,System.Text.Json.JsonSerializer.Serialize(new
         {outcome.Reason,outcome.Party?.PartyId,outcome.Party?.Scenes?.Generation,ClientUI="NOT_OBSERVED"}));

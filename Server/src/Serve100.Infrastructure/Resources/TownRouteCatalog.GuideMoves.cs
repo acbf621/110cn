@@ -13,15 +13,17 @@ internal sealed partial class TownRouteCatalog
         if (text is null || text.Length > maximumBytes)
             return [];
 
+        // 解析 DungeonListGuideInfo.cos 全部内容引导分组（含普通/高级/军团/特殊地下城），
+        // 避免机械七战神(140/2)等非 category 10/12/13 的引导直飞 C36(kind=5) 被拒。
         var groups = Blocks(text, "contents guide info group").Cast<Match>()
             .Select(group => group.Groups[1].Value)
-            .Where(group => Match(group, @"^[ \t]*\[icon name\][ \t]*<20::New_contents_guide_category_10>[ \t\r]*$").Success)
             .ToArray();
-        if (groups.Length != 1)
+        if (groups.Length == 0)
             return [];
 
         var warps = new HashSet<SeriaWarpCatalog.Warp>();
-        foreach (Match card in Blocks(groups[0], "contents guide info"))
+        foreach (string groupText in groups)
+        foreach (Match card in Blocks(groupText, "contents guide info"))
         {
             string body = card.Groups[1].Value;
             var destinations = GuideField(body, "move town area on click");
@@ -47,6 +49,9 @@ internal sealed partial class TownRouteCatalog
             // 110CN 地下城内容引导「移动」按钮支持从任意合法城镇（含赛丽亚房间、赫顿玛尔等）直飞目标城镇。
             warps.Add(new(town, area, 5, level, requiredQuest, x, y, 0, 0) { AnySourceTown = true });
         }
+
+        // 110CN 地下城与生活（魔界农场 Town 136/0）通过独立 UI 按钮触发 C36(kind=5) 进入。
+        warps.Add(new(136, 0, 5, 1, null, 0, 0, (ushort)short.MaxValue, (ushort)short.MaxValue) { AnySourceTown = true, AnyWarpKind = true });
 
         return [.. warps];
     }

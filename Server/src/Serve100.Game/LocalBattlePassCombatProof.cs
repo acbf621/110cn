@@ -188,7 +188,9 @@ public sealed record LocalBattlePassCombatProof(LocalDungeonState BeforeRun,Loca
         bool validScene=BeforeRun.Scene==Room&&NextRun.Scene==Room&&BeforeRun.InitializedRooms.Contains((Room.X,Room.Y))
             ||gaeBolgCrossRoomBoss||bakalCrossRoomBoss;
         if(!BeforeRun.Current(account)||BeforeRun.Phase!=LocalDungeonPhase.Ready||BeforeRun.RunId==Guid.Empty
-            ||BeforeRun.Definition is null||BeforeRun.InCinematicLayer&&!LocalAventusStory.Loaded(BeforeRun)&&!LocalWisdomStory.Loaded(BeforeRun)
+            ||BeforeRun.Definition is null||BeforeRun.InCinematicLayer
+                &&!LocalDungeonScriptTerminal.AwakeningLayerLoaded(BeforeRun)&&!LocalNoireCinematic.Loaded(BeforeRun)
+                &&!LocalWisdomStory.Loaded(BeforeRun)&&!LocalWeiyangStory.Loaded(BeforeRun)&&!LocalAventusStory.Loaded(BeforeRun)
             ||!validScene
             ||BeforeRun.GuildParty is {} guild&&(!guild.Matches(BeforeRun)||account.Selected?.Gameplay.Guild?.Id!=guild.GuildId)
             ||NextRun.GuildParty!=BeforeRun.GuildParty||!NextRun.PartyCombatMembers.SequenceEqual(BeforeRun.PartyCombatMembers)

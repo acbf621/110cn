@@ -87,9 +87,9 @@ public static class LocalPartyPeerPackets
 
     // N153/0342D200 consumes count and SIX bytes per row, including raw572
     // after the three earlier bytes. Preserve raw fields without inferring slots.
-    public static byte[] Realtime(IReadOnlyList<LocalPartyRealtimeView> members)
+    public static byte[] Realtime(IReadOnlyList<LocalPartyRealtimeView> members,bool client110UnknownForest=false)
     {
-        if(members is null||members.Count>4)throw new ProtocolException("Ordinary party realtime requires at most four members");
+        if(members is null||members.Count>(client110UnknownForest?6:4))throw new ProtocolException("Party realtime exceeds its channel capacity");
         var ids=new HashSet<ushort>();var writer=new PacketWriter(1+6*members.Count).U8((byte)members.Count);
         foreach(var member in members)
         {

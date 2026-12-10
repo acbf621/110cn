@@ -28,7 +28,8 @@ internal static class LocalGrowthGuideEquipmentRules
             return data.Length == 4 && data[0] == 1 && OrdinarySlot(data[1]) && data[2] == 2 && data[3] > 0;
         if (quest.Subtype is 1 or 7)
         {
-            if (data.Length < 3 || data.Length % 2 == 0 || data[0] is < 1 or > 12)
+            bool validCount = data[0] is >= 1 and <= 12 || (quest.Subtype == 7 && data[0] == -1);
+            if (data.Length < 3 || data.Length % 2 == 0 || !validCount)
                 return false;
             for (int i = 1; i < data.Length; i += 2)
                 if (!OrdinarySlot(data[i]) || data[i + 1] <= 0)
@@ -66,12 +67,13 @@ internal static class LocalGrowthGuideEquipmentRules
             return true;
         }
 
+        int requiredCount = quest.Subtype == 7 && quest.Data[0] == -1 ? 1 : quest.Data[0];
         int matched = 0;
         foreach (var item in assets.Worn)
         {
             if (!LocalItemRules.WearSlot(item) || LocalFixedExpirationPolicy.IsExpired(item, now))
                 continue;
-            if (Matches(quest, item, catalog) && ++matched >= quest.Data[0])
+            if (Matches(quest, item, catalog) && ++matched >= requiredCount)
                 return true;
         }
         return false;

@@ -27,9 +27,26 @@ public sealed partial record LocalGameplayProfile
 public static partial class LocalAssetsRules
 {
     internal const string MoveSnapshotMismatch="Move templates or destination count do not match the complete current snapshot";
-    // Only inventory-move writers may accept the native equip-time unseal.
+    internal static bool IsLegacyMaterialToConsumableMigration(LocalItemTemplate before,LocalItemTemplate after)
+        =>before.Kind==LocalItemKind.Stackable&&before.FirstBagSlot==121&&before.LastBagSlot==176
+            &&!before.AccountCommonInventory&&!before.PetConsumable&&!before.FateCollection
+            &&after==before with {FirstBagSlot=65,LastBagSlot=120};
+    private static LocalItemAsset NormalizeLegacyConsumableForMove(LocalItemAsset row,byte destinationList,ushort destinationSlot,ILocalItemTemplates? templates)
+    {
+        if(row.Template.Kind!=LocalItemKind.Stackable||row.Template.FirstBagSlot!=121||row.Template.LastBagSlot!=176
+            ||row.Template.AccountCommonInventory||row.Template.PetConsumable||row.Template.FateCollection
+            ||LocalSharedMaterialRules.IsShared(row))
+            return row;
+        bool targetsConsumableBag=destinationList==0&&(destinationSlot is (>=65 and <=120) or ushort.MaxValue);
+        bool targetsCargo=destinationList is 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation;
+        if(!targetsConsumableBag&&!targetsCargo)return row;
+        if(templates?.IsConsumableBagItem(row.Template)!=true)return row;
+        return row with {Template=row.Template with {FirstBagSlot=65,LastBagSlot=120}};
+    }
+    // Only inventory-move writers may accept the native equip-time unseal
+    // or the authoritative legacy [etc] (121..176 -> 65..120) bag-range migration.
     // General quantity conservation remains strict for every other asset path.
-    public static bool ConservesMoveQuantities(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAssetsSnapshot next)
+    public static bool ConservesMoveQuantities(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAssetsSnapshot next,ILocalItemTemplates? templates=null)
     {
         if(LocalItemRules.SameQuantities(before,next))return true;
         if(next.LastMove is not {} receipt)
@@ -55,13 +72,20 @@ public static partial class LocalAssetsRules
         foreach(var row in LocalItemRules.All(next))
         {
             var old=original.SingleOrDefault(item=>item.InstanceId==row.InstanceId);
-            if(old is null||old.Attributes.Binding==row.Attributes.Binding)continue;
+            if(old is null)continue;
+            if(IsLegacyMaterialToConsumableMigration(old.Template,row.Template))
+            {
+                if(templates is not null&&!templates.IsConsumableBagItem(old.Template))return false;
+                if(!LocalItemRules.Same(old with {Location=row.Location,Slot=row.Slot,Count=row.Count,Template=row.Template},row))return false;
+                continue;
+            }
+            if(old.Attributes.Binding==row.Attributes.Binding)continue;
             if(old.Location==3||row.Location!=3||old.Attributes.Binding!=1||row.Attributes.Binding!=0
                 ||old.Raw119.Length!=119||old.Raw119[13]!=1||row.Raw119.Length!=119||row.Count!=1
                 ||!LocalItemRules.Same(old with {Location=row.Location,Slot=row.Slot,
                     Attributes=old.Attributes with {Binding=0},Raw119=old.Raw119.SetItem(13,0)},row))return false;
         }
-        try{return LocalItemRules.SameAssets(PlanContainerMove(account,before,receipt.Request).Next,next);}
+        try{return LocalItemRules.SameAssets(PlanContainerMove(account,before,receipt.Request,templates:templates).Next,next);}
         catch(InvalidDataException){return false;}
     }
     public static LocalAccountSnapshot ProposedGameplayAccount(LocalAccountSnapshot account,LocalAssetsSnapshot before,
@@ -101,6 +125,17 @@ public static partial class LocalAssetsRules
         var rows=LocalItemRules.All(before).ToList();
         ushort sourceSlot=request.SourceSlot;
         var source=rows.SingleOrDefault(x=>x.Location==request.SourceList && x.Slot==sourceSlot);
+        // 若源实例正处于背包材料栏 (>120) 且本次仅部分拆分，留在原槽的余量必须保留旧模板范围，
+        // 仅在整组搬运或源实例位于仓库/金库 (Location != 0) 时同步归一化为权威消耗品栏 (65..120)。
+        if(source is not null && (source.Location!=0 || request.Count==0 || request.Count>=source.Count))
+        {
+            var normalizedSource=NormalizeLegacyConsumableForMove(source,request.DestinationList,request.DestinationSlot,templates);
+            if(!ReferenceEquals(normalizedSource,source))
+            {
+                rows[rows.IndexOf(source)]=normalizedSource;
+                source=normalizedSource;
+            }
+        }
         if(source?.Template.RentalWeapon==true&&request.DestinationList is not (0 or 3)
             ||rows.Any(x=>x.Location==request.DestinationList&&x.Slot==request.DestinationSlot&&x.Template.RentalWeapon)
                 &&request.SourceList is not (0 or 3))
@@ -112,7 +147,7 @@ public static partial class LocalAssetsRules
             if(source is null || request.DestinationList==3 || request.DestinationTemplate!=0)
                 throw new InvalidDataException("Automatic container destination is invalid");
             int first=request.DestinationList is 0 or 7 or 38?LocalItemRules.BagFirstSlot(source.Template):0;
-            int last=request.DestinationList is 0 or 7 or 38?LocalItemRules.BagLastSlot(source.Template,before):(request.DestinationList==2?before.PersonalCargoCapacity:request.DestinationList==LocalItemRules.ExtendedPersonalCargoLocation?LocalItemRules.ExtendedPersonalCargoCapacity:before.AccountCargoCapacity)-1;
+            int last=request.DestinationList is 0 or 7 or 38?LocalItemRules.BagLastSlot(source.Template,before):(request.DestinationList==2?before.PersonalCargoCapacity:request.DestinationList==LocalItemRules.ExtendedPersonalCargoLocation?before.ExtendedPersonalCargoCapacity:before.AccountCargoCapacity)-1;
             if(last<first)throw new InvalidDataException("Destination container has no capacity");
             var merge=request.Count>0?rows.Where(x=>x.Location==request.DestinationList
                 && (x.Slot>=first && x.Slot<=last || request.SourceList is 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation && request.DestinationList==0

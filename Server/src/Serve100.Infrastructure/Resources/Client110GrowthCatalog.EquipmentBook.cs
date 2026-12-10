@@ -21,6 +21,7 @@ public sealed partial class Client110GrowthCatalog
         ImmutableDictionary<uint, Client110SeonUpgradeRule> SeonDowngrades,
         ImmutableDictionary<uint, Client110FusionUpgradeRule> FusionUpgrades,
         ImmutableDictionary<uint, Client110FusionExchangeRule> FusionExchanges,
+        ImmutableHashSet<uint> MistGearMaterials,
         ImmutableDictionary<uint, Client110FusionRecipe> FusionRecipes,
         ImmutableHashSet<uint> FusionSources,
         Client110CarvingRule? CarvingRule,
@@ -131,6 +132,7 @@ public sealed partial class Client110GrowthCatalog
                 ImmutableDictionary<uint, Client110SeonUpgradeRule>.Empty,
                 ImmutableDictionary<uint, Client110FusionUpgradeRule>.Empty,
                 ImmutableDictionary<uint, Client110FusionExchangeRule>.Empty,
+                ImmutableHashSet<uint>.Empty,
                 ImmutableDictionary<uint, Client110FusionRecipe>.Empty,
                 ImmutableHashSet<uint>.Empty,
                 null,
@@ -162,11 +164,15 @@ public sealed partial class Client110GrowthCatalog
         }
 
         var fusionExchanges = ImmutableDictionary<uint, Client110FusionExchangeRule>.Empty;
-        if (_resources.OptionalText("etc/epicitemexchange.etc") is { } exText
-            && _resources.OptionalText("etc/equipmentgrouping.etc") is { } grpText)
+        var mistGearMaterials = ImmutableHashSet<uint>.Empty;
+        if (_resources.OptionalText("etc/epicitemexchange.etc") is { } exText)
         {
-            var group6Armors = fusionRecipes.Values.Where(r => r.Group == 6).Select(r => r.DonorTemplateId);
-            fusionExchanges = ParseFusionExchangeRules(exText, grpText, group6Armors);
+            mistGearMaterials = ParseMistGearBasicMaterials(exText);
+            if (_resources.OptionalText("etc/equipmentgrouping.etc") is { } grpText)
+            {
+                var group6Armors = fusionRecipes.Values.Where(r => r.Group == 6).Select(r => r.DonorTemplateId);
+                fusionExchanges = ParseFusionExchangeRules(exText, grpText, group6Armors);
+            }
         }
 
         Client110BakalWeaponRules? bakalRules = null;
@@ -177,7 +183,7 @@ public sealed partial class Client110GrowthCatalog
             bakalRules = ParseBakalWeaponRules(bakalText, normalLst, upgradeLst);
         }
 
-        return new(seonUpgrades, seonDowngrades, fusionUpgrades, fusionExchanges, fusionRecipes, fusionSources, carvingRule, bakalRules);
+        return new(seonUpgrades, seonDowngrades, fusionUpgrades, fusionExchanges, mistGearMaterials, fusionRecipes, fusionSources, carvingRule, bakalRules);
     }
 
     // ======================== 1. 105→110 仙界装备升神 ========================
@@ -291,6 +297,29 @@ public sealed partial class Client110GrowthCatalog
         }
 
         return result.ToImmutable();
+    }
+
+    public static ImmutableHashSet<uint> ParseMistGearBasicMaterials(string epicExchangeText)
+    {
+        var builder = ImmutableHashSet.CreateBuilder<uint>();
+        string exNorm = epicExchangeText.Replace("\r", "");
+        string regularBlock = ExtractBlock(exNorm, "regular exchange");
+        if (string.IsNullOrWhiteSpace(regularBlock)) regularBlock = exNorm;
+
+        foreach (Match m in Regex.Matches(regularBlock, @"(?ims)\[ability group\]\s*(\d+)(.*?)\[/ability group\]"))
+        {
+            if (!uint.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out uint groupId))
+                continue;
+            if (groupId is not (10 or 11 or 13 or 14))
+                continue;
+            string blk = m.Groups[2].Value;
+            foreach (Match basic in Regex.Matches(blk, @"(?im)\[available basic item\]\s*(\d+)"))
+            {
+                if (uint.TryParse(basic.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out uint id) && id != 0)
+                    builder.Add(id);
+            }
+        }
+        return builder.ToImmutable();
     }
 
     // ======================== 4. 110 融合 / 分离 + 装备铭刻 ========================

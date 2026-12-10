@@ -130,7 +130,8 @@ internal sealed partial class MySqlStateStore
                     a.oculus_guide_bindings_json,a.treasure_gauge,a.unique_avatar_gauge,
                     COALESCE((SELECT points FROM local_rental_balance WHERE account=a.account),0),
                     (SELECT `value` FROM foundation_state WHERE key_hash=UNHEX(SHA2(CONCAT(_binary'epic-book:v1:',a.account),256))
-                        AND `key`=CONCAT(_binary'epic-book:v1:',a.account))
+                        AND `key`=CONCAT(_binary'epic-book:v1:',a.account)),
+                    c.extended_cargo_capacity
                 FROM local_entry_characters c JOIN local_entry_accounts a ON a.account=c.account
                 WHERE c.id=@id AND c.account=@account
                 """;
@@ -226,6 +227,7 @@ internal sealed partial class MySqlStateStore
             Gold = reader.GetInt64(0),
             Coin = reader.GetInt64(1),
             PersonalCargoCapacity = checked((ushort)reader.GetInt64(2)),
+            ExtendedPersonalCargoCapacity = checked((ushort)reader.GetInt64(10)),
             AccountCargoCapacity = checked((ushort)reader.GetInt64(3)),
             BagExpansion = checked((ushort)reader.GetInt64(4)),
             OculusGuideBindings = JsonSerializer.Deserialize<ImmutableArray<LocalOculusGuideBinding>>(ReadLocalUtf8(reader, 5)),

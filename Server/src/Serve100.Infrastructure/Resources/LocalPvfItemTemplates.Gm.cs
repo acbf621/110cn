@@ -115,7 +115,7 @@ public sealed partial class LocalPvfItemTemplates
     {
         definition=definition.Replace("\r","");var script=new GiftResourceScript(definition);
         var scalars=new HashSet<string>{"equipment type","stackable type","minimum level","usable job","durability","stack limit",
-            "attach type","trade limit","trade limit max","usable period","expiration date","daily delete item","weekly delete item"};
+            "attach type","trade limit","trade limit max","usable period","expiration date","daily delete item","weekly delete item","value"};
         var redundant=script.Fields.Where(f=>scalars.Contains(f.Name)).GroupBy(f=>f.Name)
             .Where(g=>g.Count()>1&&g.Select(f=>f.Value).Distinct(StringComparer.Ordinal).Count()==1)
             .SelectMany(g=>g.SkipLast(1)).OrderByDescending(f=>f.Start);

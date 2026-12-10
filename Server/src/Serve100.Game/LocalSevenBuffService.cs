@@ -41,7 +41,7 @@ public static class LocalSevenBuffRules
         // Native scene2 ->3 reports before/around load confirmation. Both
         // states already have the server-qualified run, never a town selector.
         if(!before.Current(account)||!run.Current(account)
-            ||account.Phase==LocalEntryPhase.Selected&&!run.CurrentSharedRoom(account)&&!run.Client110SpecialLobbyEntry
+            ||account.Phase==LocalEntryPhase.Selected&&!run.CurrentSharedRoom(account)&&!run.Client110SpecialLobbyEntry&&run.WeiyangEntry is null
             ||run.Phase is not (LocalDungeonPhase.Loading or LocalDungeonPhase.Ready)||run.RunId==Guid.Empty
             ||run.Definition is not {Tournament:null}||run.Room is null||run.DungeonCleared
             ||!character.Gameplay.Initialized||character.Gameplay.Progression.Hp==0)

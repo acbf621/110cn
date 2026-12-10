@@ -926,7 +926,7 @@ public static class Client110RuntimeFixesTests
         var guideKind = guide.CanonicalSeriaWarpKind;
         Check.True(routes.AllowsSeriaWarp(char110, source, destination, guideKind), "The captured dungeon-guide C36 must reach Erlox");
         Check.True(!routes.AllowsSeriaWarp(char110, source, destination with { X = 936 }, guideKind));
-        Check.True(!routes.AllowsSeriaWarp(char110, source, destination with { X = 937 }, guideKind));
+        Check.True(routes.AllowsSeriaWarp(char110, source, destination with { X = 937 }, guideKind), "Normal/advanced dungeon guide categories (12/13) are also admitted");
         Check.True(!routes.AllowsSeriaWarp(char110, source, destination with { Direction = 6 }, guideKind));
         Check.True(!routes.AllowsSeriaWarp(char110, source, destination, 6));
         Check.True(!routes.AllowsSeriaWarp(char110 with { Level = 109 }, source, destination, guideKind));
@@ -1343,8 +1343,8 @@ public static class Client110RuntimeFixesTests
 
             var n342 = sent.Single(p => p.Class == 0 && p.Opcode == Client110QuestPackets.ClearedQuestsOpcode);
             var clearedIds = DecodeClearedQuestIds342(n342.Body);
-            Check.True(clearedIds.Contains(12422u) && clearedIds.Contains(8721u),
-                "N342 after C507 capsule must preserve legacy special channel unlocks (12422/8721)");
+            Check.True(clearedIds.Contains(12422u) && clearedIds.Contains(21268u) && !clearedIds.Contains(8718u) && !clearedIds.Contains(8721u),
+                "N342 after C507 capsule must preserve real cleared 12422 and removed gate 21268 without fabricating Weiyang 8718/8721");
             Check.True(!clearedIds.Contains(21019u) && !clearedIds.Contains(13763u) && !clearedIds.Contains(21092u) && !clearedIds.Contains(21284u),
                 "N342 after C507 capsule must not fabricate 110 mainline endpoints (13763/21019/21092/21284)");
 
@@ -1477,19 +1477,48 @@ public static class Client110RuntimeFixesTests
             Check.Equal(LocalEntryStatus.SpecialLobbyUnavailable, sel.Status);
         }
         Check.True(!LocalOculusLobbyRules.Eligible(lv110, relaxedClient110: false), "100-cap Oculus must keep rejecting Lv110");
-        Check.True(LocalOculusLobbyRules.Eligible(lv110, relaxedClient110: true), "110CN relaxed Oculus must admit Lv110");
+        Check.True(!LocalOculusLobbyRules.Eligible(lv110, relaxedClient110: true), "110CN Oculus must require genuine Q12167 completion");
+        var lv110WithPrereqs = lv110 with
+        {
+            Gameplay = lv110.Gameplay with
+            {
+                Quests = lv110.Gameplay.Quests with
+                {
+                    Cleared = new ushort[] { 2903, 6352, 8672, 8718, 8721, 8751, 8935, 12167, 12312, 12361, 12380, 12392, 12422, 12829 }
+                        .ToImmutableDictionary(id => id, _ => (byte)1)
+                }
+            }
+        };
+        Check.True(!LocalOculusLobbyRules.Eligible(lv110WithPrereqs, relaxedClient110: false), "100-cap Oculus must still reject Lv110 even with Q12167");
+        Check.True(LocalOculusLobbyRules.Eligible(lv110WithPrereqs, relaxedClient110: true), "110CN Oculus must admit Lv110 once Q12167 is genuinely cleared");
 
         var dummyRaid = new LocalRaidLobbyDefinition(6, 67, 100, 12312, new(83, 1, 100, 100, 5), new(83, 2, 100, 100, 5),
             1, 2, 1, 16, false, false, new string('A', 64));
         Check.True(!LocalRaidLobbyRules.Eligible(lv110, dummyRaid, relaxedClient110: false), "100-cap Raid must keep rejecting Lv110");
-        Check.True(LocalRaidLobbyRules.Eligible(lv110, dummyRaid, relaxedClient110: true), "110CN relaxed Raid must admit Lv110");
+        Check.True(!LocalRaidLobbyRules.Eligible(lv110, dummyRaid, relaxedClient110: true), "110CN Raid must reject Lv110 without prerequisite Q12312");
+        Check.True(!LocalRaidLobbyRules.Eligible(lv110WithPrereqs, dummyRaid, relaxedClient110: false), "100-cap Raid must keep rejecting Lv110 even with Q12312");
+        Check.True(LocalRaidLobbyRules.Eligible(lv110WithPrereqs, dummyRaid, relaxedClient110: true), "110CN Raid must admit Lv110 once Q12312 is genuinely cleared");
 
-        // 2. 110CN relaxed admission admits all 19 published special/raid/legion channels end-to-end (C4 -> C120 -> C120 -> Move).
+        // 2. Without prerequisite quests, quest-gated special channels reject even under 110CN admission;
+        //    with genuine prerequisites cleared, all 19 published special/raid/legion channels work end-to-end.
         ushort[] allSpecialIds = [23, 32, 45, 50, 54, 66, 67, 69, 71, 72, 73, 74, 75, 76, 81, 82, 83, 84, 91];
         foreach (ushort chId in allSpecialIds)
         {
+            var def = LocalSpecialChannelRules.Find(chId)!;
+            if (def.RequiredQuest != 0)
+            {
+                var unqStore = new InMemoryRuntimeStore();
+                unqStore.SeedCharacter(lv110);
+                await using var unqSession = new GameSession(16, new LocalEntryExecutor(unqStore, new LocalEntryTests.SyntheticTemplates()));
+                var unqLogin = (LocalEntryOutcome)(await unqSession.SubmitAsync(
+                    new LocalLoginCommand(LocalChannelKind.SpecialLobby, SpecialChannelId: chId, RelaxedClient110Admission: true), CancellationToken.None)).Outcome!;
+                Check.Equal(LocalEntryStatus.LoggedIn, unqLogin.Status);
+                var unqSel = (LocalEntryOutcome)(await unqSession.SubmitAsync(new LocalSelectCommand(0), CancellationToken.None)).Outcome!;
+                Check.Equal(LocalEntryStatus.SpecialLobbyUnavailable, unqSel.Status);
+            }
+
             var store = new InMemoryRuntimeStore();
-            store.SeedCharacter(lv110);
+            store.SeedCharacter(lv110WithPrereqs);
             await using var session = new GameSession(16, new LocalEntryExecutor(store, new LocalEntryTests.SyntheticTemplates()));
             var login = (LocalEntryOutcome)(await session.SubmitAsync(
                 new LocalLoginCommand(LocalChannelKind.SpecialLobby, SpecialChannelId: chId, RelaxedClient110Admission: true), CancellationToken.None)).Outcome!;
@@ -2493,8 +2522,9 @@ public static class Client110RuntimeFixesTests
             BinaryPrimitives.ReadInt32LittleEndian(n108.AsSpan(paramSectionOffset + 7, 4)));
         Check.True(n108.AsSpan(paramSectionOffset + 11, 40).IndexOfAnyExcept((byte)0) < 0,
             "Remaining 10 unused event 2413 parameters must be zero");
-        Check.True(Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(2903u), "Missing Luke raid unlock quest 2903");
-        Check.True(Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(12829u), "Missing Anton raid unlock quest 12829");
+        Check.True(!Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(2903u), "Luke raid quest 2903 must not be forged in N342");
+        Check.True(!Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(12829u), "Anton raid quest 12829 must not be forged in N342");
+        Check.True(Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(21268u), "Removed ch87 gate quest 21268 must remain in SpecialChannelUnlockQuestIds");
 
         return Task.CompletedTask;
     }
@@ -8655,10 +8685,21 @@ public static class Client110RuntimeFixesTests
             selectedAccount, bakalChannel, bakalReturn with { Town = 38 }, routes: null).Outcome!;
         Check.Equal(LocalEntryStatus.Invalid, crossTownOutcome.Status);
 
+        var exileCharacter = character with
+        {
+            Gameplay = character.Gameplay with
+            {
+                Quests = character.Gameplay.Quests with
+                {
+                    Cleared = character.Gameplay.Quests.Cleared.SetItem(12361, 1)
+                }
+            }
+        };
+        var exileAccount = selectedAccount with { Selected = exileCharacter, Characters = [exileCharacter] };
         var exileChannel = new LocalChannelState(LocalChannelKind.SpecialLobby, true, new LocalTownPoint(93, 1, 500, 200, 5))
             { SpecialChannelId = 72, PendingPlacement = false, RelaxedClient110Admission = true };
         var exileWithNpc = (LocalEntryOutcome)LocalSpecialChannelRules.Change(
-            selectedAccount, exileChannel, new LocalTownChangeCommand(93, 1, 500, 200, 5, 93, 1) { TargetNpcId = 100001562 }, routes: null).Outcome!;
+            exileAccount, exileChannel, new LocalTownChangeCommand(93, 1, 500, 200, 5, 93, 1) { TargetNpcId = 100001562 }, routes: null).Outcome!;
         Check.Equal(LocalEntryStatus.Invalid, exileWithNpc.Status);
 
         // 2. Equipment repair with [level linear ability] duplicate/dual fields & missing [repair price] + 110CN limit trading C22
@@ -9109,16 +9150,28 @@ public static class Client110RuntimeFixesTests
             Check.Equal((byte)101, LocalItemRules.All(midAssets).Single(i => i.Slot == 9).Raw119[0x74]);
             Check.True(session.Snapshot.Get<LocalBakalPendingRoll>() is { CandidateOption2: 181 });
 
-            // 紧接 C2092(apply=1) 正式落盘: Raw(13) + U16(slot=9) + U32(itemId=101001067) + U8(applyFlag=1) = 20B
+            // 紧接 C2092(byte[19]=0，右按钮「应用转换属性」0x140875bf0) 正式落盘: Raw(13) + U16(slot=9) + U32(itemId=101001067) + U8(0) = 20B
             sent.Clear();
             var c2092Body = new byte[20];
             BinaryPrimitives.WriteUInt16LittleEndian(c2092Body.AsSpan(13, 2), 9);
             BinaryPrimitives.WriteUInt32LittleEndian(c2092Body.AsSpan(15, 4), 101001067u);
-            c2092Body[19] = 1;
+            c2092Body[19] = 0;
             var r2092 = await handlers[Client110EquipmentBookPackets.BakalWeaponFlameApplyOpcode].HandleAsync(
                 new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110EquipmentBookPackets.BakalWeaponFlameApplyOpcode, 11, false, c2092Body, c2092Body),
                 ctx, default);
             Check.Equal("Client110BakalWeaponFlameApplySucceeded", r2092.Outcome);
+            Check.Equal((byte)181, LocalItemRules.All(session.Snapshot.Get<LocalAssetsSnapshot>()!).Single(i => i.Slot == 9).Raw119[0x74]);
+
+            // 再洗一次并点左按钮「应用当前属性」C2092(byte[19]=1，0x140875af0->0x1408761b0)，确认保留 181 不被覆写
+            var r1903Again = await handlers[Client110EquipmentBookPackets.BakalAutoRollOpcode].HandleAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110EquipmentBookPackets.BakalAutoRollOpcode, 12, false, c1903Body, c1903Body),
+                ctx, default);
+            Check.Equal("Client110BakalAutoRollSucceeded", r1903Again.Outcome);
+            c2092Body[19] = 1;
+            var r2092Keep = await handlers[Client110EquipmentBookPackets.BakalWeaponFlameApplyOpcode].HandleAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110EquipmentBookPackets.BakalWeaponFlameApplyOpcode, 13, false, c2092Body, c2092Body),
+                ctx, default);
+            Check.Equal("Client110BakalWeaponFlameApplySucceeded", r2092Keep.Outcome);
             Check.Equal((byte)181, LocalItemRules.All(session.Snapshot.Get<LocalAssetsSnapshot>()!).Single(i => i.Slot == 9).Raw119[0x74]);
         }
 

@@ -46,6 +46,7 @@ public static class LocalContractRegistry
             _ when name.Contains("达人之契约",StringComparison.Ordinal)||name.Contains("达人契约",StringComparison.Ordinal)=>LocalPremiumRules.SkillMaster,
             _ when name.Contains("晶之契约",StringComparison.Ordinal)||name.Contains("晶之",StringComparison.Ordinal)=>LocalPremiumRules.Crystal,
             _ when name.Contains("成长之契约",StringComparison.Ordinal)||name.Contains("成长契约",StringComparison.Ordinal)=>LocalPremiumRules.Growth,
+            _ when name.Contains("黑钻会员",StringComparison.Ordinal)||name.Contains("黑钻",StringComparison.Ordinal)=>LocalPremiumRules.BlackDiamond,
             _=>null
         };
         if(type is null)return false;

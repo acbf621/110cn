@@ -51,7 +51,7 @@ internal sealed partial class MySqlStateStore
                 throw new LocalEntryLeaseException();
         }
 
-        foreach (byte type in new[] { LocalPremiumRules.Conqueror, LocalPremiumRules.SkillMaster, LocalPremiumRules.Growth, LocalPremiumRules.Crystal })
+        foreach (byte type in new[] { LocalPremiumRules.Conqueror, LocalPremiumRules.SkillMaster, LocalPremiumRules.BlackDiamond, LocalPremiumRules.Growth, LocalPremiumRules.Crystal })
         {
             long previous = LocalPremiumRules.Deadline(before.Premium, type), expiry = LocalPremiumRules.Deadline(next.Premium, type);
             if (previous != expiry)

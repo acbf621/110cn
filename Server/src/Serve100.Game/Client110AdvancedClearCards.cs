@@ -46,7 +46,8 @@ public static class Client110AdvancedClearCards
     /// 其中 PVF 配有 [set enable eplp button] 的 3 图通过 N261([9]) 走 PVF 表亮起 F12，其余图通过 N261([5]) 禁掉 F10 并点亮 F12。
     /// </summary>
     public static bool SupportsReturnToTownOnlyRechallenge(uint dungeonId) => dungeonId is
-        MeisterPhase2DungeonId
+        MeisterPhase1DungeonId
+        or MeisterPhase2DungeonId
         or DcodDungeonId
         or NoblesseSemiDungeonId
         or WhiteCloudValleyDungeonId

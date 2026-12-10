@@ -119,7 +119,7 @@ public sealed class LocalPvfGiftBoxCatalog
                 PreparedGiftTemplate cachedTemplate;
                 try
                 {
-                    cachedTemplate=_resources.Cached(_resources.BudgetPolicy.IsClient110?"gift-template-v7":"gift-template-v4",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
+                    cachedTemplate=_resources.Cached(_resources.BudgetPolicy.IsClient110?"gift-template-v8":"gift-template-v4",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
                     {
                         string rawText=_resources.Text(path),rawHash=_resources.Hash(path);
                         if(_resources.BudgetPolicy.IsClient110)rawText=LocalPvfItemTemplates.NormalizeGmFields(rawText);
@@ -870,7 +870,8 @@ public sealed class LocalPvfGiftBoxCatalog
             or "monthly delete" or "is private server" or "instantly open" or "medal"
             or "usable first growtype" or "effect maintenance" or "action usable condition"
             or "string data" or "packagable" or "convert boost item" or "custom ability grade"
-            or "only use level up spec target character" or "material count" or "materials"
+            or "only use level up spec target character" or "variable need material" or "material count" or "materials"
+            or "upgrade ticket group no"
             or "minimum rank" or "smart drop group id"
             or "force insert avatar option" or "equipment random option" when isClient110=>true,
         // These source deadlines are parsed by LocalPvfGiftItemTemplates and enforced on the saved instance.
@@ -878,7 +879,8 @@ public sealed class LocalPvfGiftBoxCatalog
         "booster category num" or "booster selection num"=>IsSelectionType(type),
         "set epic exchange instance type"=>IsSelectionType(type)||type=="`[booster]` 0",
         "set disjoint instance type" or "set ban transport stone"=>true,
-        "raid booster item" or "refund purchase item"=>type=="`[booster]` 0",
+        "raid booster item"=>type=="`[booster]` 0"||(isClient110&&IsSelectionType(type)),
+        "refund purchase item"=>type=="`[booster]` 0",
         "package data"=>type=="`[usable cera package]` 0",
         "lottery ani type" or "lottery ani info" or "lottery jackpot" or "booster message show item" or "confirm to use item"=>LocalPvfRandomGiftPools.IsRandomType(type),
         _=>LocalPvfGiftUsagePolicies.IsField(name)

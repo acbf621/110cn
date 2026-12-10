@@ -69,6 +69,7 @@ public static partial class Client110FestivalItemsModule
         Action<uint, uint>? preparePetEvolution = null,
         Client110GrowthSupportCatalogData? growthSupportCatalog = null,
         Client110NightmareCloisterCatalogData? nightmareCloisterCatalog = null,
+        Client110ChnWeeklyMissionCatalogData? chnWeeklyMissionCatalog = null,
         ILocalExpertJobCatalog? expertJobs = null,
         ILocalDisguiseCatalog? disguises = null)
     {
@@ -104,7 +105,7 @@ public static partial class Client110FestivalItemsModule
             [Client110FestivalItemsPackets.MythologyQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologyQualityBoxOpcode),
             [Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode),
             [Client110FestivalItemsPackets.FestivalLotteryOpcode] = new FestivalLottery1934Handler(),
-            [Client110FestivalItemsPackets.EventRewardOpcode] = new EventReward680Handler(attendanceCatalog, growthSupportCatalog, nightmareCloisterCatalog, catalog, battlePass, clock),
+            [Client110FestivalItemsPackets.EventRewardOpcode] = new EventReward680Handler(attendanceCatalog, growthSupportCatalog, nightmareCloisterCatalog, chnWeeklyMissionCatalog, catalog, battlePass, clock),
             [Client110FestivalItemsPackets.EpicTheoryOpcode] = new EpicTheory1873Handler(clock),
             [Client110FestivalItemsPackets.CardLotteryOpcode] = Client110CardLotteryModule.CommandHandler(),
             [Client110FestivalItemsPackets.ExchangePaymentItemOpcode] = Client110ExchangePaymentItemModule.CommandHandler()
@@ -826,6 +827,7 @@ public static partial class Client110FestivalItemsModule
         Client110AttendanceEventCatalogData? attendanceCatalog,
         Client110GrowthSupportCatalogData? growthSupportCatalog,
         Client110NightmareCloisterCatalogData? nightmareCloisterCatalog,
+        Client110ChnWeeklyMissionCatalogData? chnWeeklyMissionCatalog,
         Client110FestivalCatalog festivalCatalog,
         Func<LocalBattlePassDefinition?>? battlePass,
         Func<DateTimeOffset> clock) : IFrameHandler
@@ -861,6 +863,13 @@ public static partial class Client110FestivalItemsModule
             {
                 return await Client110NightmareCloisterModule.HandleEventReward680Async(
                     request, packet.Sequence, context, nightmareCloisterCatalog, token);
+            }
+
+            if (chnWeeklyMissionCatalog is { IsEnabled: true }
+                && request.EventId == Client110ChnWeeklyMissionPackets.EventId)
+            {
+                return await Client110ChnWeeklyMissionModule.HandleEventReward680Async(
+                    request, packet.Sequence, context, chnWeeklyMissionCatalog, clock, token);
             }
 
             // 未挂载实体发奖的活动（如已关闭的 2023 活动 389 或历史活动 312）严格返回 7B ACK680 拒绝，避免客户端流读穿或死等。

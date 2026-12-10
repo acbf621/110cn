@@ -805,20 +805,26 @@ public static class Client110EquipmentBookTests
         Check.True(opt2 is 101 or 120 or 181, $"3rd option {opt2} must not conflict with 10(->110) or 2(->102)");
         Check.Equal(8, Client110EquipmentBookPackets.BakalWeaponFlameRollAccepted8(10, 2, opt2).Length);
 
-        // 4) C2091 龙焰晶体洗练 + C2092 确认应用
+        // 4) C2091 龙焰晶体洗练 + C2092 确认应用 (DNF.exe 实证: flag=0 应用转换属性, flag=1 保留当前属性)
         var step4Assets = openPlan.Assets with { Revision = account.Selected!.Revision };
         var rerollPlan = LocalClient110GrowthRules.Plan(
             account, step4Assets,
             new LocalClient110BakalWeaponFlameRollCommand(4, 0, craftedSlot, CubeSlot: 125),
             catalog, 1_700_000_000, 9);
-        var applyPlan = LocalClient110GrowthRules.Plan(
+        var keepCurrentPlan = LocalClient110GrowthRules.Plan(
             account, rerollPlan.Assets with { Revision = account.Selected!.Revision },
             new LocalClient110BakalWeaponFlameApplyCommand(5, craftedSlot, 101001067u, ApplyNewOption: 1,
                 rerollPlan.Result.CandidateOption0, rerollPlan.Result.CandidateOption1, rerollPlan.Result.CandidateOption2),
             catalog, 1_700_000_000, 9);
+        Check.Equal(opt2, LocalItemRules.All(keepCurrentPlan.Assets).Single(r => r.Slot == craftedSlot).Raw119[0x74]);
+        var applyPlan = LocalClient110GrowthRules.Plan(
+            account, rerollPlan.Assets with { Revision = account.Selected!.Revision },
+            new LocalClient110BakalWeaponFlameApplyCommand(5, craftedSlot, 101001067u, ApplyNewOption: 0,
+                rerollPlan.Result.CandidateOption0, rerollPlan.Result.CandidateOption1, rerollPlan.Result.CandidateOption2),
+            catalog, 1_700_000_000, 9);
         Check.Equal(rerollPlan.Result.CandidateOption2, LocalItemRules.All(applyPlan.Assets).Single(r => r.Slot == craftedSlot).Raw119[0x74]);
 
-        // 5) C1903 龙焰晶体洗练（经 0x9f4 排除词条，单次扣 1 晶体，不直接覆写武器 Raw119，由 ACK2091 展示并经 C2092 确认应用）
+        // 5) C1903 龙焰晶体洗练（经 0x9f4 排除词条，单次扣 1 晶体，不直接覆写武器 Raw119，由 ACK2091 展示并经 C2092(flag=0) 确认应用）
         var beforeAutoAssets = applyPlan.Assets with { Revision = account.Selected!.Revision };
         byte beforeAutoOpt2 = LocalItemRules.All(beforeAutoAssets).Single(r => r.Slot == craftedSlot).Raw119[0x74];
         uint beforeCubeCount = LocalItemRules.All(beforeAutoAssets).Single(r => r.Slot == 125).Count;
@@ -832,7 +838,7 @@ public static class Client110EquipmentBookTests
             $"C1903 rolled option {autoPlan.Result.CandidateOption2} must exclude 120 and current {beforeAutoOpt2}");
         var applyAfterAuto = LocalClient110GrowthRules.Plan(
             account, autoPlan.Assets with { Revision = account.Selected!.Revision },
-            new LocalClient110BakalWeaponFlameApplyCommand(7, craftedSlot, 101001067u, ApplyNewOption: 1,
+            new LocalClient110BakalWeaponFlameApplyCommand(7, craftedSlot, 101001067u, ApplyNewOption: 0,
                 autoPlan.Result.CandidateOption0, autoPlan.Result.CandidateOption1, autoPlan.Result.CandidateOption2),
             catalog, 1_700_000_000, 123);
         Check.Equal(autoPlan.Result.CandidateOption2, LocalItemRules.All(applyAfterAuto.Assets).Single(r => r.Slot == craftedSlot).Raw119[0x74]);

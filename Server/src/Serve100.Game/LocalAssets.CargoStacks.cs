@@ -10,7 +10,7 @@ public static partial class LocalAssetsRules
     {
         int first=destinationList==0?source.Template.FirstBagSlot:0;
         int last=destinationList==0?LocalItemRules.BagLastSlot(source.Template,before)
-            :(destinationList==2?before.PersonalCargoCapacity:destinationList==LocalItemRules.ExtendedPersonalCargoLocation?LocalItemRules.ExtendedPersonalCargoCapacity:before.AccountCargoCapacity)-1;
+            :(destinationList==2?before.PersonalCargoCapacity:destinationList==LocalItemRules.ExtendedPersonalCargoLocation?before.ExtendedPersonalCargoCapacity:before.AccountCargoCapacity)-1;
         if(last<first)throw new InvalidDataException("Destination container has no capacity");
         var merge=source.Template.Kind==LocalItemKind.Stackable?rows.Where(row=>row.Location==destinationList
             && CargoMergeSlot(source.Template,destinationList,row.Slot,first,last) && LocalItemRules.Stack(source,row) && row.Count<row.Template.StackLimit)
@@ -30,7 +30,7 @@ public static partial class LocalAssetsRules
         uint remaining=request.Count,firstCount=0;ushort firstSlot=0;
         int first=request.DestinationList==0?source.Template.FirstBagSlot:0;
         int last=request.DestinationList==0?LocalItemRules.BagLastSlot(source.Template,before)
-            :(request.DestinationList==2?before.PersonalCargoCapacity:request.DestinationList==LocalItemRules.ExtendedPersonalCargoLocation?LocalItemRules.ExtendedPersonalCargoCapacity:before.AccountCargoCapacity)-1;
+            :(request.DestinationList==2?before.PersonalCargoCapacity:request.DestinationList==LocalItemRules.ExtendedPersonalCargoLocation?before.ExtendedPersonalCargoCapacity:before.AccountCargoCapacity)-1;
         foreach(var row in rows.Where(row=>row.Location==request.DestinationList && CargoMergeSlot(source.Template,request.DestinationList,row.Slot,first,last)
             && LocalItemRules.Stack(source,row) && row.Count<row.Template.StackLimit)
             .OrderBy(row=>row.InstanceId==target?.InstanceId?0:1).ThenBy(row=>row.Slot).ToArray())

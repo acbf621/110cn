@@ -37,18 +37,19 @@ public sealed class LocalSkillCatalog(PvfResourceProvider resources) : ILocalSki
                 var list=LocalGameplayResourceText.List(resources.ReadText(listPath,scriptBudget),"skill");_lists[job]=list;
                 var grants=Grants(job);
                 var advancementIds=_advancement[job].Values.SelectMany(v=>v).Select(v=>v.Id).ToHashSet();
+                bool isClient110=resources.BudgetPolicy.IsClient110;
                 foreach(var row in list)
                 {
                     if(row.Key is <=0 or >ushort.MaxValue)continue;ushort id=(ushort)row.Key;
                     byte freeLevel=grants.GetValueOrDefault(id);bool advancement=advancementIds.Contains(id);
                     string path=row.Value;
-                    string key=string.Create(System.Globalization.CultureInfo.InvariantCulture,$"{job}|{id}|{freeLevel}|{advancement}|{path}");
-                    var parsed=resources.Cached("skill-definition-v3",key,()=>
+                    string key=string.Create(System.Globalization.CultureInfo.InvariantCulture,$"{job}|{id}|{freeLevel}|{advancement}|{isClient110}|{path}");
+                    var parsed=resources.Cached("skill-definition-v4",key,()=>
                     {
                         try
                         {
                             byte commandOrder=resources.ReadSkillCommandRegistrationOrder(path,scriptBudget);
-                            return new PreparedSkill(Parse(id,resources.ReadText(path,scriptBudget),freeLevel,resources.Probe(path).Sha256,advancement,commandOrder),null);
+                            return new PreparedSkill(Parse(id,resources.ReadText(path,scriptBudget),freeLevel,resources.Probe(path).Sha256,advancement,commandOrder,isClient110),null);
                         }
                         catch(InvalidDataException ex){return new PreparedSkill(null,ex.Message);}
                     });
@@ -293,17 +294,17 @@ public sealed class LocalSkillCatalog(PvfResourceProvider resources) : ILocalSki
         }
         return result.ToImmutable();
     }
-    public static LocalSkillDefinition Parse(ushort id,string text,byte freeLevel=0,string? sourceHash=null,bool characterGrant=false,byte? commandRegistrationOrder=null)
+    public static LocalSkillDefinition Parse(ushort id,string text,byte freeLevel=0,string? sourceHash=null,bool characterGrant=false,byte? commandRegistrationOrder=null,bool isClient110=false)
     {
-        string first=LocalGameplayResourceText.Tag(LocalGameplayResourceText.Section(text,"type"));
-        string second=LocalGameplayResourceText.Tag(LocalGameplayResourceText.Section(text,"skill type"));
-        // DoomCrush omits both type tags but declares executable states and a
-        // command. Support that explicit active-resource shape; an empty type
-        // declaration or an unclassified resource still fails closed.
+        string first=ParseSkillTypeTag(text,"type");
+        string second=ParseSkillTypeTag(text,"skill type");
+        // DoomCrush and ATMage/ViolentStorm omit both type tags but declare executable
+        // states and a command. Support that explicit active-resource shape; an empty
+        // type declaration or an unclassified resource still fails closed.
         if(first.Length==0&&second.Length==0
             &&LocalGameplayResourceText.Blocks(text,"executable states").Length==1&&LocalGameplayResourceText.Blocks(text,"command").Length==1
             &&!Regex.IsMatch(text,@"(?im)^[ \t]*\[(?:skill )?type\]")
-            &&Regex.IsMatch(text,@"(?ims)^[ \t]*\[executable states\]\s*(?:`\[(?:stand|attack|dash)\]`\s*)+\[/executable states\]")
+            &&Regex.IsMatch(text,@"(?ims)^[ \t]*\[executable states\]\s*(?:`\[(?:stand|attack|dash|jump)\]`\s*)+\[/executable states\]")
             &&Regex.IsMatch(text,@"(?ims)^[ \t]*\[command\][^\[\]]*\S[^\[\]]*\[/command\]"))first="active";
         if(first is not ("" or "active" or "passive") || second is not ("" or "active" or "passive")
             || first.Length>0 && second.Length>0 && first!=second || first.Length==0 && second.Length==0)
@@ -319,7 +320,7 @@ public sealed class LocalSkillCatalog(PvfResourceProvider resources) : ILocalSki
         bool ordinary=!fixedLevel && specialCosts.All(n=>n==0)
             && feature.IsEmpty;
         bool tp=!fixedLevel && feature.SequenceEqual(new[]{1}) && !specialCosts.IsEmpty;
-        var costs=LocalGameplayResourceText.Integers(LocalGameplayResourceText.Section(text,"purchase cost"));
+        var costs=ParsePurchaseCosts(text,isClient110);
         var max=LocalGameplayResourceText.Integers(LocalGameplayResourceText.Section(text,"maximum level"));
         var interval=LocalGameplayResourceText.Integers(LocalGameplayResourceText.Section(text,"required level range"));
         if(interval.Length>1)throw new InvalidDataException("Unsupported skill interval or prerequisite shape");
@@ -373,9 +374,31 @@ public sealed class LocalSkillCatalog(PvfResourceProvider resources) : ILocalSki
         if(values.Length<2 || values[0] is <=0 or >=30000 || values.Skip(1).Any(n=>n<0))throw new InvalidDataException("Invalid skill quest discount");
         return new((ushort)values[0],values.RemoveAt(0));
     }
+    private static string ParseSkillTypeTag(string text,string tag)
+    {
+        var blocks=LocalGameplayResourceText.Blocks(text,tag);
+        if(blocks.Length==0)return "";
+        string first=LocalGameplayResourceText.Tag(blocks[0]);
+        if(blocks.Length>1 && blocks.Any(block=>LocalGameplayResourceText.Tag(block)!=first))
+            throw new InvalidDataException("Unknown or conflicting native skill type");
+        return first;
+    }
+    private static ImmutableArray<int> ParsePurchaseCosts(string text,bool isClient110)
+    {
+        var blocks=LocalGameplayResourceText.Blocks(text,"purchase cost").Select(LocalGameplayResourceText.Integers).ToArray();
+        if(blocks.Length==0)return [];
+        var first=blocks[0];
+        if(blocks.Length==1 || blocks.All(block=>block.SequenceEqual(first)))return first;
+        if(isClient110 && blocks.All(block=>!block.IsEmpty && block.All(n=>n>=0)))return blocks[^1];
+        throw new InvalidDataException("Repeated PVF declaration: purchase cost");
+    }
     private static ImmutableDictionary<int,bool> ParseThirdAwakeningRequirements(string text)
     {
-        var values=LocalGameplayResourceText.Integers(LocalGameplayResourceText.Section(text,"enable by third awakening quest"));
+        var blocks=LocalGameplayResourceText.Blocks(text,"enable by third awakening quest").Select(LocalGameplayResourceText.Integers).ToArray();
+        if(blocks.Length==0)return ImmutableDictionary<int,bool>.Empty;
+        var values=blocks[0];
+        if(blocks.Length>1 && blocks.Any(block=>!block.SequenceEqual(values)))
+            throw new InvalidDataException("Conflicting repeated third awakening skill requirement");
         if(values.Length%2!=0)throw new InvalidDataException("Incomplete third awakening skill requirement");
         var result=ImmutableDictionary.CreateBuilder<int,bool>();
         for(int i=0;i<values.Length;i+=2)

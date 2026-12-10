@@ -30,6 +30,8 @@ public static class Client110HostPartyTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN Unknown Forest NPC826 waiting room and six-member automatic dungeon entry",UnknownForestSceneAndAutoEntry);
+        yield return ("110CN Unknown Forest live C12 six-seat create joins six and rejects ordinary-channel expansion", UnknownForestSixSeatLiveCreate);
         yield return ("110CN PacketCodec trims C2(256B)/C10(11,13,15B)/C11(7,9B)/C12(3 variants+0xFFFFFFFF)/C13/C14/C121/C1396(76B)",
             CodecTrimsPartyC2SZeroPadding);
         yield return ("110CN PartyPackets encodes N9 FullSync (+13+N exact offsets), 12B Remove, 19B Invite and 76B C1396 search",
@@ -609,10 +611,19 @@ public static class Client110HostPartyTests
             var followerReturn = await f.SendAsync(1, 42, [], seq: 107);
             Check.Equal("LocalPartyDungeonMemberDeparted", followerReturn.Outcome);
             AssertReturnedToTown110(f.Sent[1], f.Players[1].Identity.Character);
-            // Surviving leader still in dungeon gets N26 host ONLY — NEVER a mid-battle N9 roster reset or 13B N23.
-            Check.True(f.Sent[0].Any(p => p.Class == 0 && p.Opcode == 26));
-            Check.True(!f.Sent[0].Any(p => p.Class == 0 && p.Opcode == 9),
-                "110CN must not re-emit N9 to surviving teammates while still in dungeon");
+            // Surviving leader still in dungeon gets N10(leftSlot=1) -> N9(kind=2, stable slot 0) -> N26(hostSlot=0),
+            // NEVER a mid-battle N9(kind=0) FullSync, N11 endpoint reset, or 13B N23.
+            int n10Idx = f.Sent[0].FindIndex(p => p.Class == 0 && p.Opcode == Client110PartyPackets.WalkoutNoticeOpcode);
+            int n9UpdateIdx = f.Sent[0].FindIndex(p => p.Class == 0 && p.Opcode == 9 && p.Body.Length >= 10 && p.Body[9] == 2);
+            int n26Idx = f.Sent[0].FindIndex(p => p.Class == 0 && p.Opcode == 26);
+            Check.True(n10Idx >= 0 && n9UpdateIdx > n10Idx && n26Idx > n9UpdateIdx,
+                "110CN surviving teammate must receive N10 -> N9(kind=2) -> N26 in strict order");
+            Check.Bytes(new byte[] { 1, 0 }, f.Sent[0][n10Idx].Body);
+            Check.Equal(29 + 14, f.Sent[0][n9UpdateIdx].Body.Length);
+            Check.True(!f.Sent[0].Any(p => p.Class == 0 && p.Opcode == 9 && (p.Body.Length < 10 || p.Body[9] != 2)),
+                "110CN must never re-emit N9(kind=0) FullSync to surviving teammates while still in dungeon");
+            Check.True(!f.Sent[0].Any(p => p.Class == 0 && p.Opcode == 11),
+                "110CN must never re-emit N11 to surviving teammates while still in dungeon");
             Check.True(!f.Sent[0].Any(p => p.Class == 0 && p.Opcode == 23 && p.Body.Length == 13));
             f.ClearFrames();
 
@@ -788,6 +799,8 @@ public static class Client110HostPartyTests
             {
                 LocalPartyAuthorityCommand authority => LocalPartyAuthority.ExecuteAsync(store, authority, context, token),
                 LocalPartyPeerRegisterCommand peer => LocalPartyPeerRegistration.ExecuteAsync(store, peer, context, token),
+                LocalSpecialLobbyTeleportCommand teleport => ValueTask.FromResult(LocalSpecialChannelRules.Teleport(
+                    context.Snapshot.Get<LocalAccountSnapshot>()!,context.Snapshot.Get<LocalChannelState>()!,teleport)),
                 LocalCharacterInfoCommand => ValueTask.FromResult(new CommandEffect("LocalEntry",
                     new LocalEntryOutcome(LocalEntryStatus.CharacterInfo, context.Snapshot.Get<LocalAccountSnapshot>()!))),
                 _ => inner.ExecuteAsync(command, context, token)
@@ -826,7 +839,7 @@ public static class Client110HostPartyTests
             RelayRegistered = new bool[playerCount];
         }
 
-        public static async Task<PartyHostFixture> CreateAsync(bool client110Bridge, int playerCount = 2)
+        public static async Task<PartyHostFixture> CreateAsync(bool client110Bridge, int playerCount = 2,int channel=19,bool forestDungeons=false)
         {
             var f = new PartyHostFixture(playerCount);
             try
@@ -836,10 +849,19 @@ public static class Client110HostPartyTests
                 for (int i = 0; i < playerCount; i++)
                 {
                     var player = await LocalPartyDungeonCoordinatorTests.Player.Create(
-                        i + 1, f.Store, channel: 19,
-                        decorate: inner => new PartySessionExecutor(f.Store, inner));
+                        i + 1, f.Store, channel: channel,
+                        decorate: inner => new PartySessionExecutor(f.Store,forestDungeons
+                            ?new LocalDungeonExecutor(f.Store,new ForestTown(),new ForestCatalog(),inner,new ForestSoloAssets(f.Store)):inner));
                     await player.Change(c => c with { Stats = fullStats, Town = 38, Area = 0, X = 450, Y = 220 }, f.Store);
                     f.Players.Add(player);
+                    if(channel==87)
+                    {
+                        await player.Change(c=>c with {Level=110,Stats=new(c.Stats.Values.SetItem("fame",60000))},f.Store);
+                        var account=player.Account with {Phase=LocalEntryPhase.Selected};
+                        await player.Publish(account,new LocalChannelState(LocalChannelKind.SpecialLobby,true,new(183,1,500,330,0))
+                            {SpecialChannelId=87,SelectionGeneration=1});
+                        f.Store.Accounts[account.Account]=new(account,f.Store.Accounts[account.Account].Assets);
+                    }
                 }
 
                 for (int i = 0; i < playerCount; i++)
@@ -852,9 +874,13 @@ public static class Client110HostPartyTests
                             f.Sent[idx].Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
                             return ValueTask.CompletedTask;
                         },
-                        (_, _) => ValueTask.CompletedTask)
+                        (outcome, detail) =>
+                        {
+                            if(forestDungeons)Console.WriteLine("FOREST_SOLO_TRACE "+outcome+" "+detail);
+                            return ValueTask.CompletedTask;
+                        })
                     {
-                        ChannelId = 19,
+                        ChannelId = channel,
                         Client110Bridge = client110Bridge,
                         NativeChannelInformation = true,
                         NativePartyNotices = true,
@@ -1479,6 +1505,166 @@ public static class Client110HostPartyTests
             await WaitForAsync(() => f.Sent.All(list => list.Any(p => p.Class == 0 && p.Opcode == 2381)));
             Check.Equal((byte)1, f.Sent[0].Single(p => p.Class == 0 && p.Opcode == 2381).Body[2 + 1 * 2]);
             Check.Equal((byte)1, f.Sent[1].Single(p => p.Class == 0 && p.Opcode == 2381).Body[2 + 0 * 2]);
+        }
+    }
+
+    private static async Task UnknownForestSceneAndAutoEntry()
+    {
+        Console.WriteLine("FOREST_NPC_EVENT826="+LocalServerActivities.IsActive(826,true));
+        Console.WriteLine("FOREST_CLIENT_EVENT826="+Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds.Contains((ushort)826));
+        Check.True(LocalServerActivities.IsActive(826,true));Check.True(!LocalServerActivities.IsActive(826,false));
+        Check.True(Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds.Contains((ushort)826));
+        byte[] open=Client110FestivalItemsPackets.EventVisibility108(Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds);
+        int count=BinaryPrimitives.ReadUInt16LittleEndian(open);
+        Check.True(Enumerable.Range(0,count).Any(i=>BinaryPrimitives.ReadUInt16LittleEndian(open.AsSpan(2+i*15))==826));
+        await using var f=await PartyHostFixture.CreateAsync(true,6,87);
+        for(int i=0;i<6;i++)await f.SendAsync(i,2,BuildUdpRegister((ushort)(8201+i)),(ushort)(i+1));
+        var live=Convert.FromHexString("000001000000310600000000050000001000000101020407070707FFFFFFFF");
+        f.ClearFrames();Check.Equal("LocalPartyCreated",(await f.SendAsync(0,12,live,10)).Outcome);
+        Check.Equal((ushort)2,f.Players[0].Session.Snapshot.Get<LocalChannelState>()!.Position!.Area);
+        Check.True(f.Sent[0].Any(p=>p.Class==0&&p.Opcode==24));
+        Check.True(f.Sent[0].Any(p=>p.Class==0&&p.Opcode==2418&&BinaryPrimitives.ReadInt32LittleEndian(p.Body)==7));
+        for(int i=1;i<6;i++)
+        {
+            await f.SendAsync(0,10,new PacketWriter(13).U16(f.Players[i].Identity.Character).U8(0).U32(0).U32(0).U16(0).Bytes(),(ushort)(20+i));
+            Check.Equal("LocalPartyJoined",(await f.SendAsync(i,11,new PacketWriter(7).U16(f.Players[0].Identity.Character).U8(0).U32(0).Bytes(),(ushort)(30+i))).Outcome);
+            Check.Equal((ushort)2,f.Players[i].Session.Snapshot.Get<LocalChannelState>()!.Position!.Area);
+        }
+        Console.WriteLine("FOREST_WAITING_ROOM=183/2 MEMBERS=6");
+        var coordinator=new LocalPartyDungeonCoordinator(f.World,f.Store,f.Store,f.Store,new ForestTown(),new ForestCatalog(),peerReady:_=>true);
+        await using var host=new LocalPartyDungeonHost(f.World,coordinator);
+        var party=new LocalPartyModule(f.World,host);
+        var routes=Client110AdvancedDungeonModule.Routes([],parties:f.World,partyDungeons:coordinator,startCountdownMs:40).ToDictionary(r=>r.Key,r=>r.Value);
+        f.ClearFrames();var request=ClientPacket(2127,[],60);
+        Check.Equal("Client110UnknownForestStarted",(await party.HandleAsync(request,routes[request.Key],f.Contexts[0],CancellationToken.None)).Outcome);
+        await WaitForAsync(()=>f.Players.All(p=>p.Session.Snapshot.Get<LocalDungeonState>() is {Phase:LocalDungeonPhase.Loading}),5000);
+        await WaitForAsync(()=>f.Sent.All(frames=>frames.Any(p=>p.Class==0&&p.Opcode==29)),5000);
+        var runs=f.Players.Select(p=>p.Session.Snapshot.Get<LocalDungeonState>()!).ToArray();
+        Check.Equal(1,runs.Select(r=>r.RunId).Distinct().Count());
+        Check.True(runs.All(r=>r.Definition?.Id==100003392u&&r.SharedPartyGeneration!=Guid.Empty&&r.PartyMemberCount==6));
+        var replay=await party.HandleAsync(request,routes[request.Key],f.Contexts[0],CancellationToken.None);
+        Check.Equal("Client110UnknownForestStartRejected",replay.Outcome);
+        for(int i=0;i<6;i++)
+        {
+            Check.True(f.Sent[i].Any(p=>p.Class==0&&p.Opcode==2418&&BinaryPrimitives.ReadInt32LittleEndian(p.Body)==2));
+            Check.Equal((byte)0xFF,f.Sent[i].Last(p=>p.Class==0&&p.Opcode==29).Body[^1]);
+        }
+        Console.WriteLine("FOREST_AUTO_ENTRY=100003392 MEMBERS=6 SHARED_RUN=True REPEAT_START=REJECTED");
+        await using var solo=await PartyHostFixture.CreateAsync(true,1,87,forestDungeons:true);
+        await solo.SendAsync(0,2,BuildUdpRegister(9201),1);
+        await solo.SendAsync(0,12,live,2);
+        var soloRoutes=Client110AdvancedDungeonModule.Routes([],parties:solo.World,startCountdownMs:40).ToDictionary(r=>r.Key,r=>r.Value);
+        await soloRoutes[request.Key].HandleAsync(request,solo.Contexts[0],CancellationToken.None);
+        await WaitForAsync(()=>solo.Sent[0].Any(p=>p.Class==0&&p.Opcode==29),5000);
+        Check.Equal(100003392u,solo.Players[0].Session.Snapshot.Get<LocalDungeonState>()!.Definition!.Id);
+        Console.WriteLine("FOREST_SOLO_AUTO_ENTRY=100003392");
+    }
+
+    private sealed class ForestSoloAssets(LocalPartyDungeonCoordinatorTests.MemoryStore store):ILocalAssetsStore
+    {
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot account,CancellationToken token)=>store.ReadAssetsAsync(account,token);
+        public async ValueTask<IPreparedLocalAssetsWrite> PrepareGameplayChangeAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,
+            LocalCharacter character,LocalAssetsSnapshot next,CancellationToken token)
+            =>new ForestSoloWrite(await store.PreparePartyDungeonAsync([new(expected,before,character,next)],token));
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalAssetsSnapshot next,CancellationToken token)
+            =>PrepareGameplayChangeAsync(expected,before,expected.Selected!,next,token);
+        private sealed class ForestSoloWrite(IPreparedLocalPartyDungeonWrite write):IPreparedLocalAssetsWrite
+        {
+            public LocalAccountSnapshot ProposedAccount=>write.ProposedMembers[0].Account;
+            public LocalAssetsSnapshot ProposedAssets=>write.ProposedMembers[0].Assets;
+            public void Commit()=>write.Commit();
+            public void Dispose()=>write.Dispose();
+        }
+    }
+    private sealed class ForestTown:ILocalTownRoutes
+    {
+        public int? DungeonGate(ushort town,ushort area)=>town==183&&area==2?358:null;
+        public bool IsRoom(ushort town,ushort area)=>false;
+        public LocalTownPoint? RoomExit(ushort town,ushort area,byte level)=>null;
+        public bool AllowsPosition(ushort town,ushort area,byte level,ushort x,ushort y)=>town==183&&area==2;
+        public bool AllowsTransition(LocalTownPoint from,LocalTownPoint to,byte level)=>false;
+    }
+    private sealed class ForestCatalog:ILocalDungeonCatalog
+    {
+        public ImmutableArray<uint> Available(int gate,byte level)=>gate==358?[100003392u,100003393u]:[];
+        public LocalDungeonDefinition? Get(int gate,uint id,byte level)
+        {
+            if(gate!=358||id is not (100003392u or 100003393u))return null;
+            var room=new LocalDungeonRoom(0,0,9416,[new LocalDungeonMonster(123,110,3)]);
+            return new(id,110,0,0,0,room){Rooms=[room],MaximumPartyMembers=6,DisableClearReward=true,ResourceHash=new('A',64)};
+        }
+    }
+
+    private static async Task UnknownForestSixSeatLiveCreate()
+    {
+        // Exact C12 from 2026-12-09 09:27:57Z, ch87: custom title1, capacity6, type16.
+        byte[] live=Convert.FromHexString("000001000000310600000000050000001000000101020407070707FFFFFFFF");
+        var parsed=Client110PartyPackets.ReadCreate110(live);
+        Check.Equal((byte)6,parsed.Capacity);Check.Equal((byte)16,parsed.SemiRaidType);
+        await using(var f=await PartyHostFixture.CreateAsync(true,7,87))
+        {
+            for(int i=0;i<7;i++)
+                Check.Equal("LocalPartyPeerRegistered",(await f.SendAsync(i,2,BuildUdpRegister((ushort)(7201+i)),(ushort)(i+1))).Outcome);
+            f.ClearFrames();
+            var created=await f.SendAsync(0,12,live,10);
+            Console.WriteLine("UNKNOWN_FOREST_LIVE_C12="+created.Outcome);
+            Check.Equal("LocalPartyCreated",created.Outcome);
+            Check.Bytes([1],f.Sent[0].Single(p=>p.Class==1&&p.Opcode==12).Body);
+            for(int i=1;i<6;i++)
+            {
+                f.ClearFrames();
+                Check.Equal("LocalPartyInvited",(await f.SendAsync(0,10,new PacketWriter(13).U16(f.Players[i].Identity.Character).U8(0).U32(0).U32(0).U16(0).Bytes(),(ushort)(20+i))).Outcome);
+                Check.Equal("LocalPartyJoined",(await f.SendAsync(i,11,new PacketWriter(7).U16(f.Players[0].Identity.Character).U8(0).U32(0).Bytes(),(ushort)(30+i))).Outcome);
+                Check.Equal(i+1,f.World.For(f.Players[0].Identity)!.Members.Length);
+                foreach(int index in Enumerable.Range(0,i+1))
+                {
+                    Check.True(f.Sent[index].Any(p=>p.Class==0&&p.Opcode==9),"All members need roster projection");
+                    Check.Equal((byte)(i+1),f.Sent[index].Last(p=>p.Class==0&&p.Opcode==11).Body[0]);
+                    Check.Equal((byte)(i+1),f.Sent[index].Last(p=>p.Class==0&&p.Opcode==153).Body[0]);
+                }
+            }
+            Check.Equal((byte)6,f.World.For(f.Players[0].Identity)!.Settings.Capacity);
+            Check.True(!(await f.World.InviteAsync(f.Players[0].Identity,f.Players[6].Identity,0)).Accepted,"A seventh member must stay blocked");
+            Console.WriteLine("UNKNOWN_FOREST_MEMBERS=6 SEVENTH=REJECTED");
+            var roster=f.World.For(f.Players[0].Identity)!;
+            var room=new LocalDungeonRoom(0,0,1,[]);
+            var definition=new LocalDungeonDefinition(100003392u,1,0,0,0,room)
+                {MaximumPartyMembers=6,Rooms=[room],ResourceHash=new('A',64),DisableClearReward=true};
+            Guid runId=Guid.NewGuid();
+            var writes=roster.Members.Select(m=>
+            {
+                var account=m.Identity.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+                var assets=m.Identity.Session.Snapshot.Get<LocalAssetsSnapshot>()!;
+                var run=new LocalDungeonState(account.OwnerGuid,account.Epoch,account.Selected!.Id,LocalDungeonPhase.Ready,358,[definition.Id])
+                {
+                    Definition=definition,Room=room,RunId=runId,SharedPartyGeneration=roster.Generation,PartyMemberCount=6,Client110SpecialLobbyEntry=true,
+                    PartyCombatMembers=roster.Members.Select(p=>p.Identity.Character).ToImmutableArray(),
+                    PartyCombatSlots=roster.Members.Select(p=>p.Slot).ToImmutableArray()
+                };
+                Check.True(LocalOperationHopeAdmission.IsOrdinaryPartyRun(run));
+                return new LocalGuildPartyDungeonMemberCommit(account,assets,account.Selected!,assets,run,run);
+            }).ToImmutableArray();
+            LocalPartyDungeonEntryRules.Validate(roster,new LocalDungeonEnterCommand(definition.Id,true,0,false),writes);
+            LocalOperationHopePartyWrites.Validate(roster,new LocalDungeonLoadedCommand(),writes);
+            Check.Throws<InvalidDataException>(()=>LocalPartyDungeonEntryRules.Validate(roster,new LocalDungeonEnterCommand(definition.Id,true,0,false),
+                writes.Select(w=>w with {NextRun=w.NextRun with {Definition=definition with {Id=42}}}).ToImmutableArray()));
+            Console.WriteLine("UNKNOWN_FOREST_SHARED_BOUNDARIES=PASS OTHER_DUNGEON_SIX=REJECTED");
+            // Start remains on the existing advanced handler; every member receives N2418.
+            var routes=Client110AdvancedDungeonModule.Routes([],parties:f.World).ToDictionary(r=>r.Key,r=>r.Value);
+            f.ClearFrames();
+            var result=await routes[new(TransportKind.Game,PacketDirection.ClientToServer,1,2127)]
+                .HandleAsync(ClientPacket(2127,[],55),f.Contexts[0],CancellationToken.None);
+            Check.Equal("Client110UnknownForestStarted",result.Outcome);
+            Check.Bytes([1],f.Sent[0].Single(p=>p.Class==1&&p.Opcode==2127).Body);
+            for(int i=0;i<6;i++)Check.True(f.Sent[i].Any(p=>p.Class==0&&p.Opcode==2418));
+            Console.WriteLine("UNKNOWN_FOREST_START=ACCEPTED N2418_RECIPIENTS=6");
+        }
+        foreach(bool bridge in new[]{true,false})
+        {
+            await using var f=await PartyHostFixture.CreateAsync(bridge,1);
+            if(bridge)Check.Equal("LocalPartyRejected",(await f.SendAsync(0,12,live,12)).Outcome);
+            Check.True(!(await f.World.SetAsync(f.Players[0].Identity,
+                LocalPartyPreferences.Default with {Capacity=6,SemiRaidType=16,AllowClient110OrdinarySemiRaid=bridge})).Accepted);
         }
     }
 

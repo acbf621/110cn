@@ -38,7 +38,7 @@ public sealed class ServerOptions
     public int ReceiveQueueCapacity { get; set; } = 16;
     public int SendQueueCapacity { get; set; } = 256;
     public int MaxOutboundPendingBytes { get; set; } = 2 * 1024 * 1024;
-    public int SendWriteTimeoutMilliseconds { get; set; } = 15000;
+    public int SendWriteTimeoutMilliseconds { get; set; } = 30000;
     public int SessionQueueCapacity { get; set; } = 16;
     public string NativeP2pAddress {get;set;}="127.0.0.1";
     public bool NativeP2pEnabled {get;set;}

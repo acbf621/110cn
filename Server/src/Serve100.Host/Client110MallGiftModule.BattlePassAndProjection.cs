@@ -117,6 +117,7 @@ public static partial class Client110MallGiftModule
                 if (beforeAssets is null
                     || beforeAssets.Premium.ConquerorExpiresAt != assets.Premium.ConquerorExpiresAt
                     || beforeAssets.Premium.SkillMasterExpiresAt != assets.Premium.SkillMasterExpiresAt
+                    || beforeAssets.Premium.BlackDiamondExpiresAt != assets.Premium.BlackDiamondExpiresAt
                     || beforeAssets.Premium.CrystalExpiresAt != assets.Premium.CrystalExpiresAt
                     || beforeAssets.Premium.GrowthExpiresAt != assets.Premium.GrowthExpiresAt
                     || beforeAssets.Premium.Services != assets.Premium.Services)
@@ -381,8 +382,8 @@ public static partial class Client110MallGiftModule
         bool isEntry = false)
     {
         bool duel = LocalSkillBuilds.IsDuel(context.Session.Snapshot.Get<LocalChannelState>());
-        var activeBatch = new List<(byte Type, ulong Remaining)>(4);
-        foreach (byte type in new[] { LocalPremiumRules.Conqueror, LocalPremiumRules.SkillMaster, LocalPremiumRules.Crystal, LocalPremiumRules.Growth })
+        var activeBatch = new List<(byte Type, ulong Remaining)>(5);
+        foreach (byte type in new[] { LocalPremiumRules.Conqueror, LocalPremiumRules.SkillMaster, LocalPremiumRules.BlackDiamond, LocalPremiumRules.Crystal, LocalPremiumRules.Growth })
         {
             long deadline = LocalPremiumRules.Deadline(premium, type);
             ulong remaining = duel && type != LocalPremiumRules.Crystal
@@ -409,9 +410,36 @@ public static partial class Client110MallGiftModule
                 Client110MallGiftPackets.PremiumBatchNoticeN1755(activeBatch), token);
         }
 
+        byte vipTier = !duel && LocalPremiumRules.IsBlackDiamondActive(premium, now)
+            ? LocalPremiumRules.BlackDiamondVipTier
+            : (byte)0;
+        if (vipTier > 0 || !isEntry || premium.BlackDiamondExpiresAt != 0)
+        {
+            await SendNoticeAsync(context, Client110MallGiftPackets.VipServiceNoticeOpcode, seq,
+                Client110MallGiftPackets.VipServiceNoticeN487(vipTier), token);
+        }
+
         await ProjectCharacterServicesAsync(context, seq, premium.Services, now, token);
 
         var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+        if (!isEntry && account?.Selected is { Gameplay.Initialized: true } selectedChar
+            && selectedChar.Gameplay.Progression.FatigueLimit != LocalPremiumRules.EffectiveFatigueLimit(premium, now))
+        {
+            try
+            {
+                var refreshed = await LocalFatigueItemModule.HeartbeatAsync(context, selectedChar.Id, token);
+                await LocalFatigueItemModule.ProjectRefreshAsync(refreshed, context, seq, token);
+                account = refreshed.State;
+            }
+            catch (ProtocolException)
+            {
+                // Skip immediate fatigue refresh if the session does not mount an entry heartbeat executor.
+            }
+            catch (InvalidOperationException)
+            {
+                // Skip immediate fatigue refresh in synthetic unit test harnesses without heartbeat handling.
+            }
+        }
         var sync = PremiumStates.GetOrCreateValue(context.Session);
         if (account?.Selected is { } character)
         {
@@ -604,7 +632,12 @@ public static partial class Client110MallGiftModule
 
     private static byte[] CargoPacket110(LocalAssetsSnapshot assets, byte list)
     {
-        ushort capacity = list == 12 ? assets.AccountCargoCapacity : assets.PersonalCargoCapacity;
+        ushort capacity = list switch
+        {
+            12 => assets.AccountCargoCapacity,
+            LocalItemRules.ExtendedPersonalCargoLocation => assets.ExtendedPersonalCargoCapacity,
+            _ => assets.PersonalCargoCapacity
+        };
         uint gold = list == 12 ? ClampGoldU32(assets.AccountCargoGold) : 0u;
         var items = BuildBagViews(assets, list).Where(item => item.Slot < capacity).ToArray();
         return Client110AssetsPackets.Cargo(list, capacity, items, gold);

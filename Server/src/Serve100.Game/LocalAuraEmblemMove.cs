@@ -7,6 +7,7 @@ public sealed record LocalAuraEmblemMoveDefinition(LocalItemTemplate Template,Im
 public interface ILocalAuraEmblemMoveCatalog
 {
     LocalAuraEmblemMoveDefinition? Source {get;}
+    LocalAuraEmblemMoveDefinition? SourceFor(uint templateId)=>templateId==LocalAuraEmblemMoveRules.SourceTemplate?Source:null;
     LocalSpecialTemplate? Aura(uint template);
     int EmblemColor(uint template);
 }
@@ -16,7 +17,7 @@ public interface ILocalAuraEmblemMoveStore
 }
 // Native1647 carries three slot/reference pairs. References remain opaque, as in native201.
 public sealed record LocalAuraEmblemMoveCommand(ushort Sequence,ushort CouponSlot,uint CouponReference,ushort SourceSlot,uint SourceReference,
-    ushort DestinationSlot,uint DestinationReference):SessionCommand;
+    ushort DestinationSlot,uint DestinationReference,bool Client110Bridge=false):SessionCommand;
 public sealed record LocalAuraEmblemMovePlan(LocalAuraEmblemMoveCommand Request,long UsedAt,LocalCharacter Character,LocalAssetsSnapshot Assets,
     ILocalAuraEmblemMoveCatalog Catalog,ILocalTownRoutes Towns,LocalChannelTownScene? TownScene=null);
 public enum LocalAuraEmblemMoveStatus { Used,Rejected,LeaseLost,PersistenceFailure }
@@ -38,9 +39,12 @@ public static class LocalAuraEmblemMoveRules
             throw new InvalidDataException("Aura transfer request has invalid identities or position");
         var coupon=LocalItemRules.All(before).SingleOrDefault(x=>x.Location==0&&x.Slot==request.CouponSlot)
             ??throw new InvalidDataException("Aura transfer ticket is absent");
-        var definition=catalog.Source??throw new InvalidDataException("Aura transfer ticket resource is unavailable");
+        bool is110Scene=request.Client110Bridge||townScene is {IsClient110Scene:true};
+        var definition=(is110Scene?catalog.SourceFor(coupon.Template.TemplateId):catalog.Source)
+            ??throw new InvalidDataException("Aura transfer ticket resource is unavailable");
         var template=definition.Template;
-        if(template.TemplateId!=SourceTemplate||!LocalItemRules.ValidTemplate(template)||template.Kind!=LocalItemKind.Stackable
+        uint expectedTemplateId=is110Scene?coupon.Template.TemplateId:SourceTemplate;
+        if(template.TemplateId!=expectedTemplateId||!LocalItemRules.ValidTemplate(template)||template.Kind!=LocalItemKind.Stackable
             ||template.FirstBagSlot!=65||template.LastBagSlot!=120||!LocalItemRules.SameBoxSourceTemplate(coupon.Template,template)
             ||coupon.InstanceId==Guid.Empty||coupon.Count==0||coupon.Attributes.Locked||!coupon.Detail.IsEmpty||!LocalItemRules.OrdinaryNew(coupon)
             ||!LocalItemQuickSlots.OpenInventory(coupon,before)||LocalFixedExpirationPolicy.IsExpired(coupon,now)

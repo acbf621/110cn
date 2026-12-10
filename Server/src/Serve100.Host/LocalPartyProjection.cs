@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Serve100.Game;
 using Serve100.Protocol;
@@ -7,8 +8,9 @@ namespace Serve100.Host;
 public sealed partial class LocalPartyModule
 {
     private sealed record InstalledParty(Guid Generation,long Version,byte[] Endpoints);
-    private sealed class PartyPublication { public InstalledParty? Installed; }
+    private sealed class PartyPublication { public InstalledParty? Installed; public Guid ReboundDungeonGeneration; public long ReboundDungeonVersion; }
     private readonly ConditionalWeakTable<GameSession,PartyPublication> _partyPublications=new();
+    private readonly ConcurrentDictionary<Guid,long> _needsTownRosterRebind=new();
     internal TimeSpan TownEnterRetryDelay {get;init;}=TimeSpan.FromMilliseconds(120);
     private const int MaxTownEnterRetries=2;
 
@@ -21,6 +23,11 @@ public sealed partial class LocalPartyModule
             if(delta.Before is {} before)
                 foreach(var removed in before.Members.Where(member=>delta.After?.Members.Any(next=>next.Identity==member.Identity)!=true))
                 {
+                    if(!string.Equals(change.Status,"Closed",StringComparison.OrdinalIgnoreCase)
+                        &&removed.Identity.Session.Snapshot.Get<LocalAccountSnapshot>() is {Account:{Length:>0} removedAcc})
+                    {
+                        _disconnectedTickets.TryRemove((removedAcc,removed.Identity.Character),out _);
+                    }
                     var recipient=Find(source,removed.Identity);
                     if(recipient?.TrySendBatch is {} send)
                     {
@@ -32,13 +39,101 @@ public sealed partial class LocalPartyModule
                 }
             if(delta.After is {} after)
             {
-                // 110CN 铁律：副本战斗（Loading/Ready）期间严禁向剩余在线队友重发 N9，
-                // 否则客户端会销毁重建 PeerTransport 并重跑 C2115 导致瞬间断链/卡顿；
-                // 副本内减员时离队者已收到上方 N9 Remove，存活成员由 LocalPartyDungeonHost 精准补发 N26。
+                // 110CN 铁律（DNF.exe 0x3ff3900 / 0x3ff853c / 0x3ff8662 实证）：
+                // 副本战斗（Loading/Ready）期间严禁向剩余在线队友重发 N9(kind=0) FullSync 或 N11（会覆写元信息/重跑 C2115）；
+                // 但在发生减员或队长移交时，必须按「[N10] -> N9(kind=2, 保留原稳定槽位) -> N26(newHostSlot)」精准下发，
+                // 客户端会保留所有存活队友 PeerTransport，同时安全摘除离队者 CDungeonCharacter 并单槽 removePeer(leftSlot)。
                 if(!source.Client110Bridge||!HasAnyOnlineMemberInActiveDungeon(after,source))
                     Roster(after,source);
+                else if(delta.Before is {} priorRoster)
+                    SendActiveDungeonMemberUpdate110(priorRoster,after,source,change.Status);
             }
         }
+    }
+
+    private void SendActiveDungeonMemberUpdate110(LocalPartyRoster before,LocalPartyRoster after,RouteContext source,string? status)
+    {
+        var departed=before.Members.Where(m=>after.Members.All(next=>next.Identity!=m.Identity)).ToArray();
+        var joined=after.Members.Where(m=>before.Members.All(prev=>prev.Identity!=m.Identity)).ToArray();
+        bool leaderChanged=before.Leader!=after.Leader;
+        if(departed.Length==0&&joined.Length==0&&!leaderChanged)return;
+        _needsTownRosterRebind[after.Generation]=after.Version;
+        byte walkoutReason=string.Equals(status,"Kicked",StringComparison.OrdinalIgnoreCase)?(byte)1:(byte)0;
+        byte leaderSlot=after.Members.Single(m=>m.Identity.Session.Id==after.Leader).Slot;
+        var endpoints=joined.Length>0?PeerLists(after,source):null;
+        var realtime=joined.Length>0?BuildRealtimeViews110(after,source):null;
+        foreach(var member in after.Members)
+        {
+            if(joined.Any(j=>j.Identity==member.Identity))continue;
+            var recipient=Find(source,member.Identity);
+            if(recipient is not {Client110Bridge:true,TrySendBatch:{} send})continue;
+            var frames=new List<byte[]>(departed.Length+joined.Length*3+4);
+            foreach(var left in departed)
+                frames.Add(Frame(Client110PartyPackets.WalkoutNoticeOpcode,Client110PartyPackets.Walkout110(left.Slot,walkoutReason)));
+            foreach(var newcomer in joined)
+            {
+                var newcomerPeer=Find(source,newcomer.Identity);
+                var newcomerChar=newcomerPeer?.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                if(newcomerPeer is not null&&newcomerChar is not null)
+                {
+                    var view=LocalEntryModule.View(newcomerChar);
+                    frames.Add(Frame(2,LocalActorProjection.Client110Mode0(recipient,newcomerPeer.Session.Snapshot,view)));
+                    frames.Add(Frame(2,LocalActorProjection.Client110PeerMode1(recipient,newcomerPeer.Session.Snapshot,newcomerPeer.Session.Id,view)));
+                }
+            }
+            if(endpoints?.GetValueOrDefault(member.Identity.Session.Id) is {} peerList)
+                frames.Add(peerList.Frame);
+            frames.Add(Frame(9,MemberUpdateBody110(after,member.Identity.Channel)));
+            frames.Add(Frame(26,LocalPartyP2pPackets.Host(leaderSlot,after.Settings.Client110UnknownForest)));
+            foreach(var newcomer in joined)
+                frames.Add(Frame(3,LocalDungeonPackets.State(newcomer.Identity.Character)));
+            if(realtime is {Count:>0})
+                frames.Add(Frame(153,LocalPartyPeerPackets.Realtime(realtime,after.Settings.Client110UnknownForest)));
+            var receiver=member.Identity;
+            send(frames,()=>receiver.IsCurrent(false)&&world.For(receiver) is {} live
+                &&live.Generation==after.Generation&&live.Version==after.Version);
+        }
+    }
+
+    private List<LocalPartyRealtimeView> BuildRealtimeViews110(LocalPartyRoster roster,RouteContext source)
+    {
+        var list=new List<LocalPartyRealtimeView>(roster.Members.Length);
+        foreach(var member in roster.Members)
+        {
+            var peer=Find(source,member.Identity);
+            var character=peer?.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+            byte hp=100;
+            if(character is not null)
+            {
+                var run=peer?.Session.Snapshot.Get<LocalDungeonState>();
+                if(run is {Phase:LocalDungeonPhase.Loading or LocalDungeonPhase.Ready})
+                {
+                    if(run.Death is not null)hp=0;
+                    else
+                    {
+                        long maxHp=Math.Max(1L,character.Stats.Get("hp_max"));
+                        long curHp=character.Gameplay.Progression.Hp;
+                        hp=(byte)Math.Clamp((curHp*100L+maxHp-1)/maxHp,curHp>0?1:0,100);
+                    }
+                }
+                else hp=LocalEntryModule.View(character).Stats[84];
+            }
+            list.Add(new(member.Identity.Character,hp,0,0,0));
+        }
+        return list;
+    }
+
+    private static byte[] MemberUpdateBody110(LocalPartyRoster roster,int channel)
+    {
+        var preferences=roster.Settings;
+        var leader=roster.Members.Single(member=>member.Identity.Session.Id==roster.Leader);
+        byte group=(byte)Client110ChannelDirectoryPackets.DefaultServerGroup;
+        var detail=new LocalOculusPartySelfView(9999,roster.Id,group,checked((byte)channel),0,leader.Identity.Character,
+            preferences.Dungeon,preferences.Difficulty,preferences.TitleStyle,preferences.SemiRaidType,preferences.SemiRaidMode,new(0,0,0),
+            new(preferences.KindRaw,0,preferences.Capacity,preferences.DetailRaw6,preferences.DetailRaw8,0,0,0,0,0,0,0,preferences.OptionsRaw,0,0),
+            new(0,0,0,0,0,0,0),new(0,leader.Slot,0,0,0,0,0,0,0)) {TitleBytes=preferences.TitleBytes.ToArray()};
+        var members=roster.Members.Select(member=>new LocalPartyMemberView(member.Slot,member.Identity.Character,new(0,0,0,0,0,0,0))).ToArray();
+        return Client110PartyPackets.MembersUpdate110(detail,members,leader.Slot);
     }
 
     private static bool HasAnyOnlineMemberInActiveDungeon(LocalPartyRoster roster,RouteContext source)
@@ -92,7 +187,12 @@ public sealed partial class LocalPartyModule
         if(endpoints is {} initialized)frames.Add(initialized.Frame);
         frames.Add(Frame(9,RosterBody(roster,receiver.Channel,recipient.Client110Bridge)));
         if(endpoints is {} refreshed)frames.Add(refreshed.Frame);
-        if(realtime is {Count:>0})frames.Add(Frame(153,LocalPartyPeerPackets.Realtime(realtime)));
+        if(recipient.Client110Bridge)
+        {
+            byte leaderSlot=roster.Members.Single(member=>member.Identity.Session.Id==roster.Leader).Slot;
+            frames.Add(Frame(26,LocalPartyP2pPackets.Host(leaderSlot,roster.Settings.Client110UnknownForest)));
+        }
+        if(realtime is {Count:>0})frames.Add(Frame(153,LocalPartyPeerPackets.Realtime(realtime,roster.Settings.Client110UnknownForest)));
         // Keep the dependency prefix and roster atomic. A C2 update replaces
         // this entire unsent batch, including the required initial N9.
         bool Current()=>receiver.IsCurrent(false)&&world.For(receiver) is {} current
@@ -234,7 +334,11 @@ public sealed partial class LocalPartyModule
     {
         // Spec 3.3: Under Client110Bridge, Client110SocialModule exclusively owns town & special lobby
         // N2/N6/N23/N24 visibility; never emit 100-cap 13B PeerArea (N23) or legacy Mode1 here.
-        if(context.Client110Bridge)return;
+        if(context.Client110Bridge)
+        {
+            RefreshClient110CrossAreaPartyPeers(before,context,opcode);
+            return;
+        }
         if(context.Session.Snapshot.Get<LocalChannelState>() is {Kind:LocalChannelKind.SpecialLobby,SpecialChannelId:72 or 73}
             ||before.Get<LocalChannelState>() is {Kind:LocalChannelKind.SpecialLobby,SpecialChannelId:72 or 73})
         {RefreshRaidPeers(before,context,opcode);return;}
@@ -380,6 +484,56 @@ public sealed partial class LocalPartyModule
         return source.IsCurrent()&&receiver.IsCurrent()
             &&from.Get<LocalAccountSnapshot>()?.Selected is {} actor&&to.Get<LocalAccountSnapshot>()?.Selected is {} viewer
             &&!LocalTownRules.SameArea(VisiblePoint(from,actor),previous)&&LocalTownVisibility.SharedArea(VisiblePoint(to,viewer),previous);
+    }
+
+    private void RefreshClient110CrossAreaPartyPeers(SessionSnapshot before,RouteContext context,ushort opcode)
+    {
+        var after=context.Session.Snapshot;
+        var identity=CaptureScope(context.Session,context.ChannelId);
+        if(identity is null||after.Get<LocalAccountSnapshot>()?.Selected is not {} character)return;
+        if(world.For(identity) is not {} roster)return;
+
+        // 1) 副本内发生过 N9(kind=2) 增量减员的队伍，在成员退回城镇落地后单次重绑完整 SendRoster (N11+N9(kind=0)+N11+N26+N153)。
+        var dungeon=after.Get<LocalDungeonState>();
+        if((dungeon is null||dungeon.Phase==LocalDungeonPhase.Idle)
+            &&_needsTownRosterRebind.TryGetValue(roster.Generation,out long rebindVersion))
+        {
+            var pub=_partyPublications.GetValue(context.Session,static _=>new());
+            if(pub.ReboundDungeonGeneration!=roster.Generation||pub.ReboundDungeonVersion!=rebindVersion)
+            {
+                pub.ReboundDungeonGeneration=roster.Generation;
+                pub.ReboundDungeonVersion=rebindVersion;
+                Roster(roster,context,onlyReceiver:identity,skipInstalled:false);
+            }
+            if(!HasAnyOnlineMemberInActiveDungeon(roster,context)
+                &&roster.Members.All(m=>_partyPublications.TryGetValue(m.Identity.Session,out var p)
+                    &&p.ReboundDungeonGeneration==roster.Generation&&p.ReboundDungeonVersion==rebindVersion))
+            {
+                _needsTownRosterRebind.TryRemove(new KeyValuePair<Guid,long>(roster.Generation,rebindVersion));
+            }
+        }
+
+        // 2) 当玩家在赛丽亚房或异区域换装/变更名望属性时（跳过纯走步移动 C35/C19/Motion），向不在同屏可见集内的同队队友单播最新 110CN Mode0。
+        if(roster.Members.Length<2||opcode is 19 or 35 or LocalEntryPackets.MotionOpcode)return;
+        var prior=before.Get<LocalAccountSnapshot>()?.Selected;
+        if(prior is null||prior.Id!=character.Id||!MayChangeActor(before,after,prior,character,opcode))return;
+        var myPos=VisiblePoint(after,character);
+        var view=ActorView(after,character);
+        var oldView=ActorView(before,prior);
+        foreach(var member in roster.Members)
+        {
+            if(member.Identity==identity)continue;
+            var peer=Find(context,member.Identity);
+            if(peer is not {Client110Bridge:true,TrySendBatch:{} send})continue;
+            var peerChar=peer.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+            if(peerChar is null)continue;
+            var peerPos=VisiblePoint(peer.Session.Snapshot,peerChar);
+            if(LocalTownVisibility.SharedArea(peerPos,myPos))continue;
+            byte[] nextMode0=LocalActorProjection.Mode0(peer,after,view);
+            if(nextMode0.AsSpan().SequenceEqual(LocalActorProjection.Mode0(peer,before,oldView)))continue;
+            var receiver=member.Identity;
+            send([Frame(2,nextMode0)],()=>receiver.IsCurrent(false)&&identity.IsCurrent(false));
+        }
     }
 
     internal static LocalTownPoint VisiblePoint(SessionSnapshot snapshot,LocalCharacter character)

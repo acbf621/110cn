@@ -62,6 +62,7 @@ public static class Client110QuestPackets
     public static byte[] HiddenQuestOpened(uint questId) => new PacketWriter(8).U32(1).U32(questId).Bytes();
     public const ushort ClearedQuestsOpcode = 342; // Native 0x3fd1a50 (registered at 0x3ff9e5a)
     public const ushort ActiveQuestsOpcode = 561;  // Native 0x3fcb9a0 (registered at 0x3ff9fb3)
+    public const ushort GrowthGuideAcceptNoticeOpcode = 2437; // Native 0x3fcbd80 (ENUM_NOTIPACKET_ACCEPT_GROWTH_GUIDE_QUEST)
     public const int MaxClearedQuestId = 40000;    // Native 0x9C40 flag array upper bound
 
     /// <summary>
@@ -81,29 +82,37 @@ public static class Client110QuestPackets
     ];
 
     /// <summary>
-    /// Native 110CN PVF etc/enterablespecialchannel.cos required quest IDs for legacy (Lv.100 and below)
-    /// raid/special channels and non-mainline unlock gates. 110 mainline endpoints are intentionally excluded
-    /// so N342 matches real character progression. This is a candidate list: Host applies
-    /// native entry levels and excludes town phase switches 6352/12312 and story NPC
-    /// switches 12361/12422 from synthetic projection.
+    /// Existing 110CN special-channel / raid / town-phase prerequisite quests that must NEVER be
+    /// synthesized into N342 (even through TownUnlockQuestIdsResolver with a partial catalog).
     /// </summary>
-    public static readonly uint[] SpecialChannelUnlockQuestIds =
+    public static readonly uint[] ProtectedSpecialChannelQuestIds =
     [
-        2903u,  // ch32 卢克攻坚战 (DNF.exe 0x1445d4203)
-        6352u,  // ch54 魔界大战
+        2903u,  // ch32 卢克攻坚战
+        6352u,  // ch54 魔界大战（含城镇相位开关）
         8672u,  // ch45 超时空漩涡
-        8718u,  // 云上未央（司南入场前置任务）
-        8721u,  // ch69 云上未央（未央幻境）
+        8718u,  // 云上未央 2/5（司南入场前置）
+        8721u,  // ch69 云上未央 5/5
         8751u,  // ch75 永恒大陆
         8935u,  // ch50 普雷
         12167u, // ch63 洞察之眼
-        12312u, // ch67/68 希洛克
-        12361u, // ch72 流放者山脉
+        12312u, // ch67/68 希洛克（含城镇相位开关）
+        12361u, // ch72 流放者山脉（含剧情 NPC 开关）
         12392u, // ch73 黑鸦之境
-        12422u, // ch76/78 奥兹玛
-        12829u, // ch23/25 安徒恩攻坚战 (DNF.exe 0x1445d41d3)
-        21245u, // ch88 代号：盖波加（外传，非主线）
-        21268u  // ch87
+        12422u, // ch76/78 奥兹玛（含剧情 NPC 开关）
+        12829u, // ch23/25 安徒恩攻坚战
+        21245u  // ch88 代号：盖波加
+    ];
+
+    /// <summary>
+    /// Native 110CN PVF etc/enterablespecialchannel.cos required quest IDs that have been removed
+    /// from the 110CN quest catalog (no .qst definition exists, so players can never accept or clear them).
+    /// All existing quests (including Weiyang 8718/8721, raids, semi-raids, Eternal Continent 8751,
+    /// GaeBolg 21245, and Lv.110 mainlines) are intentionally excluded so N342 strictly reflects real
+    /// character progression and never contradicts N21 / blocks native C31 acceptance.
+    /// </summary>
+    public static readonly uint[] SpecialChannelUnlockQuestIds =
+    [
+        21268u  // ch87 未知之森（110CN PVF 已下架该任务定义，无真实任务可接）
     ];
 
     public const int TriggerBaseBytes = 9;
@@ -170,6 +179,7 @@ public static class Client110QuestPackets
     }
 
     // Native NOTI 561 consumer (0x3fcb9a0): three consecutive active quest lists.
+    // Group 1 & Group 2 populate QuestMgr (0x3c2c820); Group 3 populates BOTH GrowthGuideManager (0x3e0f80) and QuestMgr (0x3c2c820).
     // Ordinary single-list callers populate group 1 and append U32(0) + U32(0) for groups 2 and 3.
     public static byte[] ActiveQuests(IReadOnlyList<(ushort QuestId, uint Remaining)> active)
         => ActiveQuests(active, Array.Empty<(ushort QuestId, uint Remaining)>(), Array.Empty<(ushort QuestId, uint Remaining)>());
@@ -177,21 +187,34 @@ public static class Client110QuestPackets
     public static byte[] ActiveQuests(
         IReadOnlyList<(ushort QuestId, uint Remaining)> primary,
         IReadOnlyList<(ushort QuestId, uint Remaining)> secondary,
-        IReadOnlyList<(ushort QuestId, uint Remaining)> account)
+        IReadOnlyList<(ushort QuestId, uint Remaining)> growthGuide)
     {
         ArgumentNullException.ThrowIfNull(primary);
         ArgumentNullException.ThrowIfNull(secondary);
-        ArgumentNullException.ThrowIfNull(account);
+        ArgumentNullException.ThrowIfNull(growthGuide);
 
         var orderedPrimary = ValidateAndOrderActiveGroup(primary);
         var orderedSecondary = ValidateAndOrderActiveGroup(secondary);
-        var orderedAccount = ValidateAndOrderActiveGroup(account);
+        var orderedGrowthGuide = ValidateAndOrderActiveGroup(growthGuide);
 
-        int totalBytes = 12 + (orderedPrimary.Length + orderedSecondary.Length + orderedAccount.Length) * 6;
+        int totalBytes = 12 + (orderedPrimary.Length + orderedSecondary.Length + orderedGrowthGuide.Length) * 6;
         var writer = new PacketWriter(totalBytes);
         WriteActiveGroup(writer, orderedPrimary);
         WriteActiveGroup(writer, orderedSecondary);
-        WriteActiveGroup(writer, orderedAccount);
+        WriteActiveGroup(writer, orderedGrowthGuide);
+        return writer.Bytes();
+    }
+
+    // Native NOTI 2437 consumer (0x3fcbd80, ENUM_NOTIPACKET_ACCEPT_GROWTH_GUIDE_QUEST):
+    // U32(count) + count * (U16(questId) + U32(remaining)).
+    // Registers each entry into GrowthGuideManager (0x3e0f80) + QuestMgr (0x3c2c820), then triggers
+    // QuestMgr::0x3c56160(0xe) and 0x3c56160(0x20) so the client scans worn/system state and reports C33.
+    public static byte[] GrowthGuideAccepted(IReadOnlyList<(ushort QuestId, uint Remaining)> quests)
+    {
+        ArgumentNullException.ThrowIfNull(quests);
+        var ordered = ValidateAndOrderActiveGroup(quests);
+        var writer = new PacketWriter(4 + ordered.Length * 6);
+        WriteActiveGroup(writer, ordered);
         return writer.Bytes();
     }
 

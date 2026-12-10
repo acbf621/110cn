@@ -247,8 +247,9 @@ const GmBatch = (() => {
     const batchSender = sendMailBatch && batch.every(row => kindOf(row) === 'mail') ? sendMailBatch
       : sendCreditBatch && batch.every(row => kindOf(row) === 'credit') ? sendCreditBatch : null;
     if (batchSender) {
-      for (let offset = 0; offset < batch.length; offset += 100) {
-        const chunk = batch.slice(offset, offset + 100);
+      const chunkSize = 25;
+      for (let offset = 0; offset < batch.length; offset += chunkSize) {
+        const chunk = batch.slice(offset, offset + chunkSize);
         const previousStates = chunk.map(record => {
           const prev = record.status;
           record.status = ['confirmed','queued'].includes(prev) ? prev : 'submitted';

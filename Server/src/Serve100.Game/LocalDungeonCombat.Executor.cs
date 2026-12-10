@@ -260,7 +260,9 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         bool transformedBoss=!terminal&&!stormCleanup&&!cinematic&&run.Definition!.Id==5114&&room.MapId==312205&&index==0
             &&LocalDungeonCombatRules.IsTransformedBossRemoval(report,monster.Code,run.Definition.Id);
         bool aicBoss=LocalDungeonCombatRules.IsScriptedStoryBossDeath(report,room,index,run.Definition!);
-        bool gaeBolgPhase4Scripted=LocalDungeonCombatRules.IsGaeBolgPhase4ScriptedKill(report,monster,run.Definition!.Id,room.MapId);
+        bool gaeBolgPhase4Scripted=report.ReportedOwnerKey!=character.Id
+            &&!LocalGuildPartyDungeonCombatRules.SharedOwner(run,report)
+            &&LocalDungeonCombatRules.IsGaeBolgPhase4ScriptedKill(report,monster,run.Definition!.Id,room.MapId);
         bool noblesseScripted=LocalDungeonCombatRules.IsNoblesseScriptedKill(report,monster,run.Definition!.Id,room.MapId);
         bool hopeMarker=LocalOperationHopeMarker.Known(run,monster.Code);
         if(hopeMarker&&!LocalOperationHopeMarker.Released(run,room,monster.Code,report))
@@ -774,13 +776,34 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         stageClear?.Revalidate(context,clearProgram!,clearPrepared!,assets,run,nextRun,token);
         nextCharacter=LocalDungeonCheckpoint.Capture(nextCharacter,nextRun);
         if(growth is not null)growth=growth with {Character=nextCharacter};
-        try{write=battlePassCombat is not null
-            ?await store.PrepareBattlePassCombatAsync(account,assets,nextCharacter,nextAssets,battlePassCombat,growth,token)
-            :growth is null?preyClear is not null||stageClear is not null
-                ?await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token)
-                :await store.PrepareDungeonDeathAsync(account,assets,nextCharacter,nextAssets,token)
-            :await store.PreparePetGrowthAsync(account,assets,growth,token);}
+        try
+        {
+            if(battlePassCombat is not null)
+            {
+                try
+                {
+                    write=await store.PrepareBattlePassCombatAsync(account,assets,nextCharacter,nextAssets,battlePassCombat,growth,token);
+                }
+                catch(InvalidDataException)
+                {
+                    // Battle Pass / main-mission proof is auxiliary progression; never fault monster death or disconnect the player.
+                    battlePassCombat=null;
+                    write=growth is null?preyClear is not null||stageClear is not null
+                        ?await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token)
+                        :await store.PrepareDungeonDeathAsync(account,assets,nextCharacter,nextAssets,token)
+                        :await store.PreparePetGrowthAsync(account,assets,growth,token);
+                }
+            }
+            else
+            {
+                write=growth is null?preyClear is not null||stageClear is not null
+                    ?await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token)
+                    :await store.PrepareDungeonDeathAsync(account,assets,nextCharacter,nextAssets,token)
+                    :await store.PreparePetGrowthAsync(account,assets,growth,token);
+            }
+        }
         catch(LocalEntryPersistenceException){return Result(LocalDungeonCombatStatus.Rejected,actor,"Preparation rolled back");}
+        catch(InvalidDataException error){return Result(LocalDungeonCombatStatus.Rejected,actor,error.Message);}
         try
         {
             if(abaddonMailId==0)LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);
@@ -797,6 +820,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
             return new("LocalDungeonCombat",Prepared:new LocalDungeonPreparedEffect(write,accepted,
                 Result(LocalDungeonCombatStatus.Rejected,actor,"Commit rolled back")));
         }
+        catch(InvalidDataException error){write.Dispose();return Result(LocalDungeonCombatStatus.Rejected,actor,error.Message);}
         catch{write.Dispose();throw;}
     }
     private static uint Elapsed(long started)

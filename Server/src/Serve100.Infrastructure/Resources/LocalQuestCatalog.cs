@@ -85,7 +85,7 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
         _goldTable=LocalQuestGoldTable.Parse(parameters);
         // The full directory depends only on this provider's immutable resources.
         // Explicit subsets still read just their own rows and title rewards.
-        string cacheKey=resources.BudgetPolicy.IsClient110?"character-eligibility-siroco-phase-110v11":"character-eligibility-siroco-phase";
+        string cacheKey=resources.BudgetPolicy.IsClient110?"character-eligibility-siroco-phase-110v12":"character-eligibility-siroco-phase";
         var prepared=selected is null
             ?resources.Cached("quest-catalog",cacheKey,()=>new CachedRows(PrepareRows(index,null))).Value
             :PrepareRows(index,selected);
@@ -826,6 +826,7 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
         (ushort Town,ushort Area)? preferred=npcId switch
         {
             1=>(38,0),
+            15=>(39,0),
             39=>(43,0),
             303=>(42,2),
             100000374=>(40,3),

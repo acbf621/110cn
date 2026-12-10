@@ -31,7 +31,7 @@ public static class LocalCashAccountCargoRules
         LocalAssetsRules.Validate(before,account);
         var stage=Stages.FirstOrDefault(row=>row.Commodity==offer.Commodity && row.TemplateId==offer.TemplateId);
         if(stage is null || offer.TargetAccountCargoCapacity!=stage.Capacity || before.AccountCargoCapacity!=stage.PreviousCapacity
-            || offer.Count!=1 || offer.Cera is 0 or >int.MaxValue || offer.TargetBagExpansion!=0 || offer.TargetPersonalCargoCapacity!=0 || offer.TargetAvatarExpansion!=0
+            || offer.Count!=1 || offer.Cera is 0 or >int.MaxValue || offer.TargetBagExpansion!=0 || offer.TargetPersonalCargoCapacity!=0 || offer.TargetExtendedPersonalCargoCapacity!=0 || offer.TargetAvatarExpansion!=0
             || offer.NameTag is not null || offer.RevivalCoins || offer.PetTemplate is not null || offer.BonusItems.IsDefault || !offer.BonusItems.IsEmpty
             || offer.AccountRestriction!=0 || offer.AccountLimit!=0 || offer.CharacterRestriction!=0 || offer.CharacterDailyLimit!=0)
             throw new InvalidDataException("Account cargo purchase requires its next matched native stage and complete cash offer");

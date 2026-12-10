@@ -108,7 +108,7 @@ public sealed partial class LocalPartyModule
         byte[]? common=null;
         for(int i=0;i<members.Count;i++)
         {
-            var frame=recipientSpecific?Frame(11,LocalPartyP2pPackets.Peers(views[i])):common??=Frame(11,LocalPartyP2pPackets.Peers(actual));
+            var frame=recipientSpecific?Frame(11,LocalPartyP2pPackets.Peers(views[i],roster.Settings.Client110UnknownForest)):common??=Frame(11,LocalPartyP2pPackets.Peers(actual,roster.Settings.Client110UnknownForest));
             packets.Add(members[i].Identity.Session.Id,(frame,Current));
         }
         return packets;

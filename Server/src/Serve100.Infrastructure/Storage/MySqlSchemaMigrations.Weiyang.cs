@@ -16,6 +16,13 @@ internal static partial class MySqlSchemaMigrations
             try
             {
                 await MySqlSchemaValidator.ValidateTableAsync(db,
+                    MySqlSchemaDefinition.BeforeExtendedCargoCapacity.Single(t => t.Name == name), token);
+                continue;
+            }
+            catch (InvalidDataException) { /* Extended cargo capacity step owns its expanded slot range. */ }
+            try
+            {
+                await MySqlSchemaValidator.ValidateTableAsync(db,
                     MySqlSchemaDefinition.BeforeExtendedCargo.Single(t => t.Name == name), token);
                 continue;
             }

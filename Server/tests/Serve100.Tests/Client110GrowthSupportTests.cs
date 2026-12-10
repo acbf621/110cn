@@ -20,7 +20,9 @@ internal static class Client110GrowthSupportTests
         yield return ("110CN GrowthSupport 851 max-2 chars, DPS/Buffer dual rewards, fame/dungeon/trigger progress and daily/weekly reset", SongOfBlade851DualTrackAndProgress);
         yield return ("110CN GrowthSupport 851 character-list designate by DisplayIndex, N2100(3) ServerGroup=1/DisplayIndex and 368 auto-link", CharacterListDesignateByDisplayIndexAndN2100WireMapping);
         yield return ("110CN GrowthSupport 518 roadmap prerequisites, 490033894 coin debit, purchase limits and buffer double reward", Roadmap619PrereqAndCoinExchange);
-        yield return ("110CN GrowthSupport 368 town entry auto-claims first-login box once and suppresses repeat UI 0x978", ProjectEntry368AutoClaimFirstLoginAndSuppressRepeatPopup);
+        yield return ("110CN GrowthSupport 368 town entry auto-mails first-login + reached tiers once and suppresses repeat UI 0x978", ProjectEntry368AutoClaimFirstLoginAndSuppressRepeatPopup);
+        yield return ("110CN GrowthSupport 368 WrapLevelUp auto-mails newly reached level tiers and pushes N1588/N1589/N99", WrapLevelUpAutoMailsNewlyReached368Tiers);
+        yield return ("110CN Mode1/Mode3 8B pocket counts encode gold, avatars and hatched creatures (excluding eggs/expired)", Mode1AndMode3PocketCountsEncodeGoldAvatarsAndHatchedCreatures);
         yield return ("110CN GrowthSupport RosterSyncHandler emits N108/N1588/N2100(3) before N2 character list", RosterSyncFramesPrecedingCharacterListN2);
         yield return ("110CN GrowthSupport C5 event create (options[9]=1/2) auto-designates 368/851 before N2", EventCreateCharacterAutoDesignates368And851BeforeN2);
         yield return ("110CN GrowthSupport Ispins/Cloister/PreBakal/BakalRaid full-clear matching and half-clear guard", LegionPreBakalAndBakalRaidFullClearMatching);
@@ -115,55 +117,68 @@ internal static class Client110GrowthSupportTests
     {
         var now = new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.FromHours(8));
         var (account, assets, templates) = BuildSampleActor(level: 50, job: 0, growType: 1);
+        var rosterAccount = account with { Phase = LocalEntryPhase.CharacterList, Selected = null };
         var catalog = BuildSampleCatalog();
 
-        // 1. 指定角色
+        // 1. 选角界面指定角色（无选中角色时仅落库指定关系，不立即发邮）
         var designate = Client110GrowthSupportRules.Plan(
-            account, assets, null,
+            rosterAccount, null, null,
             new Client110GrowthSupportCommand(1, Client110GrowthSupportOperation.Levelup368Designate, Arg0: account.Selected!.Id),
             catalog, templates, now);
         Check.Equal((uint)account.Selected!.Id, designate.Next.Levelup368.DesignatedCharacterId);
+        Check.True(!designate.MailDelivered);
 
-        // 2. 领取首登指定礼盒
+        // 2. 领取首登指定礼盒 -> 368 统一直发邮件箱（不占背包）
         var first = Client110GrowthSupportRules.Plan(
             account, assets, designate.Next,
             new Client110GrowthSupportCommand(2, Client110GrowthSupportOperation.Levelup368ClaimFirstLogin),
             catalog, templates, now);
         Check.True(first.Next.Levelup368.FirstLoginClaimed);
-        Check.True(first.AssetsChanged);
-        Check.True(first.Assets!.Items.Any(i => i.Template.TemplateId == 490033767u && i.Count == 1));
+        Check.True(!first.AssetsChanged, "Event 368 rewards must deliver directly to mailbox");
+        Check.True(first.MailDelivered);
+        Check.True(first.Character!.Gameplay.Mailbox.Mails.Any(m => m.Attachments.Any(a => a.Asset.Template.TemplateId == 490033767u && a.Asset.Count == 1)));
 
         // 重复领取首登礼盒必须拒绝
+        var accAfterFirst = account with { Selected = first.Character, Characters = [first.Character!] };
         Check.Throws<InvalidDataException>(() => Client110GrowthSupportRules.Plan(
-            account, Materialize(first.Assets!), first.Next,
+            accAfterFirst, assets, first.Next,
             new Client110GrowthSupportCommand(3, Client110GrowthSupportOperation.Levelup368ClaimFirstLogin),
             catalog, templates, now));
 
-        // 3. 领取已达成的 Lv.50 礼盒
+        // 3. 领取已达成的 Lv.50 礼盒 -> 直发邮件箱
         var lv50 = Client110GrowthSupportRules.Plan(
-            account, Materialize(first.Assets!), first.Next,
+            accAfterFirst, assets, first.Next,
             new Client110GrowthSupportCommand(4, Client110GrowthSupportOperation.Levelup368ClaimLevel, Arg0: 50),
             catalog, templates, now);
         Check.True(lv50.Next.Levelup368.ClaimedLevels.Contains((short)50));
-        Check.True(lv50.Assets!.Items.Any(i => i.Template.TemplateId == 490033776u));
+        Check.True(lv50.MailDelivered);
+        Check.True(lv50.Character!.Gameplay.Mailbox.Mails.Any(m => m.Attachments.Any(a => a.Asset.Template.TemplateId == 490033776u)));
 
         // 4. 未达 Lv.110 拒绝
+        var accAfterLv50 = account with { Selected = lv50.Character, Characters = [lv50.Character!] };
         Check.Throws<InvalidDataException>(() => Client110GrowthSupportRules.Plan(
-            account, Materialize(lv50.Assets!), lv50.Next,
+            accAfterLv50, assets, lv50.Next,
             new Client110GrowthSupportCommand(5, Client110GrowthSupportOperation.Levelup368ClaimLevel, Arg0: 110),
             catalog, templates, now));
 
-        // 5. 升到 Lv.110 且背包占满 -> 自动邮件兜底
-        var ch110 = account.Selected! with { Level = 110 };
+        // 5. 升到 Lv.110 且背包占满 -> Sync 自动补发 Lv.110 礼盒直达邮件箱，且二次 Sync 幂等防重
+        var ch110 = lv50.Character! with { Level = 110 };
         var acc110 = account with { Selected = ch110, Characters = [ch110] };
-        var fullBagAssets = FillOrdinaryConsumableSlots(acc110, Materialize(lv50.Assets!), now);
+        var fullBagAssets = FillOrdinaryConsumableSlots(acc110, assets, now);
         var lv110Mail = Client110GrowthSupportRules.Plan(
             acc110, fullBagAssets, lv50.Next,
-            new Client110GrowthSupportCommand(6, Client110GrowthSupportOperation.Levelup368ClaimLevel, Arg0: 110),
+            new Client110GrowthSupportCommand(6, Client110GrowthSupportOperation.Sync, AutoClaimFirstLogin368: true),
             catalog, templates, now);
         Check.True(lv110Mail.Next.Levelup368.ClaimedLevels.Contains((short)110));
-        Check.True(lv110Mail.MailDelivered, "Full bag must seamlessly fall back to mail delivery");
+        Check.True(lv110Mail.MailDelivered, "Sync must auto-deliver newly reached 368 level tiers to mailbox");
         Check.True(lv110Mail.Character!.Gameplay.Mailbox.Mails.Any(m => m.Attachments.Any(a => a.Asset.Template.TemplateId == 490033794u)));
+
+        var accAfter110 = acc110 with { Selected = lv110Mail.Character, Characters = [lv110Mail.Character!] };
+        var replay = Client110GrowthSupportRules.Plan(
+            accAfter110, fullBagAssets, lv110Mail.Next,
+            new Client110GrowthSupportCommand(7, Client110GrowthSupportOperation.Sync, AutoClaimFirstLogin368: true),
+            catalog, templates, now);
+        Check.True(!replay.MailDelivered, "Repeated Sync must not duplicate 368 level reward mails");
 
         return Task.CompletedTask;
     }
@@ -337,7 +352,8 @@ internal static class Client110GrowthSupportTests
             new Client110GrowthSupportCommand(4, Client110GrowthSupportOperation.Levelup368ClaimFirstLogin),
             catalog, templates, now);
         Check.True(claim368First.Next.Levelup368.FirstLoginClaimed);
-        Check.True(claim368First.Assets!.Items.Any(i => i.Template.TemplateId == 490033767u));
+        Check.True(claim368First.MailDelivered);
+        Check.True(claim368First.Character!.Gameplay.Mailbox.Mails.Any(m => m.Attachments.Any(a => a.Asset.Template.TemplateId == 490033767u)));
 
         return Task.CompletedTask;
     }
@@ -413,6 +429,99 @@ internal static class Client110GrowthSupportTests
         {
             Gameplay = baseAccount.Selected.Gameplay with { Initialized = true }
         };
+        var rosterAccount = baseAccount with
+        {
+            OwnerGuid = session.Id,
+            Epoch = epoch,
+            Phase = LocalEntryPhase.CharacterList,
+            Characters = [readyChar],
+            Selected = null
+        };
+        var ownedAccount = rosterAccount with
+        {
+            Phase = LocalEntryPhase.TownReady,
+            Selected = readyChar
+        };
+        var ownedAssets = baseAssets with
+        {
+            Owner = session.Id,
+            Epoch = epoch,
+            CharacterId = readyChar.Id,
+            Revision = readyChar.Revision
+        };
+        await session.SubmitAsync(new SeedSnapshotCommand(rosterAccount, ownedAssets), default);
+
+        // 先在选角界面指定 368 活动角色（此时尚未进城，不发奖）
+        var designateEffect = await session.SubmitAsync(
+            new Client110GrowthSupportCommand(1, Client110GrowthSupportOperation.Levelup368Designate, Arg0: (int)readyChar.Id),
+            default);
+        var designateOutcome = (Client110GrowthSupportOutcome)designateEffect.Outcome!;
+        Check.True(designateOutcome.Accepted, "368 designate must succeed");
+        Check.True(!designateOutcome.State.Levelup368.FirstLoginClaimed, "FirstLoginClaimed must stay false before first town entry");
+
+        // 切入城镇后第 1 次进城：服务端自动将首登礼盒 490033767 与已达标的 Lv.50 礼盒 490033776 全部直发邮件箱；
+        // 当次 N1589 传 FirstLoginClaimed=0 触发一次性 UI 0x978 弹窗提示。
+        await session.SubmitAsync(new SeedSnapshotCommand(ownedAccount, ownedAssets), default);
+        var firstFrames = new List<WirePacket>();
+        var ctx1 = new RouteContext(
+            session,
+            (raw, _) => { firstFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+        await Client110GrowthSupportModule.ProjectEntryAsync(ctx1, 10, catalog, festival, () => now, default);
+
+        var persistedAfterFirst = await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default);
+        Check.True(persistedAfterFirst?.Levelup368.FirstLoginClaimed == true, "First town entry must persist FirstLoginClaimed=true");
+        Check.True(persistedAfterFirst!.Levelup368.ClaimedLevels.Contains((short)50), "First town entry must auto-claim reached Lv.50 tier");
+        Check.True(!persistedAfterFirst.Levelup368.ClaimedLevels.Contains((short)110), "Unreached Lv.110 tier must remain unclaimed");
+
+        var charAfterFirst = session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!;
+        var mailsAfterFirst = charAfterFirst.Gameplay.Mailbox.Mails;
+        Check.True(mailsAfterFirst.Any(m => m.Attachments.Any(a => a.Asset.Template.TemplateId == 490033767u && a.Asset.Count == 1)),
+            "First login reward 490033767 must be delivered to mailbox");
+        Check.True(mailsAfterFirst.Any(m => m.Attachments.Any(a => a.Asset.Template.TemplateId == 490033776u && a.Asset.Count == 1)),
+            "Reached Lv.50 reward 490033776 must be auto-delivered to mailbox");
+        int mailCountAfterFirst = mailsAfterFirst.Length;
+
+        var firstN1589 = firstFrames.Single(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupInfoNoticeOpcode);
+        Check.Equal((byte)0, ReadN1589FirstLoginClaimed(firstN1589.Body));
+
+        // 第 2 次进城（模拟切频道 / 重选角色进城）：不再重复发邮件，且 N1589 的 FirstLoginClaimed=1 彻底不再弹 UI 0x978
+        var secondFrames = new List<WirePacket>();
+        var ctx2 = new RouteContext(
+            session,
+            (raw, _) => { secondFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+        await Client110GrowthSupportModule.ProjectEntryAsync(ctx2, 11, catalog, festival, () => now.AddSeconds(5), default);
+
+        var charAfterSecond = session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!;
+        Check.Equal(mailCountAfterFirst, charAfterSecond.Gameplay.Mailbox.Mails.Length);
+
+        var secondN1589 = secondFrames.Single(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupInfoNoticeOpcode);
+        Check.Equal((byte)1, ReadN1589FirstLoginClaimed(secondN1589.Body));
+    }
+
+    private static async Task WrapLevelUpAutoMailsNewlyReached368Tiers()
+    {
+        var now = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.FromHours(8));
+        var (baseAccount, baseAssets, templates) = BuildSampleActor(level: 9, job: 0, growType: 1);
+        var catalog = BuildSampleCatalog();
+        var festival = LoadTestFestivalCatalog();
+
+        var growthStore = new InMemoryClient110GrowthSupportStore();
+        var executor = new TestGrowthSupportSessionExecutor(growthStore, catalog, templates, () => now);
+        await using var session = new GameSession(16, executor);
+
+        long epoch = Math.Max(1L, baseAccount.Epoch);
+        var readyChar = baseAccount.Selected! with
+        {
+            Gameplay = baseAccount.Selected.Gameplay with { Initialized = true }
+        };
         var ownedAccount = baseAccount with
         {
             OwnerGuid = session.Id,
@@ -430,51 +539,162 @@ internal static class Client110GrowthSupportTests
         };
         await session.SubmitAsync(new SeedSnapshotCommand(ownedAccount, ownedAssets), default);
 
-        // 先指定 368 活动角色（此时尚未领取首登礼盒 490033767）
-        var designateEffect = await session.SubmitAsync(
+        // 城镇内指定 Lv.9 角色 -> 立即通过邮件发放首登礼盒 490033767，Lv.50/110 均未达成
+        var designate = (Client110GrowthSupportOutcome)(await session.SubmitAsync(
             new Client110GrowthSupportCommand(1, Client110GrowthSupportOperation.Levelup368Designate, Arg0: (int)readyChar.Id),
-            default);
-        var designateOutcome = (Client110GrowthSupportOutcome)designateEffect.Outcome!;
-        Check.True(designateOutcome.Accepted, "368 designate must succeed");
-        Check.True(!designateOutcome.State.Levelup368.FirstLoginClaimed, "FirstLoginClaimed must stay false before first town entry");
+            default)).Outcome!;
+        Check.True(designate.Accepted && designate.MailDelivered);
+        Check.True(designate.State.Levelup368.FirstLoginClaimed);
+        Check.Equal(0, designate.State.Levelup368.ClaimedLevels.Length);
 
-        // 第 1 次进城：服务端自动发放 490033767 到背包并置 FirstLoginClaimed=true；当次 N1589 传 0 触发一次性 UI 0x978
-        var firstFrames = new List<WirePacket>();
-        var ctx1 = new RouteContext(
+        var sentFrames = new List<WirePacket>();
+        var ctx = new RouteContext(
             session,
-            (raw, _) => { firstFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (raw, _) => { sentFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
             (_, _) => ValueTask.CompletedTask)
         {
             Client110Bridge = true
         };
-        await Client110GrowthSupportModule.ProjectEntryAsync(ctx1, 10, catalog, festival, () => now, default);
 
-        var persistedAfterFirst = await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default);
-        Check.True(persistedAfterFirst?.Levelup368.FirstLoginClaimed == true, "First town entry must persist FirstLoginClaimed=true");
-        var assetsAfterFirst = session.Snapshot.Get<LocalAssetsSnapshot>()!;
-        Check.Equal(1u, assetsAfterFirst.Items.Single(i => i.Template.TemplateId == 490033767u).Count);
-        Check.True(firstFrames.Any(f => f.Class == 0 && f.Opcode is 14 or 15), "First town entry must push inventory delta for auto-claimed 490033767");
+        // 场景 A：未升级时 WrapLevelUp 零额外发包
+        var noopHandler = Client110GrowthSupportModule.WrapLevelUp(
+            new DelegateFrameHandler((_, _, _) => ValueTask.FromResult(new RouteResult("Noop"))),
+            catalog, festival, () => now);
+        var reqPkt = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 34, 30, []),
+            TransportKind.Game, PacketDirection.ClientToServer);
+        await noopHandler.HandleAsync(reqPkt, ctx, default);
+        Check.Equal(0, sentFrames.Count);
 
-        var firstN1589 = firstFrames.Single(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupInfoNoticeOpcode);
-        Check.Equal((byte)0, ReadN1589FirstLoginClaimed(firstN1589.Body));
+        // 场景 B：交任务/吃升级券从 Lv.9 升至 Lv.50 -> 立刻自动发放 Lv.50 礼盒 490033776 至邮件箱并推送 N1588+N1589
+        var levelUpTo50Handler = Client110GrowthSupportModule.WrapLevelUp(
+            new DelegateFrameHandler(async (_, c, ct) =>
+            {
+                var curAcc = c.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+                var curAssets = c.Session.Snapshot.Get<LocalAssetsSnapshot>()!;
+                var nextChar = curAcc.Selected! with { Level = 50 };
+                var nextAcc = curAcc with { Selected = nextChar, Characters = [nextChar] };
+                await c.Session.SubmitAsync(new SeedSnapshotCommand(nextAcc, curAssets), ct);
+                return new RouteResult("QuestCompleted");
+            }),
+            catalog, festival, () => now);
+        await levelUpTo50Handler.HandleAsync(reqPkt, ctx, default);
 
-        // 第 2 次进城（模拟切频道 / 重选角色进城）：不再重复发奖，且 N1589 的 FirstLoginClaimed=1 彻底不再弹 UI 0x978
-        var secondFrames = new List<WirePacket>();
-        var ctx2 = new RouteContext(
-            session,
-            (raw, _) => { secondFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
-            (_, _) => ValueTask.CompletedTask)
+        var state50 = await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default);
+        Check.True(state50!.Levelup368.ClaimedLevels.Contains((short)50), "WrapLevelUp must auto-claim Lv.50 tier");
+        var char50 = session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!;
+        Check.True(char50.Gameplay.Mailbox.Mails.Any(m => m.Attachments.Any(a => a.Asset.Template.TemplateId == 490033776u)),
+            "WrapLevelUp must deliver Lv.50 reward 490033776 to mailbox");
+        Check.True(sentFrames.Any(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupCharacterNoticeOpcode),
+            "WrapLevelUp must emit N1588");
+        Check.True(sentFrames.Any(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupInfoNoticeOpcode),
+            "WrapLevelUp must emit N1589");
+
+        // 场景 C：再升到 Lv.110 -> 立刻自动发放 Lv.110 礼盒 490033794 至邮件箱
+        sentFrames.Clear();
+        var levelUpTo110Handler = Client110GrowthSupportModule.WrapLevelUp(
+            new DelegateFrameHandler(async (_, c, ct) =>
+            {
+                var curAcc = c.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+                var curAssets = c.Session.Snapshot.Get<LocalAssetsSnapshot>()!;
+                var nextChar = curAcc.Selected! with { Level = 110 };
+                var nextAcc = curAcc with { Selected = nextChar, Characters = [nextChar] };
+                await c.Session.SubmitAsync(new SeedSnapshotCommand(nextAcc, curAssets), ct);
+                return new RouteResult("LevelTicketUsed");
+            }),
+            catalog, festival, () => now);
+        await levelUpTo110Handler.HandleAsync(reqPkt, ctx, default);
+
+        var state110 = await growthStore.ReadClient110GrowthSupportAsync(ownedAccount, default);
+        Check.True(state110!.Levelup368.ClaimedLevels.Contains((short)110), "WrapLevelUp must auto-claim Lv.110 tier");
+        var char110 = session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!;
+        Check.True(char110.Gameplay.Mailbox.Mails.Any(m => m.Attachments.Any(a => a.Asset.Template.TemplateId == 490033794u)),
+            "WrapLevelUp must deliver Lv.110 reward 490033794 to mailbox");
+    }
+
+    private static Task Mode1AndMode3PocketCountsEncodeGoldAvatarsAndHatchedCreatures()
+    {
+        const long nowSec = 1_765_000_000L;
+        var (account, assets, _) = BuildSampleActor(level: 110, job: 0, growType: 1);
+        var core153 = Enumerable.Repeat((byte)0, 153).ToImmutableArray();
+
+        LocalSpecialAsset MakeAvatar(byte location, ushort slot, uint templateId, long? expiresAt = null)
         {
-            Client110Bridge = true
+            var tpl = new LocalSpecialTemplate(templateId, LocalSpecialItemKind.Avatar, slot, 0, 1, ushort.MaxValue, ValidHash);
+            return new LocalSpecialAsset(Guid.NewGuid(), tpl, location, slot,
+                new LocalItemAttributes(0, 0, 0, 0, 0, 0, 0, ExpiresAt: expiresAt),
+                core153,
+                Avatar: new LocalAvatarDetail(Guid.NewGuid(), ImmutableArray<byte>.Empty, ImmutableArray<byte>.Empty, 0));
+        }
+
+        LocalSpecialAsset MakePet(byte location, ushort slot, uint templateId, uint serial, long? expiresAt = null)
+        {
+            var tpl = new LocalSpecialTemplate(templateId, LocalSpecialItemKind.Pet, 26, 0, 1, ushort.MaxValue, ValidHash);
+            return new LocalSpecialAsset(Guid.NewGuid(), tpl, location, slot,
+                new LocalItemAttributes(0, 0, 0, 0, 0, 0, 0, ExpiresAt: expiresAt),
+                core153,
+                Pet: new LocalPetDetail(Guid.NewGuid(), serial, "Pet", 50, 0, 100, 0, 0, 0, 0, 0));
+        }
+
+        const uint eggTemplateId = 6900001u;
+        var items = ImmutableArray.CreateBuilder<LocalSpecialAsset>();
+        // 3 件未过期装扮 + 1 件过期装扮 -> 应计 3
+        items.Add(MakeAvatar(3, 0, 10001u));
+        items.Add(MakeAvatar(1, 0, 10002u));
+        items.Add(MakeAvatar(1, 1, 10003u));
+        items.Add(MakeAvatar(1, 2, 10004u, expiresAt: nowSec - 10));
+        // 穿戴槽 26 + 皮肤槽 33 + 18 只宠物栏已孵化宠物 = 20 只；另有 1 只宠物蛋与 1 只过期宠物应排除
+        items.Add(MakePet(3, 26, 20001u, 1));
+        items.Add(MakePet(3, 33, 20002u, 2));
+        for (ushort i = 0; i < 18; i++)
+            items.Add(MakePet(7, i, 20100u + i, 10u + i));
+        items.Add(MakePet(7, 18, eggTemplateId, 99));
+        items.Add(MakePet(7, 19, 20200u, 100, expiresAt: nowSec - 1));
+
+        var ch = account.Selected! with
+        {
+            Gameplay = account.Selected.Gameplay with
+            {
+                SpecialAssets = new LocalSpecialAssetsState(items.ToImmutable())
+            }
         };
-        await Client110GrowthSupportModule.ProjectEntryAsync(ctx2, 11, catalog, festival, () => now.AddSeconds(5), default);
+        var richAssets = assets with { Gold = 123_456_789, AccountCargoGold = 50_000_000 };
+        var stubEggs = new StubPetHatchCatalog(eggTemplateId);
 
-        var assetsAfterSecond = session.Snapshot.Get<LocalAssetsSnapshot>()!;
-        Check.Equal(1u, assetsAfterSecond.Items.Single(i => i.Template.TemplateId == 490033767u).Count);
-        Check.True(!secondFrames.Any(f => f.Class == 0 && f.Opcode is 14 or 15), "Second town entry must not re-grant 490033767");
+        var (pocketGold, pocketAvatars, pocketCreatures) = LocalActorProjection.ComputeClient110PocketCounts(
+            account, ch, richAssets, stubEggs, nowSec);
+        Check.Equal(173_456_789u, pocketGold);
+        Check.Equal((ushort)3, pocketAvatars);
+        Check.Equal((ushort)20, pocketCreatures);
 
-        var secondN1589 = secondFrames.Single(f => f.Class == 0 && f.Opcode == Client110GrowthSupportPackets.LevelupInfoNoticeOpcode);
-        Check.Equal((byte)1, ReadN1589FirstLoginClaimed(secondN1589.Body));
+        // 验证 N2 Mode 1 与 Mode 3 真实线包均精确写入 [gold(4B), avatars(2B), creatures(2B)]
+        byte[] expected8 = new byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(expected8.AsSpan(0, 4), pocketGold);
+        BinaryPrimitives.WriteUInt16LittleEndian(expected8.AsSpan(4, 2), pocketAvatars);
+        BinaryPrimitives.WriteUInt16LittleEndian(expected8.AsSpan(6, 2), pocketCreatures);
+
+        var view = new LocalCharacterView(
+            ch.Id, ch.Name, ch.Job, ch.Level, 1, 1, new byte[LocalEntryPackets.StatsBytes], true)
+        {
+            PocketGold = pocketGold,
+            PocketAvatarCount = pocketAvatars,
+            PocketCreatureCount = pocketCreatures
+        };
+        byte[] mode1 = Client110EntryPackets.Mode1(view);
+        byte[] mode3 = Client110EntryPackets.Mode3(view);
+        Check.True(mode1.AsSpan().IndexOf(expected8) >= 0, "N2 Mode 1 must encode 8B pocket counts at 0x143fca5c4");
+        Check.True(mode3.AsSpan().IndexOf(expected8) >= 0, "N2 Mode 3 must encode 8B pocket counts at 0x143fca5c4");
+
+        return Task.CompletedTask;
+    }
+
+    private sealed class StubPetHatchCatalog(uint eggTemplateId) : ILocalPetHatchCatalog
+    {
+        public LocalPetHatchDefinition? Get(uint egg) => egg == eggTemplateId
+            ? new LocalPetHatchDefinition(
+                new LocalSpecialTemplate(eggTemplateId, LocalSpecialItemKind.Pet, 26, 0, 1, ushort.MaxValue, ValidHash),
+                new LocalSpecialTemplate(eggTemplateId + 1, LocalSpecialItemKind.Pet, 26, 0, 1, ushort.MaxValue, ValidHash),
+                "HatchedPet")
+            : null;
     }
 
     private static async Task RosterSyncFramesPrecedingCharacterListN2()

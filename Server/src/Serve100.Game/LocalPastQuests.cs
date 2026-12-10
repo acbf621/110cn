@@ -37,18 +37,26 @@ public static class LocalPastQuestsRules
     public static Client110MainlineChapter? FindClient110Chapter(string? key)
         =>string.IsNullOrWhiteSpace(key)?null:Client110MainlineChapters.FirstOrDefault(c=>string.Equals(c.Key,key.Trim(),StringComparison.OrdinalIgnoreCase));
 
-    public static LocalCharacter CompleteActiveQuests(LocalCharacter character)
+    public static LocalCharacter CompleteActiveQuests(LocalCharacter character,ILocalQuestCatalog? quests=null)
     {
         if(!character.Gameplay.Initialized)throw new InvalidDataException("请先用角色进入游戏初始化后再执行任务清理");
         if(character.Gameplay.Quests.Active.IsEmpty)return character;
         var flags=character.Gameplay.Quests.Cleared.ToBuilder();
+        var keptActive=ImmutableDictionary.CreateBuilder<ushort,LocalActiveQuest>();
+        bool changed=false;
         foreach(var (id,progress) in character.Gameplay.Quests.Active)
         {
+            if(quests is not null&&LocalQuestsRules.IsGrowthGuide(quests.Get(id)))
+            {
+                keptActive[id]=progress;
+                continue;
+            }
             byte answer=progress.Answer is {} selected?checked((byte)(selected+1)):(byte)1;
             flags[id]=answer;
+            changed=true;
         }
-        return character with {Gameplay=character.Gameplay with {Quests=character.Gameplay.Quests with
-            {Cleared=flags.ToImmutable(),Active=character.Gameplay.Quests.Active.Clear()}}};
+        return !changed?character:character with {Gameplay=character.Gameplay with {Quests=character.Gameplay.Quests with
+            {Cleared=flags.ToImmutable(),Active=keptActive.ToImmutable()}}};
     }
 
     public static LocalCharacter AdvanceToChapter(LocalCharacter character,ImmutableArray<LocalPastQuestDefinition> definitions,ushort stopAtInclusiveId,CancellationToken token)
@@ -289,7 +297,7 @@ internal static class LocalPastQuestsExecutor
             LocalCharacter character;
             if(string.Equals(chapter.Key,"complete_active",StringComparison.OrdinalIgnoreCase))
             {
-                character=LocalPastQuestsRules.CompleteActiveQuests(selected);
+                character=LocalPastQuestsRules.CompleteActiveQuests(selected,quests);
             }
             else
             {

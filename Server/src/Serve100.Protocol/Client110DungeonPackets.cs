@@ -158,6 +158,14 @@ public static class Client110DungeonPackets
             : body.Length == 3 ? [1, normalizedOption, body[2]] : [1, normalizedOption];
         return new(action, normalizedOption, [.. complete]);
     }
+
+    // Native ACK72 failure (DNF.exe 0x143f4ef7b..0x143f4f01b): ResultUI_SendChoice (0x14565c660) locks
+    // [ResultUI+0x1488] before sending C72, and only errorCode == 0x85 (133) calls 0x14565fa40(-1),
+    // 0x144658630(-1), and 0x140729570(-1) to unlock the result buttons for retry/return.
+    public const ushort ExitUnlockErrorCode110 = 0x85;
+
+    public static byte[] ExitRejected110(byte option = 0)
+        => new PacketWriter(4).U8(0).U16(ExitUnlockErrorCode110).U8(option).Bytes();
     // Warning: errorCode == 0 jumps to 0x3f550bf and consumes an extra ReadRaw(4) (8B total), so reject errorCode == 0.
     public static byte[] EnterRejected(ushort errorCode, byte slot = 0)
     {
@@ -266,9 +274,9 @@ public static class Client110DungeonPackets
     public static byte[] RoomStateN29(LocalDungeonWireRun run, ReadOnlySpan<byte> roomExtension = default)
         => BuildRoomStateN29(run, recipientSlot: 0xFF, roomExtension);
 
-    public static byte[] RoomStateSharedN29(LocalDungeonWireRun run, byte recipientSlot, ReadOnlySpan<byte> roomExtension = default)
+    public static byte[] RoomStateSharedN29(LocalDungeonWireRun run, byte recipientSlot, ReadOnlySpan<byte> roomExtension = default,bool client110UnknownForest=false)
     {
-        if (recipientSlot > 3)
+        if (recipientSlot > (client110UnknownForest?5:3))
             throw new ProtocolException("110CN shared N29 requires recipient slot 0..3");
         return BuildRoomStateN29(run, recipientSlot, roomExtension);
     }
@@ -717,6 +725,131 @@ public static class Client110DungeonPackets
     public static byte[] SettlementWithoutCardsN35()
         => BuildSettlementN35(includeFreeCard: false, 0, 0, 0, 0);
 
+    public readonly record struct Client110PartyFreeCardSeat(
+        byte Slot,
+        uint FreeGold,
+        IReadOnlyList<LocalDungeonCardRewardView> FreeItems);
+
+    public readonly record struct Client110PartyCardSnapshotSeat(
+        byte Slot,
+        bool FreeRevealed,
+        bool PaidRevealed,
+        IReadOnlyList<LocalDungeonCardRewardView>? PaidRewards = null,
+        bool IsSpecial = false);
+
+    public static byte[] SettlementCardsMultiSeatN35(
+        uint normal,
+        uint champion,
+        uint superChampion,
+        uint boss,
+        IReadOnlyList<Client110PartyFreeCardSeat> partySeats,
+        uint paidCost = 0,
+        uint clearExperience = 0,
+        uint rankExperience = 0,
+        IReadOnlyList<LocalDungeonNamedExperienceView>? namedExperience = null,
+        byte member = 0,
+        IReadOnlyList<LocalDungeonCardRewardView>? kind1Items = null,
+        uint blackDiamondExperience = 0)
+        => BuildSettlementN35(
+            includeFreeCard: true,
+            normal,
+            champion,
+            superChampion,
+            boss,
+            freeGold: 0,
+            paidCost,
+            freeItems: null,
+            clearExperience,
+            rankExperience,
+            namedExperience,
+            member,
+            kind1Items,
+            blackDiamondExperience,
+            partySeats);
+
+    public static byte[] CardLayoutMultiSeat110(ReadOnlySpan<(byte Slot, ushort RemainingFatigue)> seats)
+    {
+        var w = new PacketWriter(17).U8(1);
+        for (int slot = 0; slot < 8; slot++)
+        {
+            ushort fatigue = ushort.MaxValue;
+            for (int i = 0; i < seats.Length; i++)
+            {
+                if (seats[i].Slot == slot)
+                {
+                    fatigue = seats[i].RemainingFatigue;
+                    break;
+                }
+            }
+            w.U16(fatigue);
+        }
+        return w.Bytes();
+    }
+
+    public static byte[] PartyCardSnapshotAck71(
+        bool accepted,
+        IReadOnlyList<Client110PartyCardSnapshotSeat> seats,
+        ushort errorCode = 0)
+    {
+        ArgumentNullException.ThrowIfNull(seats);
+        int extraPaidRows = 0;
+        for (int i = 0; i < seats.Count; i++)
+        {
+            var s = seats[i];
+            if (s.Slot >= 8)
+                throw new ProtocolException("110CN party card snapshot slot must be within 0..7");
+            if (s.PaidRevealed && s.PaidRewards is { Count: > 0 } r)
+            {
+                if (r.Count > 127 || r.Any(x => x is null || x.TemplateId == uint.MaxValue || x.Quantity == 0))
+                    throw new ProtocolException("Paid card requires at most 127 ordinary rewards with positive amounts");
+                bool goldPlaceholder = r[0].TemplateId != 0;
+                int count = r.Count + (goldPlaceholder ? 1 : 0);
+                if (count > 127)
+                    throw new ProtocolException("Paid card items plus the native gold row exceed 127 rows");
+                extraPaidRows += count;
+            }
+        }
+
+        var w = new PacketWriter((accepted ? 33 : 35) + 8 * extraPaidRows);
+        if (accepted)
+            w.U8(1);
+        else
+            w.U8(0).U16(errorCode);
+
+        for (int slot = 0; slot < 8; slot++)
+        {
+            bool found = false;
+            Client110PartyCardSnapshotSeat seat = default;
+            for (int i = 0; i < seats.Count; i++)
+            {
+                if (seats[i].Slot == slot)
+                {
+                    seat = seats[i];
+                    found = true;
+                    break;
+                }
+            }
+            byte freeOwner = found && seat.FreeRevealed ? (byte)slot : (byte)0xFF;
+            byte paidOwner = found && seat.PaidRevealed ? (byte)slot : (byte)0xFF;
+            if (found && seat.PaidRevealed && seat.PaidRewards is { Count: > 0 } rewards)
+            {
+                bool goldPlaceholder = rewards[0].TemplateId != 0;
+                int count = rewards.Count + (goldPlaceholder ? 1 : 0);
+                w.U8(freeOwner).U8(paidOwner).U8((byte)count);
+                if (goldPlaceholder)
+                    w.U32(0).U32(0);
+                for (int j = 0; j < rewards.Count; j++)
+                    w.U32(rewards[j].TemplateId).U32(rewards[j].Quantity);
+                w.U8(seat.IsSpecial ? (byte)1 : (byte)0);
+            }
+            else
+            {
+                w.U8(freeOwner).U8(paidOwner).U8(0).U8(found && seat.IsSpecial ? (byte)1 : (byte)0);
+            }
+        }
+        return w.Bytes();
+    }
+
     public static byte[] SettlementCardsN35(
         uint normal,
         uint champion,
@@ -729,7 +862,8 @@ public static class Client110DungeonPackets
         uint rankExperience = 0,
         IReadOnlyList<LocalDungeonNamedExperienceView>? namedExperience = null,
         byte member = 0,
-        IReadOnlyList<LocalDungeonCardRewardView>? kind1Items = null)
+        IReadOnlyList<LocalDungeonCardRewardView>? kind1Items = null,
+        uint blackDiamondExperience = 0)
         => BuildSettlementN35(
             includeFreeCard: true,
             normal,
@@ -743,7 +877,8 @@ public static class Client110DungeonPackets
             rankExperience,
             namedExperience,
             member,
-            kind1Items);
+            kind1Items,
+            blackDiamondExperience);
 
     private static byte[] BuildSettlementN35(
         bool includeFreeCard,
@@ -758,7 +893,9 @@ public static class Client110DungeonPackets
         uint rankExperience = 0,
         IReadOnlyList<LocalDungeonNamedExperienceView>? namedExperience = null,
         byte member = 0,
-        IReadOnlyList<LocalDungeonCardRewardView>? kind1Items = null)
+        IReadOnlyList<LocalDungeonCardRewardView>? kind1Items = null,
+        uint blackDiamondExperience = 0,
+        IReadOnlyList<Client110PartyFreeCardSeat>? partySeats = null)
     {
         freeItems ??= [];
         namedExperience ??= [];
@@ -777,6 +914,17 @@ public static class Client110DungeonPackets
         {
             throw new ProtocolException("Free special card requires bounded ordinary item quantities");
         }
+        if (partySeats is not null)
+        {
+            foreach (var s in partySeats)
+            {
+                if (s.Slot >= 8)
+                    throw new ProtocolException("Party free-card seat slot exceeds 0..7");
+                var items = s.FreeItems ?? [];
+                if (items.Count > 126 || items.Any(row => row is null || row.TemplateId is 0 or uint.MaxValue || row.Quantity == 0))
+                    throw new ProtocolException("Party free-card seat requires bounded ordinary item quantities");
+            }
+        }
         if (kind1Items.Count > 127
             || kind1Items.Any(row => row is null || row.TemplateId == uint.MaxValue || row.Quantity == 0))
         {
@@ -785,19 +933,35 @@ public static class Client110DungeonPackets
 
         bool goldRow = includeFreeCard && (freeGold != 0 || freeItems.Count == 0);
         int ownCount = includeFreeCard ? (goldRow ? 1 : 0) + freeItems.Count : 0;
+        int totalFreeEntries = ownCount;
+        if (includeFreeCard && partySeats is { Count: > 0 })
+        {
+            totalFreeEntries = 0;
+            for (int slot = 0; slot < 8; slot++)
+            {
+                for (int j = 0; j < partySeats.Count; j++)
+                {
+                    if (partySeats[j].Slot != slot) continue;
+                    var sItems = partySeats[j].FreeItems ?? [];
+                    bool sGold = partySeats[j].FreeGold != 0 || sItems.Count == 0;
+                    totalFreeEntries += (sGold ? 1 : 0) + sItems.Count;
+                    break;
+                }
+            }
+        }
         int kind1Count = kind1Items.Count;
         uint monsterTotal = (uint)Math.Min(uint.MaxValue, (ulong)normal + champion + superChampion + boss);
 
         int totalBytes = SettlementBaseBytes
-            + SettlementFreeItemBytes * ownCount
+            + SettlementFreeItemBytes * totalFreeEntries
             + SettlementNamedExperienceBytes * namedExperience.Count
             + SettlementKind1ItemBytes * kind1Count;
 
-        // Section 1 (105B): base experience scalars
+        // Section 1 (105B): base experience scalars (+8..+11 = expSlot 2 黑钻通关经验)
         var writer = new PacketWriter(totalBytes)
             .U32(clearExperience)
             .U32(rankExperience)
-            .U32(0)
+            .U32(blackDiamondExperience)
             .U32(0)
             .U8(0);
         for (int i = 0; i < 22; i++) writer.U32(0);
@@ -819,15 +983,48 @@ public static class Client110DungeonPackets
         // Section 4 (8 + 29*own B): Kind 0 free reward cards (8 members, 29B per entry = U32 + U32 + Raw(21))
         Span<byte> freeItemTail = stackalloc byte[SettlementFreeItemTailBytes];
         freeItemTail.Clear();
-        for (int i = 0; i < 8; i++)
+        if (includeFreeCard && partySeats is { Count: > 0 })
         {
-            writer.U8(i == member && includeFreeCard ? (byte)ownCount : (byte)0);
-            if (i == member && includeFreeCard)
+            for (int i = 0; i < 8; i++)
             {
-                if (goldRow)
-                    writer.U32(0).U32(freeGold).Raw(freeItemTail);
-                foreach (var item in freeItems)
+                bool hasSeat = false;
+                Client110PartyFreeCardSeat seat = default;
+                for (int j = 0; j < partySeats.Count; j++)
+                {
+                    if (partySeats[j].Slot == i)
+                    {
+                        seat = partySeats[j];
+                        hasSeat = true;
+                        break;
+                    }
+                }
+                if (!hasSeat)
+                {
+                    writer.U8(0);
+                    continue;
+                }
+                var sItems = seat.FreeItems ?? [];
+                bool sGold = seat.FreeGold != 0 || sItems.Count == 0;
+                int sCount = (sGold ? 1 : 0) + sItems.Count;
+                writer.U8((byte)sCount);
+                if (sGold)
+                    writer.U32(0).U32(seat.FreeGold).Raw(freeItemTail);
+                foreach (var item in sItems)
                     writer.U32(item.TemplateId).U32(item.Quantity).Raw(freeItemTail);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                writer.U8(i == member && includeFreeCard ? (byte)ownCount : (byte)0);
+                if (i == member && includeFreeCard)
+                {
+                    if (goldRow)
+                        writer.U32(0).U32(freeGold).Raw(freeItemTail);
+                    foreach (var item in freeItems)
+                        writer.U32(item.TemplateId).U32(item.Quantity).Raw(freeItemTail);
+                }
             }
         }
 

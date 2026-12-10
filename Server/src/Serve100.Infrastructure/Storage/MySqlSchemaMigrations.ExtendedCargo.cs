@@ -12,6 +12,7 @@ internal static partial class MySqlSchemaMigrations
             if (!present.ContainsKey(name))
                 continue;
             var current = MySqlSchemaDefinition.ForModule("local-entry").Single(t => t.Name == name);
+            var upgraded = MySqlSchemaDefinition.BeforeExtendedCargoCapacity.Single(t => t.Name == name);
             try
             {
                 await MySqlSchemaValidator.ValidateTableAsync(db, current, token);
@@ -19,8 +20,16 @@ internal static partial class MySqlSchemaMigrations
             }
             catch (InvalidDataException)
             {
-                var previous = MySqlSchemaDefinition.BeforeExtendedCargo.Single(t => t.Name == name);
-                await MySqlSchemaValidator.ValidateTableAsync(db, previous, token);
+                try
+                {
+                    await MySqlSchemaValidator.ValidateTableAsync(db, upgraded, token);
+                    continue;
+                }
+                catch (InvalidDataException)
+                {
+                    var previous = MySqlSchemaDefinition.BeforeExtendedCargo.Single(t => t.Name == name);
+                    await MySqlSchemaValidator.ValidateTableAsync(db, previous, token);
+                }
             }
 
             // Each table's CHECK changes are atomic. A resumed upgrade can
@@ -38,7 +47,7 @@ internal static partial class MySqlSchemaMigrations
                         {MySqlSchemaDefinition.ExtendedCargoWeaponSlotTail}))
                 """;
             await ExecuteAsync(db, alter, token);
-            await MySqlSchemaValidator.ValidateTableAsync(db, current, token);
+            await MySqlSchemaValidator.ValidateTableAsync(db, upgraded, token);
         }
     }
 }

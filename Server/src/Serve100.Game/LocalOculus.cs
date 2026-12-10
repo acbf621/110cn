@@ -34,7 +34,7 @@ public sealed record LocalOculusStartCommand : SessionCommand;
 public sealed record LocalOculusFailCommand : SessionCommand
 { public Guid? ExpectedStartingPartyId { get; init; } }
 public sealed record LocalOculusClockCommand(Guid RunId) : SessionCommand;
-public enum LocalOculusStatus { Created,CreateReplay,StartArmed,StartReplay,Failed,FailReplay,Rejected,TimedOut,RitualUpdated,ClockIgnored,Retreated,RetreatReplay }
+public enum LocalOculusStatus { Created,CreateReplay,StartArmed,StartReplay,Failed,FailReplay,Rejected,TimedOut,RitualUpdated,ClockIgnored,Retreated,RetreatReplay,ChoicePreview }
 public sealed record LocalOculusOutcome(LocalOculusStatus Result,LocalAccountSnapshot Account,
     LocalOculusState? Party,bool Apply=false,string? Reason=null) : IModuleOutcome
 {
@@ -462,11 +462,14 @@ public sealed partial class LocalOculusExecutor(ILocalEntryStore store,ILocalOcu
         var durable=await store.ReadLocalEntryAsync(context.SessionId,account.Epoch,token);token.ThrowIfCancellationRequested();
         if(durable.Selected?.Id!=account.Selected?.Id||durable.Selected?.Revision!=account.Selected?.Revision)throw new LocalEntryLeaseException();
         var channel=context.Snapshot.Get<LocalChannelState>();
+        bool preview110=command.Action==2&&command.Option==2&&command.CompleteBody.Length==3
+            &&command.CompleteBody[0]==2&&command.CompleteBody[1]==2&&command.CompleteBody[2]<=1;
         if(!enabled||assetsStore is null||party?.Current(account,channel)!=true
-            ||party.Phase!=LocalOculusPhase.Running||command.Action!=1||command.Option!=2
-            ||!command.CompleteBody.AsSpan().SequenceEqual(new byte[]{1,2,1})
+            ||party.Phase!=LocalOculusPhase.Running
+            ||!preview110&&(command.Action!=1||command.Option!=2||!command.CompleteBody.AsSpan().SequenceEqual(new byte[]{1,2,1}))
             ||account.Selected is not {} character||character.Gameplay.Progression.Hp==0
             ||!LocalOculusLobbyRules.Eligible(character,channel?.RelaxedClient110Admission==true))return Reject("Oculus retreat requires the current living admitted party and exact native choice");
+        if(preview110)return new("LocalOculus",new LocalOculusOutcome(LocalOculusStatus.ChoicePreview,account,party));
         var mode=LocalOculusLayoutRules.Resolve(catalog,party);var source=LocalOculusSceneRules.EffectiveRun(party,active);
         if(mode is null||mode.SourceHash!=party.SourceHash||source?.Current(account)!=true||source.RunId!=party.PartyId
             ||source.Phase!=LocalDungeonPhase.Ready||source.Death is not null||source.InCinematicLayer||source.DungeonCleared

@@ -129,11 +129,16 @@ public static class LocalPlayerMailRules
         string key="player:"+operation.ToString("N");long mailId=LocalMailboxRules.StableId($"mail:{recipient.Id}:{key}");
         foreach(var input in send.Attachments)
         {
-            bool allowedSpace=input.Space==0
-                || policy.AllowClient110ExtendedMail && input.Space is LocalWeiyangAssetRules.OddInventory or LocalWeiyangAssetRules.CompassInventory;
-            if(!allowedSpace || !sources.Add((input.Space,input.Slot)) || input.Count==0 || input.Count>int.MaxValue || input.TemplateId>int.MaxValue)
+            // 110CN 客户端从共用晶体槽(363..374)拖入邮件附件时上报 Space=36(0x24)，
+            // 服务端内部该 12 种晶体固定存放于 Location=0 的 363..374 槽。
+            byte sourceLocation=policy.AllowClient110ExtendedMail && input.Space==36
+                && LocalSharedMaterialRules.TrySlot(input.TemplateId,out ushort sharedSlot) && input.Slot==sharedSlot
+                ?(byte)0:input.Space;
+            bool allowedSpace=sourceLocation==0
+                || policy.AllowClient110ExtendedMail && sourceLocation is LocalWeiyangAssetRules.OddInventory or LocalWeiyangAssetRules.CompassInventory;
+            if(!allowedSpace || !sources.Add((sourceLocation,input.Slot)) || input.Count==0 || input.Count>int.MaxValue || input.TemplateId>int.MaxValue)
                 throw Reject(LocalPlayerMailError.InvalidAttachment,"Player mail source space, slot or amount is invalid");
-            var row=rows.SingleOrDefault(a=>a.Location==input.Space && a.Slot==input.Slot);
+            var row=rows.SingleOrDefault(a=>a.Location==sourceLocation && a.Slot==input.Slot);
             if(row is null || row.Template.TemplateId!=input.TemplateId || input.Count>row.Count
                 || row.Template.Kind!=LocalItemKind.Stackable && input.Count!=1)
                 throw Reject(LocalPlayerMailError.InvalidAttachment,"Player mail source differs from the complete held instance");
@@ -172,7 +177,7 @@ public static class LocalPlayerMailRules
             }
             else
             {
-                if(input.Space!=0)
+                if(sourceLocation!=0)
                     throw Reject(LocalPlayerMailError.InvalidAttachment,"Player mail source space, slot or amount is invalid");
                 var definition=policy.Attachment(input.TemplateId);
                 if(definition is null || definition.TemplateId!=row.Template.TemplateId || definition.ResourceHash!=row.Template.ResourceHash)

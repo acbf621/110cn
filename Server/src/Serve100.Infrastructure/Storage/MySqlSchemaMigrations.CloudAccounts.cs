@@ -65,6 +65,12 @@ internal static partial class MySqlSchemaMigrations
             catch(InvalidDataException){/* A published older account schema still has an explicit upgrade path. */}
             try
             {
+                await MySqlSchemaValidator.ValidateTableAsync(db,MySqlSchemaDefinition.BeforeExtendedCargoCapacity.Single(table=>table.Name==name),token);
+                continue;
+            }
+            catch(InvalidDataException){/* Extended cargo capacity step owns the later character column and CHECK. */}
+            try
+            {
                 await MySqlSchemaValidator.ValidateTableAsync(db,MySqlSchemaDefinition.PreGuildProgressLocalEntry.Single(table=>table.Name==name),token);
                 continue;
             }

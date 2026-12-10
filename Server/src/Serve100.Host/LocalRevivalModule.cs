@@ -140,7 +140,7 @@ public static class LocalRevivalModule
 
     internal static byte[]? PlayerState(LocalRevivalOutcome outcome)
     {
-        if(outcome.Account.Selected is not {} character)return null;
+        if(outcome.SponsorTargetActor!=0||outcome.Account.Selected is not {} character)return null;
         ushort actor=character.Id;
         return outcome.Result switch
         {
@@ -184,8 +184,8 @@ public static class LocalRevivalModule
         }
         else if(outcome.Result==LocalRevivalStatus.Revived)
         {
-            if(opcode==41)await Reply(41,LocalRevivalPackets.Accepted(character.Id));
-            await Notice(32,PlayerState(outcome)!);
+            if(opcode==41)await Reply(41,LocalRevivalPackets.Accepted(outcome.SponsorTargetActor!=0?outcome.SponsorTargetActor:character.Id));
+            if(PlayerState(outcome) is {} revivedState)await Notice(32,revivedState);
             await Notice(14,LocalRevivalPackets.Coin(checked((uint)outcome.Assets!.Coin)));
             if(outcome.Oculus is {} party)await Notice(1771,LocalOculusModule.RunningState(party));
         }

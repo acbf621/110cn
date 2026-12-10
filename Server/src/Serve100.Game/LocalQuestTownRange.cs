@@ -6,7 +6,7 @@ namespace Serve100.Game;
 /// <summary>Latch arrival only from an owned saved town position, never from a client progress increment.</summary>
 public static class LocalQuestTownRange
 {
-    private const int MaximumActive = 20;
+    private const int MaximumActive = LocalQuestsRules.MaximumActiveWithGrowthGuide;
     private const int MaximumHashLength = 128;
     private const int MaximumReceiptLength = 192;
     private const string ReceiptPrefix = "town-range:";

@@ -81,7 +81,7 @@ public static class LocalInventorySortRules
         if (command.List == 12 && command.Slot >= before.AccountCargoCapacity)
             throw new InvalidDataException("Account cargo sorting lock slot is outside the open capacity");
         if (command.List == LocalItemRules.ExtendedPersonalCargoLocation
-            && command.Slot >= LocalItemRules.ExtendedPersonalCargoCapacity)
+            && command.Slot >= before.ExtendedPersonalCargoCapacity)
             throw new InvalidDataException("Extended personal cargo sorting lock slot is outside the open capacity");
 
         var rows = LocalItemRules.All(before);
@@ -283,6 +283,7 @@ public static class LocalInventorySortRules
         ushort maxSlotExclusive=command.List switch
         {
             2=>before.PersonalCargoCapacity,
+            LocalItemRules.ExtendedPersonalCargoLocation=>before.ExtendedPersonalCargoCapacity,
             12=>before.AccountCargoCapacity,
             _=>checked((ushort)count)
         };

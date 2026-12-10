@@ -31,11 +31,11 @@ internal sealed partial class TownRouteCatalog
                 .Select(row=>$"{row.Town}/{row.Area} ({row.MapPath})")
                 .Distinct(StringComparer.OrdinalIgnoreCase));
         public bool HasAccessibleArea(LocalCharacter character)
-            =>_areas.TryGetValue(new(character.Town,character.Area),out var area)&&area.Permission.Allows(character.Level,character);
+            =>_areas.TryGetValue(new(character.Town,character.Area),out var area)&&area.Permission.Allows(character.Level,character,_isClient110);
         public bool HasNpc(LocalCharacter character,uint npc)
         {
             var key=new AreaKey(character.Town,character.Area);
-            if(npc==0 || !_areas.TryGetValue(key,out var area) || !area.Permission.Allows(character.Level,character))return false;
+            if(npc==0 || !_areas.TryGetValue(key,out var area) || !area.Permission.Allows(character.Level,character,_isClient110))return false;
             var rules=_phases[key.Town];
             if(!PhaseExempt(key) && rules.Any(rule=>rule.Kind is not ("completed quest" or "by event" or "depend townarea event")))return false;
             string Variant(int index)=>index<0 || area.Phases.IsEmpty?area.Path:index<area.Phases.Length?area.Phases[index]:"";
@@ -118,7 +118,7 @@ internal sealed partial class TownRouteCatalog
                             if(result._maps.Count>=MaximumMaps)throw new InvalidDataException("Commerce map directory exceeds capacity");
                             string? script=TownResourcePathResolver.ResolveText(mapPath,resources.OptionalText,out string resolvedMapPath);
                             if(script is null){result._gaps.Add(key,mapPath,TownStartupDiagnostics.MissingCommerceMapReason);continue;}
-                            var placements=TownNpcPlacements.Read(script);
+                            var placements=TownNpcPlacements.Read(script,isClient110);
                             bool seriaImport=TownNpcPlacements.IsSeriaCommerceMap(mapPath);
                             if(seriaImport)
                             {

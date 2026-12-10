@@ -140,13 +140,15 @@ internal static class Client110ReturnModule
             return;
         }
 
+        // 必须下发全部非每日任务行（不能过滤掉 Progress==0 && State==0）：
+        // 客户端 0x1c1b0c0 遍历 N1808 100 行反查 PVF 动态生成顶部等级进度刻度，过滤未开始任务会导致 15~110 级刻度缺失。
         var missions = catalog.Missions.Values.Where(mission => !mission.Daily).OrderBy(mission => mission.Id)
             .Select(mission =>
             {
                 int count = state.Progress.GetValueOrDefault(mission.Id);
                 return new Client110ReturnMissionView(mission.Id, count,
                     state.ClaimedMissions.Contains(mission.Id) ? 2 : count >= mission.Count ? 1 : 0);
-            }).Where(row => row.Progress > 0 || row.State != 0).ToArray();
+            }).ToArray();
         var daily = catalog.Missions.Values.Single(mission => mission.Daily);
         var dailyView = new Client110ReturnMissionView(daily.Id, state.DailyProgress,
             state.DailyClaimed ? 2 : state.DailyProgress >= daily.Count ? 1 : 0);
@@ -158,7 +160,7 @@ internal static class Client110ReturnModule
             // N1807 repaints the panel; N1808 only updates the native mission buffer.
             (0, Client110ReturnPackets.MissionsOpcode, Client110ReturnPackets.Missions(missions)),
             (0, Client110ReturnPackets.StatusOpcode, Client110ReturnPackets.Status(true,
-                checked((uint)state.EndsAt), state.PanelOpened)),
+                checked((uint)state.EndsAt), state.PanelOpened, state.WelcomeClaimed)),
             (0, Client110ReturnPackets.DailyOpcode, Client110ReturnPackets.Daily(dailyView)),
             (0, Client110ReturnPackets.AccumulatedOpcode, Client110ReturnPackets.Accumulated(
                 checked((ushort)cleared), AccumulatedStatus(10), AccumulatedStatus(20), AccumulatedStatus(30)))

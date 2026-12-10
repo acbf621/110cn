@@ -20,6 +20,7 @@ internal static class LocalPartyDungeonGuardMaintenanceTests
         yield return("Shared dungeon guard rejects Battle Pass claims and shop visits with their typed outcome",BattlePassClaimsRejected);
         yield return("Shared dungeon Battle Pass native mission request returns its actual guard refusal",BattlePassMissionRouteRejected);
         yield return("Shared dungeon guard defers raid reward probes without reaching storage or publishing state",RewardDeferred);
+        yield return("Shared dungeon guard defers raid bidding claim probes and skips in-dungeon bidding probe without throwing",BiddingClaimDeferred);
         yield return("Shared dungeon C897 service reports reply on the same session without spending personal uses",ServiceReports);
         yield return("Shared dungeon crystal contract selection returns a rejection without closing the session",
             ()=>CheckServiceRefusal(527,[1,2],"LocalCrystalSelectionRejected"));
@@ -297,6 +298,39 @@ internal static class LocalPartyDungeonGuardMaintenanceTests
         var result=await f.Session.SubmitAsync(new LocalRaidRewardClaimNextCommand());
         Check.True(result.Outcome is LocalRaidRewardClaimOutcome {Result:LocalRaidRewardClaimStatus.Deferred});
         f.UnchangedRefusal(before,result);
+    }
+    private static async Task BiddingClaimDeferred()
+    {
+        await using var f=await Fixture.Create();var before=f.Session.Snapshot;
+        var claim=await f.Session.SubmitAsync(new LocalRaidBiddingClaimNextCommand());
+        Check.True(claim.Outcome is LocalRaidBiddingPlayerOutcome {Result:LocalRaidBiddingPlayerStatus.None});
+        f.UnchangedRefusal(before,claim);
+
+        var bid=await f.Session.SubmitAsync(new LocalRaidBiddingBidCommand(0,100_000,1));
+        Check.True(bid.Outcome is LocalRaidBiddingPlayerOutcome {Result:LocalRaidBiddingPlayerStatus.Rejected});
+        f.UnchangedRefusal(before,bid);
+
+        // LocalRaidBiddingModule wraps all game C2S routes and must never throw or emit N488 inside a shared dungeon.
+        var module=new LocalRaidBiddingModule(null!,null!,null!);
+        var wrapped=module.Routes([new KeyValuePair<RouteKey,IFrameHandler>(
+            new RouteKey(TransportKind.Game,PacketDirection.ClientToServer,1,1270),
+            new StubOkHandler())]).Single(r=>r.Key.Opcode==1270).Value;
+        await f.Session.SubmitAsync(new Seed([new LocalChannelState(LocalChannelKind.Town,true)]));
+        var sent=new List<WirePacket>();
+        var context=new RouteContext(f.Session,(raw,_)=>{
+            sent.Add(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        },(_,_)=>ValueTask.CompletedTask);
+        var ping=new WirePacket(TransportKind.Game,PacketDirection.ClientToServer,1,1270,1,false,[],[]);
+        Check.Equal("StubOk",(await wrapped.HandleAsync(ping,context,default)).Outcome);
+        Check.Equal(0,sent.Count);
+        Check.Equal(0,f.Probe.Calls);
+        Check.Equal(0,f.Store.Commits);
+    }
+    private sealed class StubOkHandler:IFrameHandler
+    {
+        public ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
+            =>ValueTask.FromResult(new RouteResult("StubOk"));
     }
     private sealed class Fixture:IAsyncDisposable
     {

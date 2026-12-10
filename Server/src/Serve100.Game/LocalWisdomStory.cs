@@ -16,6 +16,17 @@ public static class LocalWisdomStory
                 CinematicInterlude:{X:3,Y:0,MapId:100008786,CinematicLayer:null,CinematicInterlude:null},
                 CinematicLayer:{X:3,Y:0,MapId:100008697,Monsters.Length:>0}};
 
+    /// <summary>
+    /// 110CN 神界主线「击垮钢铁意志的伤口」(Quest 21234, Dungeon 100003401 Maze 0, Boss 房 100009837)：
+    /// 100009837 (开场过场) -> 中间层 100009843 (甲板一阶段 109016098) -> 最终飞天层 100009841 (真 Boss 109016098 Type=3)。
+    /// </summary>
+    public static bool SolidarisBirdieSequence(LocalDungeonDefinition? definition,LocalDungeonRoom room)
+        =>definition is {Id:100003401,MazeIndex:0,BossX:0,BossY:0,Client110RelaxedStory:true}
+            &&definition.QuestConnections.SetEquals([21234])
+            &&room is {X:0,Y:0,MapId:100009837,
+                CinematicInterlude:{X:0,Y:0,MapId:100009843,Monsters.Length:>0,CinematicLayer:null,CinematicInterlude:null},
+                CinematicLayer:{X:0,Y:0,MapId:100009841,Monsters.Length:>0}};
+
     public static bool OculusSequence(LocalDungeonDefinition? definition,LocalDungeonRoom room)
         =>definition is {Id:100000006,MazeIndex:5,BossX:0,BossY:0,Client110RelaxedStory:true}
             &&definition.QuestConnections.SetEquals([21084])
@@ -75,9 +86,17 @@ public static class LocalWisdomStory
             if(layer.Monsters[i].BlocksRoom&&run.DeadActors.Contains(checked((ushort)(first+i))))return true;
         return false;
     }
-    public static LocalDungeonRoom Room(LocalDungeonState run)=>run.Room is {} room&&Layer(run.Definition,room)
-        &&run.InitializedLayers.Contains((room.X,room.Y))&&(run.InCinematicLayer||run.DungeonCleared&&LayerHasBlockingDeath(run,room))
-            ?room.CinematicLayer!:run.Room??run.Definition!.Start;
+    public static LocalDungeonRoom Room(LocalDungeonState run)
+    {
+        if(run.Room is {} room&&SolidarisBirdieSequence(run.Definition,room)&&run.InCinematicLayer&&run.InCinematicInterlude)
+            return room.CinematicInterlude!;
+        return run.Room is {} active&&Layer(run.Definition,active)
+            &&run.InitializedLayers.Contains((active.X,active.Y))&&(run.InCinematicLayer||run.DungeonCleared&&LayerHasBlockingDeath(run,active))
+                ?active.CinematicLayer!:run.Room??run.Definition!.Start;
+    }
     public static IEnumerable<LocalDungeonRoom> CombatRooms(LocalDungeonDefinition definition)
-        =>LocalDungeonNavigation.OrderedRooms(definition).SelectMany(room=>Layer(definition,room)?new[]{room,room.CinematicLayer!}:new[]{room});
+        =>LocalDungeonNavigation.OrderedRooms(definition).SelectMany(room=>
+            SolidarisBirdieSequence(definition,room)?new[]{room,room.CinematicInterlude!,room.CinematicLayer!}
+            :Layer(definition,room)?new[]{room,room.CinematicLayer!}
+            :new[]{room});
 }

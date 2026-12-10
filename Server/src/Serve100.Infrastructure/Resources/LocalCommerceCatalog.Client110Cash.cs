@@ -113,12 +113,19 @@ public sealed partial class LocalCommerceCatalog
                 if(!uint.TryParse(row.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint sku)
                     ||!uint.TryParse(row.Groups[2].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint id)
                     ||!uint.TryParse(row.Groups[3].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint count)
+                    ||!uint.TryParse(row.Groups[4].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint gold)
                     ||!uint.TryParse(row.Groups[6].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint price)
                     ||sku is 0 or uint.MaxValue||id is 0 or 1 or 2 or uint.MaxValue||id==LocalCharacterSlots.TemplateId||id==LocalSkillStyles.TemplateId
-                    ||count is 0 or >ushort.MaxValue||price is 0 or >int.MaxValue
+                    ||sku is >=106378u and <=106392u||id is >=10333160u and <=10333174u
+                    ||LocalCashAvatarCapacityRules.Stages.Any(s=>s.Commodity==sku||s.TemplateId==id)
+                    ||LocalCashCargoRules.Stages.Any(s=>s.Commodity==sku||s.TemplateId==id)
+                    ||count is 0 or >ushort.MaxValue
                     ||_cash.ContainsKey(sku))continue;
+                bool ceraOffer=price is >0 and <=int.MaxValue && gold==0;
+                bool goldOffer=price==0 && gold is >0 and <=int.MaxValue;
+                if(!ceraOffer&&!goldOffer)continue;
                 if(TryBuildClient110StackableTemplate(id,allowCashPackage:true) is not {} template)continue;
-                _cash.Add(sku,new(sku,id,count,price));
+                _cash.Add(sku,goldOffer?new(sku,id,count,0){Gold=gold}:new(sku,id,count,price));
                 _client110CashTemplates.TryAdd(id,template);
                 supported.Add(id);
                 if(template.CashPackage)packageTemplates.Add(id);
@@ -330,8 +337,8 @@ public sealed partial class LocalCommerceCatalog
 
         bool isAccountCommon=Regex.IsMatch(text,@"(?im)^\s*\[stack in account common item inventory\]",RegexOptions.CultureInvariant);
         bool hasActionType=Regex.IsMatch(text,@"(?im)^\s*\[action type\]",RegexOptions.CultureInvariant);
-        bool isMaterial=stackableType.StartsWith("`[material]`",StringComparison.OrdinalIgnoreCase)
-            ||(stackableType.StartsWith("`[etc]`",StringComparison.OrdinalIgnoreCase)&&!hasActionType);
+        // 110CN 客户端所有 `[etc]` 道具均归入消耗品栏 (65..120)，仅 `[material]` 归入材料栏 (121..176)。
+        bool isMaterial=stackableType.StartsWith("`[material]`",StringComparison.OrdinalIgnoreCase);
         ushort firstSlot=isMaterial?(ushort)121:(ushort)65;
         ushort lastSlot=isMaterial?(ushort)176:(ushort)120;
         long? expiry=ParseClient110Expiration(id,text);

@@ -16,7 +16,7 @@ public static class LocalInventoryExpansionRules
         LocalAssetsRules.Validate(before,account);
         ushort target=Target(offer.Commodity,offer.TemplateId);
         if(target==0 || offer.TargetBagExpansion!=target || offer.Count!=1 || offer.Cera==0
-            || before.BagExpansion+8!=target || offer.TargetAvatarExpansion!=0 || offer.TargetPersonalCargoCapacity!=0
+            || before.BagExpansion+8!=target || offer.TargetAvatarExpansion!=0 || offer.TargetPersonalCargoCapacity!=0 || offer.TargetExtendedPersonalCargoCapacity!=0
             || offer.TargetAccountCargoCapacity!=0 || offer.NameTag is not null)
             throw new InvalidDataException("Inventory expansion requires the next matched character stage");
         if(before.Cera<offer.Cera)throw new InvalidDataException("Insufficient CERA");

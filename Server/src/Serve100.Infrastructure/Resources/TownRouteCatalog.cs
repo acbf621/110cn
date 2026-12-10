@@ -327,7 +327,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
                 string text = readMap(path);
                 bool homeMap = path.Equals(room.Path, StringComparison.OrdinalIgnoreCase);
                 if (homeMap) roomText = text;
-                maps.Add(path, ReadMap(text, homeMap, textBudget));
+                maps.Add(path, ReadMap(text, homeMap, textBudget, isClient110));
             }
             catch (FileNotFoundException) { missing.Add(path); }
         }
@@ -525,7 +525,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         };
     }
 
-    private static Map ReadMap(string text, bool room, int budget = MaximumBytes)
+    private static Map ReadMap(string text, bool room, int budget = MaximumBytes, bool isClient110 = false)
     {
         Bounded(text, budget);
         var issues = new List<string>();
@@ -630,7 +630,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         ImmutableArray<RoomDoor> streetGates=roomStreet?roadGeometry.Select((row,index)=>new RoomDoor(
             row.Row[0],row.Row[1],row.Row[2],row.Row[3],row.Permission,index)).ToImmutableArray():[];
         return new(routes.ToImmutableDictionary(), issues.Distinct().ToImmutableArray(),
-            metadataTags.ToImmutableArray(), declared, TownNpcPlacements.Read(text), HasAirshipRoomMenu(text),HasDockMenu(text))
+            metadataTags.ToImmutableArray(), declared, TownNpcPlacements.Read(text, isClient110), HasAirshipRoomMenu(text),HasDockMenu(text))
         {
             RoomDoors=roomDoors.ToImmutableArray(),StreetGates=streetGates,WalkRegions=walkRegions,
             HasWalkGeometry=roomStreet&&BareTagCount(text,"virtual movable area")>0,
@@ -687,7 +687,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         return sourceOk
             && Position(snapshot, new(to.Town, to.Area), character.Level, to.X, to.Y, character, RelaxedClient110QuestGates)
             && (SeriaWarpCatalog.Allows(snapshot.Warps, character, from, to, kind, RelaxedClient110QuestGates)
-                || to.Direction == 5 && SeriaWarpCatalog.Allows(snapshot.SpecialDungeonGuideWarps, character, from, to, kind));
+                || (to.Direction == 5 || to.Town == 136 && to.Area == 0)
+                    && SeriaWarpCatalog.Allows(snapshot.SpecialDungeonGuideWarps, character, from, to, kind, RelaxedClient110QuestGates));
     }
     public ImmutableArray<uint> CollectUnlockQuestIds(byte level)
     {
@@ -766,8 +767,17 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         var source = new AreaKey(from.Town, from.Area); var target = new AreaKey(to.Town, to.Area);
         bool sourceOk = Position(snapshot, source, level, from.X, from.Y, character, relaxedQuestGates)
             || PositionInOccupiedOffQuestArea(snapshot, source, level, from.X, from.Y, character, relaxedQuestGates);
-        if (from.Direction > 7 || to.Direction > 7 || !sourceOk
-            || !Position(snapshot, target, level, to.X, to.Y, character, relaxedQuestGates)) return null;
+        if (from.Direction > 7 || to.Direction > 7 || !sourceOk) return null;
+        // 110CN 从比拉谢尔号 (76/0) 等飞艇/特殊区返回赛丽亚房间时发回城哨兵 (0xFFFF, 0xFF)。
+        if (relaxedQuestGates && to.Town == ushort.MaxValue && to.Area == byte.MaxValue)
+        {
+            if (source == Home || !snapshot.Areas.ContainsKey(Home)) return null;
+            ushort rx = to.X > 0 && to.X <= short.MaxValue ? to.X : (ushort)450;
+            ushort ry = to.Y > 0 && to.Y <= short.MaxValue ? to.Y : (ushort)210;
+            var homeTarget = new LocalTownPoint(Home.Town, Home.Area, rx, ry, to.Direction);
+            return Position(snapshot, Home, level, homeTarget.X, homeTarget.Y, character, relaxedQuestGates) ? homeTarget : null;
+        }
+        if (!Position(snapshot, target, level, to.X, to.Y, character, relaxedQuestGates)) return null;
         if (source == target)
         {
             // 110CN 多阶段城镇（如 166/1、182/1、140/2、139/0）切阶段或退图后会发同区 C36 刷新坐标。
@@ -991,7 +1001,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
             return [];
         }
         var warps = ImmutableArray.CreateBuilder<SeriaWarpCatalog.Warp>();
-        void ParseSection(string sectionTag, ushort sourceTown, ushort sourceArea)
+        void ParseSection(string sectionTag, ushort sourceTown, ushort sourceArea, bool anySource = false, bool zeroAsAnyBounds = false)
         {
             foreach (Match section in Blocks(text, sectionTag))
             {
@@ -1008,6 +1018,11 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
                         || !TryNumber(tokens[11], out int height) || height is < 0 or > short.MaxValue
                         || !TryNumber(tokens[12], out int minLevel) || minLevel is < 0 or > byte.MaxValue)
                         continue;
+                    if (zeroAsAnyBounds && x == 0 && y == 0 && width == 0 && height == 0)
+                    {
+                        width = short.MaxValue;
+                        height = short.MaxValue;
+                    }
                     if (x + width > short.MaxValue + 1 || y + height > short.MaxValue + 1) continue;
                     var quests = ImmutableArray.CreateBuilder<ushort>();
                     for (int i = 14; i < tokens.Length; i++)
@@ -1022,6 +1037,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
                     {
                         SourceTown = sourceTown,
                         SourceArea = sourceArea,
+                        AnySourceTown = anySource,
                         AnyWarpKind = true,
                         ExtraRequiredQuests = orQuests
                     });
@@ -1030,6 +1046,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         }
         ParseSection("button list", Home.Town, Home.Area);
         ParseSection("wahrheit button list", 139, 0);
+        ParseSection("bakal button list", Home.Town, Home.Area, anySource: true, zeroAsAnyBounds: true);
         return warps.ToImmutable();
     }
 

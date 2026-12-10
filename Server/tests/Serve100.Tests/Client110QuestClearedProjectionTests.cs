@@ -13,6 +13,7 @@ internal static class Client110QuestClearedProjectionTests
     {
         yield return ("110CN N342 town unlocks never mark current quests cleared and preserve explicit channel compatibility", CurrentQuestsRemainAcceptable);
         yield return ("110CN N342 channel compatibility never advances town phases and respects native entry levels", ChannelFlagsRespectProgression);
+        yield return ("110CN Unknown Forest absent entry quest21269 projects only at110 without mutating progression", UnknownForestAbsentEntryFlag);
     }
 
     public static IEnumerable<(string, Func<Task>)> FullCases()
@@ -55,8 +56,8 @@ internal static class Client110QuestClearedProjectionTests
             Check.True(!cleared.Contains(21019u), "Known mainline endpoint remains protected with a partial catalog");
             Check.True(cleared.Contains(3154u), "Real completed prerequisite must remain projected");
             Check.True(!cleared.Contains(6352u) && !cleared.Contains(12312u), "A partial catalog must not reintroduce phase flags through town unlocks");
-            Check.True(!cleared.Except(Client110QuestPackets.SpecialChannelUnlockQuestIds).Any(id => available.Contains((ushort)id)),
-                "Town unlocks cannot contradict the available quest list");
+            Check.True(!cleared.Any(id => available.Contains((ushort)id)),
+                "N342 cleared flags must never contradict the N21 available quest list");
             var noCatalog = Client110QuestsCommerceModule.BuildClearedQuestIds(actor, true);
             Check.True(noCatalog.Except(Client110QuestPackets.SpecialChannelUnlockQuestIds)
                 .SequenceEqual(Client110QuestsCommerceModule.BuildClearedQuestIds(actor)),
@@ -81,24 +82,47 @@ internal static class Client110QuestClearedProjectionTests
 
     private static Task ChannelFlagsRespectProgression()
     {
-        var catalog = new Catalog([Quest(6352, "epic"), Quest(12312, "epic"), Quest(12422, "epic")]);
+        var catalog = new Catalog([Quest(6352, "epic"), Quest(8718, "side"), Quest(8721, "side"), Quest(12312, "epic"), Quest(12422, "epic")]);
         foreach (byte level in new byte[] { 15, 85, 90, 95, 100, 110 })
         {
             var actor = Actor() with { Level = level };
             foreach (var source in new ILocalQuestCatalog?[] { catalog, null })
             {
                 var flags = Client110QuestsCommerceModule.BuildClearedQuestIds(actor, true, source);
-                Check.True(!flags.Contains(6352u) && !flags.Contains(12312u)&&!flags.Contains(12361u)&&!flags.Contains(12422u),
-                    "Channel access must not switch story maps or NPCs at any level");
-                foreach (var (id, minimum) in new (uint, byte)[]
-                    { (12829,85), (2903,90), (8672,95), (8935,95), (12167,100), (21245,110), (21268,110) })
-                    Check.Equal(level >= minimum, flags.Contains(id));
+                // All existing special-channel / Weiyang / raid quests must NEVER be fabricated in N342.
+                foreach (uint protectedId in Client110QuestPackets.ProtectedSpecialChannelQuestIds)
+                    Check.True(!flags.Contains(protectedId), $"Lv{level}: existing prerequisite Q{protectedId} must not be synthesized into N342");
+                // Only removed PVF client-hardcoded gate flags (21268 ch87, 26533 Nightmare) project at Lv110.
+                Check.Equal(level >= 110, flags.Contains(21268u));
+                Check.Equal(level >= 110, flags.Contains(26533u));
             }
             var real = actor with { Gameplay = actor.Gameplay with { Quests = actor.Gameplay.Quests with
-                { Cleared = actor.Gameplay.Quests.Cleared.SetItem(6352, 1).SetItem(12312, 1) } } };
+                { Cleared = actor.Gameplay.Quests.Cleared.SetItem(6352, 1).SetItem(8718, 1).SetItem(8721, 1).SetItem(12312, 1) } } };
             var completed = Client110QuestsCommerceModule.BuildClearedQuestIds(real, true, catalog);
-            Check.True(completed.Contains(6352u) && completed.Contains(12312u), "Persisted progression still chooses its native scene");
+            Check.True(completed.Contains(6352u) && completed.Contains(8718u) && completed.Contains(8721u) && completed.Contains(12312u),
+                "Persisted progression still projects real cleared quests");
         }
+        return Task.CompletedTask;
+    }
+
+    private static Task UnknownForestAbsentEntryFlag()
+    {
+        var actor = Actor() with { Level = 110 };
+        var missing = new Catalog([]);
+        var flags = Client110QuestsCommerceModule.BuildClearedQuestIds(actor, true, missing);
+        Check.True(flags.Contains(21269u));
+        byte[] packet = Client110DungeonModule.BuildClearedQuestsN342(actor, true, missing);
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(packet);
+        Check.True(Enumerable.Range(0, checked((int)count)).Any(i => BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(4 + i * 4)) == 21269u));
+        Check.True(!Client110QuestsCommerceModule.BuildClearedQuestIds(actor with { Level = 109 }, true, missing).Contains(21269u));
+        Check.True(!Client110QuestsCommerceModule.BuildClearedQuestIds(actor, false, missing).Contains(21269u));
+        Check.True(!Client110QuestsCommerceModule.BuildClearedQuestIds(actor, true).Contains(21269u));
+        Check.True(!Client110QuestsCommerceModule.BuildClearedQuestIds(actor, true, new Catalog([Quest(21269, "side")])).Contains(21269u));
+        var active = actor with { Gameplay = actor.Gameplay with { Quests = actor.Gameplay.Quests with
+            { Active = actor.Gameplay.Quests.Active.Add(21269, new("synthetic", [1], [])) } } };
+        Check.True(!Client110QuestsCommerceModule.BuildClearedQuestIds(active, true, missing).Contains(21269u));
+        Check.True(!actor.Gameplay.Quests.Cleared.ContainsKey(21269));
+        Check.True(!active.Gameplay.Quests.Cleared.ContainsKey(21269));
         return Task.CompletedTask;
     }
 
@@ -126,7 +150,7 @@ internal static class Client110QuestClearedProjectionTests
             {
                 var candidate = actor with { Level = level };
                 var cleared = Client110QuestsCommerceModule.BuildClearedQuestIds(candidate, true, quests);
-                foreach (var quest in quests.All.Where(q => !Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains((uint)q.Id)))
+                foreach (var quest in quests.All)
                     Check.True(!cleared.Contains((uint)quest.Id) || candidate.Gameplay.Quests.Cleared.GetValueOrDefault(quest.Id) != 0,
                         $"Lv{level}: uncompleted Q{quest.Id} ({quest.Grade}) was forged as cleared");
                 var townPacket = Client110DungeonModule.BuildClearedQuestsN342(candidate, true, quests);
@@ -140,6 +164,31 @@ internal static class Client110QuestClearedProjectionTests
             Check.True(!Client110QuestsCommerceModule.BuildClearedQuestIds(accepted, true, quests).Contains(3155u));
             var done = LocalQuestsRules.MarkCompleted(accepted, q);
             Check.True(Client110QuestsCommerceModule.BuildClearedQuestIds(done, true, quests).Contains(3155u));
+
+            // 真实 110CN PVF 回归：Lv110 角色完成未央 8717 (1/5) 后，8718 (2/5) 必须出现在 N21 且绝不出现在 N342，
+            // 且 N21 与 N342 在真实 110CN PVF 全部可接任务上零冲突。
+            var weiyangActor = actor with
+            {
+                Level = 110,
+                Gameplay = actor.Gameplay with
+                {
+                    Quests = LocalQuestState.Empty with
+                    {
+                        Cleared = ImmutableDictionary<ushort, byte>.Empty.Add(8717, 1)
+                    }
+                }
+            };
+            var weiyangAvailable = Client110QuestsCommerceModule.BuildAvailableQuestIds(weiyangActor, quests, assets);
+            var weiyangCleared = Client110QuestsCommerceModule.BuildClearedQuestIds(weiyangActor, true, quests);
+            Check.True(weiyangAvailable.Contains((ushort)8718), "Lv110 with Q8717 cleared must expose Q8718 in N21");
+            Check.True(weiyangCleared.Contains(8717u), "N342 must contain real cleared Q8717");
+            Check.True(!weiyangCleared.Contains(8718u) && !weiyangCleared.Contains(8721u),
+                "N342 must not synthesize Weiyang Q8718/Q8721 and block native C31 acceptance");
+            Check.True(!weiyangCleared.Any(id => weiyangAvailable.Contains((ushort)id)),
+                "Actual 110CN PVF N342 must never collide with N21 available quests");
+            var q8718 = quests.Get(8718)!;
+            var accepted8718 = LocalQuestsRules.Accept(weiyangActor, assets, q8718, quests);
+            Check.True(accepted8718.Gameplay.Quests.Active.ContainsKey(8718), "Q8718 must be accepted cleanly after Q8717");
         }
         finally { Client110QuestsCommerceModule.TownUnlockQuestIdsResolver = previous; }
         return Task.CompletedTask;

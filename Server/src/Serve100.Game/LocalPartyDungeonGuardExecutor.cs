@@ -23,7 +23,11 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
             ||command is ObserveFrameCommand or LocalHeartbeatCommand or LocalTownSyncCommand or LocalPositionCommand
                 or LocalMotionCommand or LocalAccountInfoCommand or LocalCharacterInfoCommand or LocalAssetsReadCommand or LocalFateExchangeQueryCommand
                 or LocalDungeonSpecialRewardCountCommand or LocalPartyAuthorityCommand or LocalPartyPeerRegisterCommand
-                or LocalSaveGameOptionsCommand or LocalSaveClient110GameOptionsCommand or LocalSaveHotkeysCommand or LocalSaveQuickChatCommand)
+                or LocalSaveGameOptionsCommand or LocalSaveClient110GameOptionsCommand or LocalSaveHotkeysCommand or LocalSaveQuickChatCommand
+                or LocalCommunityStatusCommand or LocalTownRecoveryConfirmedCommand or LocalInventoryExpiryCommand
+                or LocalClient110ItemLockExpireCommand or LocalClient110BagSortLockCommand
+                or LocalClient110FriendCommand {Action:LocalClient110FriendAction.List}
+                or LocalAdventureRequest {Operation:LocalAdventureOperation.Profile or LocalAdventureOperation.Candidates})
             return inner.ExecuteAsync(command,context,token);
         token.ThrowIfCancellationRequested();
         var assets=context.Snapshot.Get<LocalAssetsSnapshot>();
@@ -40,8 +44,18 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 context.Snapshot.Get<LocalFateState>()??LocalFateState.Empty,Reason:reason),
             LocalFateBoxCommand=>new LocalFateBoxOutcome(LocalFateBoxStatus.Rejected,account,assets,Reason:reason),
             LocalRaidRewardClaimNextCommand=>new LocalRaidRewardClaimOutcome(LocalRaidRewardClaimStatus.Deferred,account),
-            LocalBattlePassMissionRefreshCommand or LocalBattlePassMissionClaimCommand or LocalBattlePassShopVisitCommand
-                or LocalBattlePassClaimCommand or LocalBattlePassSocialReadCommand=>new LocalBattlePassOutcome("Rejected",account,assets,reason),
+            LocalRaidBiddingClaimNextCommand=>new LocalRaidBiddingPlayerOutcome(LocalRaidBiddingPlayerStatus.None,account),
+            LocalRaidBiddingBidCommand=>new LocalRaidBiddingPlayerOutcome(LocalRaidBiddingPlayerStatus.Rejected,account,Reason:reason),
+            LocalBattlePassMissionRefreshCommand or LocalBattlePassMissionClaimCommand or LocalBattlePassMissionClaimAllCommand
+                or LocalBattlePassShopVisitCommand or LocalBattlePassClaimCommand or LocalBattlePassSocialReadCommand
+                =>new LocalBattlePassOutcome("Rejected",account,assets,reason),
+            LocalClient110FriendCommand=>new LocalClient110FriendOutcome(LocalClient110FriendStatus.Rejected,account,[],Reason:reason),
+            LocalAdventureRequest=>new LocalAdventureOutcome(3,account),
+            LocalPlayerMailCommand=>new LocalPlayerMailOutcome(LocalPlayerMailStatus.Rejected,account,assets,Reason:reason),
+            LocalClient110AccountFlagUpgradeCommand flag=>new LocalClient110AccountFlagOutcome(3,flag.OperationType,flag.Slot,false,account,assets,assets,Reason:reason),
+            LocalClient110BakalWeaponEffectCommand or LocalClient110EquipmentSpecificitySaveCommand
+                =>new LocalClient110GrowthOutcome(LocalClient110GrowthStatus.Rejected,account,assets,Reason:reason),
+            LocalRestoreTownVitalsCommand=>new LocalTownRecoveryOutcome(account,assets,false),
             LocalPetEvolutionCommand=>new LocalPetEvolutionOutcome(LocalPetEvolutionStatus.Rejected,account,assets,reason),
             LocalBattlePassExperienceItemCommand=>new LocalBattlePassExperienceItemOutcome(LocalBattlePassExperienceItemStatus.Rejected,account,assets,Reason:reason),
             LocalTownChangeCommand or LocalRoomReturnCommand=>new LocalEntryOutcome(LocalEntryStatus.InvalidPhase,account),
@@ -70,9 +84,11 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
             LocalPetEnchantCommand=>new LocalPetEnchantOutcome(LocalPetEnchantStatus.Rejected,account,assets,reason),
             LocalEquipmentCraftCommand=>new LocalEquipmentCraftOutcome(account,assets,Reason:reason),
             LocalAutomaticRepairCommand=>new LocalAutomaticRepairOutcome(LocalAutomaticRepairStatus.Rejected,account,assets,Reason:reason),
-            LocalAssetsMoveCommand or LocalInventorySortCommand or LocalClient110PermutationSortCommand=>new LocalAssetsOutcome(LocalAssetsStatus.Rejected,account,assets,Reason:reason),
+            LocalAssetsMoveCommand or LocalInventorySortCommand or LocalClient110PermutationSortCommand or LocalClient110ItemLockCommand
+                =>new LocalAssetsOutcome(LocalAssetsStatus.Rejected,account,assets,Reason:reason),
             LocalSpecialAssetsReadCommand or LocalSpecialAssetsMoveCommand or LocalRuneSocketCommand
                 =>new LocalSpecialAssetsOutcome(LocalSpecialAssetsStatus.Rejected,account,assets,Reason:reason),
+            LocalAuraEmblemMoveCommand=>new LocalAuraEmblemMoveOutcome(LocalAuraEmblemMoveStatus.Rejected,account,assets,reason),
             LocalEquipmentDurabilityCommand wear=>new LocalEquipmentDurabilityOutcome(LocalEquipmentDurabilityStatus.Rejected,account,assets,wear.Slot,reason),
             LocalOperationHopeSelectCommand or LocalDungeonSelectCommand or LocalDungeonEnterCommand or LocalDungeonLoadedCommand or LocalDungeonMoveCommand
                 or LocalDungeonSceneControlCommand or LocalDungeonDrainWisdomLayerCommand or LocalDungeonSyncClearedRoomsCommand
@@ -118,6 +134,8 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 &&LocalAssetsRules.CanMoveEquipment(account,run,move.Move,snapshot.Get<LocalTownRecovery>()),
             LocalNpcBuyCommand or LocalSellCommand or LocalDisassembleCommand=>
                 LocalDungeonCommerceRules.LoadedRoom(account,run,snapshot.Get<LocalTownRecovery>()) is not null,
+            LocalCashBuyCommand {AllowLivingDungeonPurchase:true}=>
+                LocalDungeonCommerceRules.LoadedRoom(account,run,snapshot.Get<LocalTownRecovery>()) is not null,
             _=>false
         };
     }
@@ -137,6 +155,8 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 &&(run.Gate==LocalGuildDungeonRules.Gate||run.GuildParty is not null?run.GuildParty?.Matches(run)==true:true)
                 &&(run.Gate!=LocalOperationHopeAdmission.Gate||LocalOperationHopeAdmission.IsPartyRun(run));
         if(channel.Kind!=LocalChannelKind.SpecialLobby||!channel.Ready)return false;
+        if(LocalSpecialChannelRules.IsClient110(channel.SpecialChannelId)&&run.Client110SpecialLobbyEntry
+            &&LocalOperationHopeAdmission.IsOrdinaryPartyRun(run))return true;
         if(channel.SpecialChannelId==72&&LocalBlackExileLobbyRules.Qualified(account,channel))return run.ExileEntry?.Matches(run)==true;
         if(channel.SpecialChannelId==73&&LocalBlackExileLobbyRules.Qualified(account,channel))return run.BlackPurgatoryEntry?.Matches(run)==true;
         if(channel.SpecialChannelId==54&&run.EvildomWarProof is {} war&&war.Current(account,run)

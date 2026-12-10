@@ -77,15 +77,19 @@ public static class LocalDungeonDropPackets
     // NOTI0/39 reader33FE400: ordinary item branch33FEA90..33FEAC3.
     // Gold33FEF20..33FF21E requires one zero bonus plus effect value: count0
     // clears the ground pointer; count1 retains it at33FF194 for3B01AA0.
-    public static byte[] PickupResult(LocalDungeonWireDrop drop,ushort picker,ushort destinationSlot)
+    public static byte[] PickupResult(LocalDungeonWireDrop drop,ushort picker,ushort destinationSlot,byte pickerPartySlot=0)
     {
         Validate(drop);RequireActor(picker);
+        if(pickerPartySlot>=8)throw new ProtocolException("Gold pickup party slot must be in 0..7");
         if(!drop.IsGold && destinationSlot==ushort.MaxValue)
             throw new ProtocolException("Pickup destination uses the absent-slot sentinel");
         var w=new PacketWriter(drop.IsGold?55:19).U32(drop.ObjectKey).U16(picker);
         if(!drop.IsGold)return w.Raw(new byte[8]).U16(picker).U16(destinationSlot).U8(0).Bytes();
-        w.U8(1).U32(drop.Amount).U8(1).U32(0).U32(0);
-        for(int member=1;member<8;member++)w.U8(0).U32(0);
+        for(int member=0;member<8;member++)
+        {
+            if(member==pickerPartySlot)w.U8(1).U32(drop.Amount).U8(1).U32(0).U32(0);
+            else w.U8(0).U32(0);
+        }
         return w.Bytes();
     }
 

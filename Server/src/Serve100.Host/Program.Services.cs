@@ -121,6 +121,7 @@ public static partial class Program
             builder.Services.AddSingleton<IClient110GrowthSupportStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110NightmareCloisterStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<Client110NightmareCloisterRunRegistry>();
+            builder.Services.AddSingleton<IClient110ChnWeeklyMissionStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110DungeonAndLifeStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110AdvancedDungeonStore>(sp => sp.GetRequiredService<MySqlStateStore>());
             builder.Services.AddSingleton<IClient110AccountFriendStore>(sp => sp.GetRequiredService<MySqlStateStore>());
@@ -131,6 +132,8 @@ public static partial class Program
             builder.Services.AddSingleton(sp => Client110GrowthSupportSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
             builder.Services.AddSingleton(sp => Client110NightmareCloisterSupport.Load(
+                sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
+            builder.Services.AddSingleton(sp => Client110ChnWeeklyMissionSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
             builder.Services.AddSingleton(sp => Client110ExchangePaymentItemSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
@@ -685,9 +688,11 @@ public static partial class Program
             var fameCatalog=sp.GetRequiredService<Client110FameCatalog>();
             var collectBoxes=sp.GetService<ILocalCollectBoxes>();
             var growthCatalog=sp.GetService<ILocalClient110GrowthCatalog>();
+            var petHatches=sp.GetService<ILocalPetHatchCatalog>();
             LocalActorProjection.Client110FameResolver=(account,character,assets)=>
                 fameCatalog.ComputeFame(account,character,assets,collectBoxes);
             LocalActorProjection.Client110GrowthCatalogResolver=()=>growthCatalog;
+            LocalActorProjection.Client110PetHatchCatalogResolver=()=>petHatches;
 
             if(!strictEndgameGates && sp.GetService<LocalTownRoutes>() is {} townRoutes)
             {

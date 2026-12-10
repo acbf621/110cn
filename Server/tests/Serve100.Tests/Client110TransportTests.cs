@@ -948,7 +948,7 @@ internal static class Client110TransportTests
         Check.Equal((ushort)1, ack1Raw.Opcode);
         Check.Equal(PacketCodec.Checksum(ack1Raw.EncryptedBody), ack1Raw.Crc);
         byte[] ack1Plain = crypto.Decrypt(1, ack1Raw.EncryptedBody);
-        byte[] expectedAck1 = LocalEntryPackets.Login((uint)tcp.GamePort, advertisedAddress: "127.0.0.2");
+        byte[] expectedAck1 = LocalEntryPackets.Login((uint)tcp.GamePort, channelType: 22, advertisedAddress: "127.0.0.2");
         Check.Bytes(expectedAck1, ack1Plain.AsSpan(0, expectedAck1.Length).ToArray());
         var n173Raw = await Read110GameFrameAsync(gameSock);
         Check.Equal((byte)0, n173Raw.Class);

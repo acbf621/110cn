@@ -172,13 +172,12 @@ internal sealed partial class MySqlStateStore : IClient110ReturnStore
         if (account == LocalAccountSnapshot.LocalAccount)
             return campaign.LocalEligible;
         if (!campaign.CloudEnabled || !account.StartsWith("cloud:", StringComparison.Ordinal)
-            || !uint.TryParse(account.AsSpan(6), out uint id) || id == 0 || id > campaign.CloudWatermark)
+            || !uint.TryParse(account.AsSpan(6), out uint id) || id == 0)
             return false;
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = "SELECT EXISTS(SELECT 1 FROM accounts WHERE account_mid=@mid AND created_utc<=@cutoff)";
+        query.CommandText = "SELECT EXISTS(SELECT 1 FROM accounts WHERE account_mid=@mid)";
         query.Parameters.AddWithValue("@mid", id);
-        query.Parameters.AddWithValue("@cutoff", campaign.CutoffUtc);
         return Convert.ToBoolean(await query.ExecuteScalarAsync(token));
     }
 

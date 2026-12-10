@@ -29,7 +29,7 @@ public static class LocalCashCouponRules
                 ||offer.RequiredCouponTemplates.Any(t=>t is null||!LocalItemRules.ValidTemplate(t)||!t.PvfGiftItem
                     ||t.Kind!=LocalItemKind.Stackable||t.FirstBagSlot!=65||t.LastBagSlot!=120)
                 ||offer.RequiredCouponTemplates.Select(t=>t.TemplateId).Distinct().Count()!=offer.RequiredCouponTemplates.Length
-                ||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetAccountCargoCapacity!=0
+                ||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetExtendedPersonalCargoCapacity!=0||offer.TargetAccountCargoCapacity!=0
                 ||offer.TargetAvatarExpansion!=0||offer.NameTag is not null||offer.RevivalCoins||offer.PetTemplate is not null
                 ||offer.BonusItems.IsDefault||(!offer.AllowCouponBonusItems&&!offer.BonusItems.IsEmpty)||offer.AccountRestriction!=0||offer.AccountLimit!=0
                 ||offer.CharacterRestriction!=0||offer.CharacterDailyLimit!=0)

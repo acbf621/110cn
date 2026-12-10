@@ -45,9 +45,9 @@ public static class LocalPartyP2pPackets
     // N11/03434E80..03434EF0 consumes count followed by exactly22B per
     // row. 03434F25 converts the port from network order. PeerKey is the
     // peer's ACK1 transport identity, not a client-supplied account/actor UID.
-    public static byte[] Peers(IReadOnlyList<LocalPartyP2pPeerView> peers)
+    public static byte[] Peers(IReadOnlyList<LocalPartyP2pPeerView> peers,bool client110UnknownForest=false)
     {
-        if(peers is null||peers.Count>4)throw new ProtocolException("Ordinary party endpoints require at most four peers");
+        if(peers is null||peers.Count>(client110UnknownForest?6:4))throw new ProtocolException("Party endpoints exceed their channel capacity");
         var ids=new HashSet<ushort>();var keys=new HashSet<uint>();
         var writer=new PacketWriter(1+22*peers.Count).U8((byte)peers.Count);
         foreach(var peer in peers)
@@ -69,9 +69,9 @@ public static class LocalPartyP2pPackets
 
     // N26/03417D60 reads one U8 stable host slot, independently of leader
     // ordinal and UID; no conditional tail is consumed.
-    public static byte[] Host(byte slot)
+    public static byte[] Host(byte slot,bool client110UnknownForest=false)
     {
-        if(slot>3)throw new ProtocolException("Ordinary party host requires a stable slot0..3");
+        if(slot>(client110UnknownForest?5:3))throw new ProtocolException("Party host slot exceeds its channel capacity");
         return [slot];
     }
 }

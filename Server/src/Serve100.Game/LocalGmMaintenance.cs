@@ -93,8 +93,8 @@ public static class LocalGmMaintenanceRules
                 break;
             case LocalGmMaintenanceKind.SetContract:
                 if (command.ContractType is not (LocalPremiumRules.Conqueror or LocalPremiumRules.SkillMaster
-                    or LocalPremiumRules.Crystal or LocalPremiumRules.Growth))
-                    throw new InvalidDataException("Unsupported account contract type (allowed: 22/27/84/97)");
+                    or LocalPremiumRules.BlackDiamond or LocalPremiumRules.Crystal or LocalPremiumRules.Growth))
+                    throw new InvalidDataException("Unsupported account contract type (allowed: 22/27/56/84/97)");
                 if (command.ContractDays is < 0 or > 3650)
                     throw new InvalidDataException("Contract days must be within 0..3650");
                 if (command.CeraDelta != 0 || command.GoldDelta != 0 || command.CoinDelta != 0
@@ -162,7 +162,7 @@ public static class LocalGmMaintenanceRules
             }
             case LocalGmMaintenanceKind.RestoreFatigue:
             {
-                var refreshed = LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression, now);
+                var refreshed = LocalProgressionRules.SyncFatigue(character.Gameplay.Progression, before.Premium, now);
                 if (refreshed.FatigueLimit == 0)
                     throw new InvalidDataException("角色没有有效的疲劳上限");
                 nextChar = character with
@@ -188,6 +188,7 @@ public static class LocalGmMaintenanceRules
                 {
                     LocalPremiumRules.Conqueror => before.Premium with { ConquerorExpiresAt = deadline },
                     LocalPremiumRules.SkillMaster => before.Premium with { SkillMasterExpiresAt = deadline },
+                    LocalPremiumRules.BlackDiamond => before.Premium with { BlackDiamondExpiresAt = deadline },
                     LocalPremiumRules.Crystal => before.Premium with { CrystalExpiresAt = deadline },
                     LocalPremiumRules.Growth => before.Premium with { GrowthExpiresAt = deadline },
                     _ => throw new InvalidDataException("Unsupported account contract type")
@@ -197,13 +198,20 @@ public static class LocalGmMaintenanceRules
                 {
                     LocalPremiumRules.Conqueror => "霸王之契约",
                     LocalPremiumRules.SkillMaster => "达人之契约",
+                    LocalPremiumRules.BlackDiamond => "黑钻会员",
                     LocalPremiumRules.Crystal => "晶之契约",
                     LocalPremiumRules.Growth => "成长之契约",
                     _ => "契约"
                 };
+                if (command.ContractType == LocalPremiumRules.BlackDiamond)
+                {
+                    var synced = LocalProgressionRules.SyncFatigue(character.Gameplay.Progression, nextPremium, now);
+                    if (synced != character.Gameplay.Progression)
+                        nextChar = character with { Gameplay = character.Gameplay with { Progression = synced } };
+                }
                 audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
-                    character.Gameplay.Progression.Fatigue, character.Gameplay.Progression.Fatigue,
-                    character.Gameplay.Progression.FatigueLimit, command.ContractType, deadline, 0,
+                    character.Gameplay.Progression.Fatigue, nextChar.Gameplay.Progression.Fatigue,
+                    nextChar.Gameplay.Progression.FatigueLimit, command.ContractType, deadline, 0,
                     command.ContractDays == 0 ? $"{label}已清空" : $"{label}设为 {command.ContractDays} 天");
                 nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
                     new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { Premium = nextPremium, LastMove = before.LastMove };
@@ -266,6 +274,7 @@ public static class LocalGmMaintenanceRules
                 {
                     LocalPremiumRules.Conqueror => before.Premium with { ConquerorExpiresAt = audit.ContractExpiresAt },
                     LocalPremiumRules.SkillMaster => before.Premium with { SkillMasterExpiresAt = audit.ContractExpiresAt },
+                    LocalPremiumRules.BlackDiamond => before.Premium with { BlackDiamondExpiresAt = audit.ContractExpiresAt },
                     LocalPremiumRules.Crystal => before.Premium with { CrystalExpiresAt = audit.ContractExpiresAt },
                     LocalPremiumRules.Growth => before.Premium with { GrowthExpiresAt = audit.ContractExpiresAt },
                     _ => null

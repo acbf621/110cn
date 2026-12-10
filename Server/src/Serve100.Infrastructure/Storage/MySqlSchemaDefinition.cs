@@ -11,7 +11,7 @@ internal static partial class MySqlSchemaDefinition
         "foundation" => Foundation,
         "counter" => Counter,
         "adjustment" => Adjustment,
-        "local-entry" => ArcherLocalEntry.Value,
+        "local-entry" => ExtendedCargoCapacityLocalEntry.Value,
         CloudAccountSchema.Module => CloudAuthentication,
         _ => throw new ArgumentOutOfRangeException(nameof(module), "Unknown MySQL schema module.")
     };

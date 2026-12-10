@@ -31,7 +31,7 @@ public static class LocalPremiumModule
             var projection=sent.GetOrCreateValue(context.Session);
             // 84 成长契约也要推：90 版 premium.CanNotifyActivation 允许 1..255 的类型走 class0/op66，
             // 客户端靠这条包把契约显示为已激活。
-            foreach(byte type in new[]{LocalPremiumRules.Conqueror,LocalPremiumRules.SkillMaster,LocalPremiumRules.Crystal,LocalPremiumRules.Growth})
+            foreach(byte type in new[]{LocalPremiumRules.Conqueror,LocalPremiumRules.SkillMaster,LocalPremiumRules.BlackDiamond,LocalPremiumRules.Crystal,LocalPremiumRules.Growth})
             {
                 ulong remaining=duel&&type!=LocalPremiumRules.Crystal?0:LocalPremiumRules.Remaining(account.Premium,type,clock());
                 long deadline=LocalPremiumRules.Deadline(account.Premium,type);

@@ -53,7 +53,7 @@ public static class LocalCashCartRules
         if(festivals.GroupBy(rule=>rule.Campaign).Any(group=>group.Skip(1).Any(rule=>!LocalFestivalPurchaseBonusRules.Same(group.First(),rule))))
             throw new InvalidDataException("Festival products disagree on their shared account reward table");
         var couponDebits=LocalCashCouponRules.Debits(account,before,ordinaryLines,cashOffers,purchaseTime);
-        if(cashOffers.Any(offer=>offer.TargetAvatarExpansion!=0||offer.TargetAccountCargoCapacity!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetBagExpansion!=0))
+        if(cashOffers.Any(offer=>offer.TargetAvatarExpansion!=0||offer.TargetAccountCargoCapacity!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetExtendedPersonalCargoCapacity!=0||offer.TargetBagExpansion!=0))
         {
             if(cashLines.Length!=1||!cashLines[0].Ordinary||cashLines[0].MileagePage||!couponDebits.IsEmpty
                 ||cashOffers[0].FestivalBonus is not null||frozenSeeds is {} containerSeeds&&!containerSeeds.IsEmpty)
@@ -63,6 +63,7 @@ public static class LocalCashCartRules
             {var plan=LocalCashAvatarCapacityRules.PlanPurchase(account,before,offer);expanded=plan.Assets;expandedCharacter=plan.Character;}
             else if(offer.TargetAccountCargoCapacity!=0)expanded=LocalCashAccountCargoRules.PlanPurchase(account,before,offer);
             else if(offer.TargetPersonalCargoCapacity!=0)expanded=LocalCashCargoRules.PlanPurchase(account,before,offer);
+            else if(offer.TargetExtendedPersonalCargoCapacity!=0)expanded=LocalCashCargoRules.PlanExtendedPurchase(account,before,offer);
             else expanded=LocalInventoryExpansionRules.PlanPurchase(account,before,offer);
             return new(expandedCharacter,ApplyMileageAward(before,expanded,offer,catalog),false,[]);
         }

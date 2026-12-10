@@ -99,7 +99,7 @@ public static class LocalSkillStyles
     {
         if(offer.Commodity!=Commodity||offer.TemplateId!=TemplateId||offer.Count!=1||offer.Cera!=Cera||offer.Gold!=0
             ||offer.SkillStyle?.ResourceHash is not (SourceHash or Client110SourceHash)||offer.BattlePass is not null||offer.Premium is not null||offer.NativeFreePointOnly
-            ||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetAccountCargoCapacity!=0||offer.TargetAvatarExpansion!=0
+            ||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetExtendedPersonalCargoCapacity!=0||offer.TargetAccountCargoCapacity!=0||offer.TargetAvatarExpansion!=0
             ||offer.NameTag is not null||offer.PetTemplate is not null||offer.RevivalCoins||offer.AccountRestriction!=0||offer.CharacterRestriction!=0
             ||offer.AccountLimit!=0||offer.CharacterDailyLimit!=0||offer.OriginalCommodity!=0||offer.BonusItems.IsDefault||!offer.BonusItems.IsEmpty
             ||offer.RequiredCouponTemplates.IsDefault||!offer.RequiredCouponTemplates.IsEmpty||offer.OwnedItemExclusions.IsDefault||!offer.OwnedItemExclusions.IsEmpty)

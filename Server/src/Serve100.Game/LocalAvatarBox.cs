@@ -29,7 +29,7 @@ public static class LocalAvatarBoxRules
             ??throw LocalGiftBoxRules.Reject(LocalGiftFailure.MissingSource,"Avatar box source slot is empty");
         LocalGiftBoxRules.CheckSource(source,character,now.ToUnixTimeSeconds(),resourceEnd:source.Template.ResourceExpiration,allowArcher:definition.Source.ArcherPermitted);
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)
-            || !LocalItemRules.OrdinaryNew(source) || source.Count==0
+            || !LocalItemRules.OrdinaryUsable(source) || source.Count==0
             || !LocalItemQuickSlots.OpenInventory(source,before))
             throw new InvalidDataException("Avatar box source, expiry or character is unavailable");
         if(definition.SelectionCount is <0 or >255 || definition.Categories.IsDefaultOrEmpty)

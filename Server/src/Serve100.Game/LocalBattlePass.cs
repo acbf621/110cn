@@ -83,7 +83,7 @@ public static class LocalBattlePassRules
         if(!LocalServerActivities.Current.Contains((ushort)2520)||!matchesTemplate
             ||offer.Count!=1||offer.Cera==0||offer.Gold!=0||offer.Premium is not null||offer.PetTemplate is not null
             ||offer.NameTag is not null||offer.RevivalCoins||offer.NativeFreePointOnly||!offer.BonusItems.IsEmpty||!offer.RequiredCouponTemplates.IsEmpty
-            ||offer.AccountRestriction!=0||offer.CharacterRestriction!=0||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0
+            ||offer.AccountRestriction!=0||offer.CharacterRestriction!=0||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetExtendedPersonalCargoCapacity!=0
             ||offer.TargetAccountCargoCapacity!=0||offer.TargetAvatarExpansion!=0||offer.OriginalCommodity!=0)
             throw new InvalidDataException("Battle Pass purchase must be its complete immediate account service");
         var state=Bind(premium.BattlePass,pass.Definition);

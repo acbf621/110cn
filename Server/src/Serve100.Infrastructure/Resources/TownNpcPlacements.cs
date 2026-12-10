@@ -55,7 +55,7 @@ internal static class TownNpcPlacements
     internal const string SeriaResourceHash="75B9C318A530F039632B7549A867FB37B7ACAAC110EF1C6D03ABA594FD8B0C0F";
     internal sealed record CommercePlacement(ImmutableArray<Placement> Npcs,string ResourceHash);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);
-    internal static ImmutableArray<Placement> Read(string text)
+    internal static ImmutableArray<Placement> Read(string text, bool isClient110 = false)
     {
         if (text.Length > 1024 * 1024) throw new InvalidDataException("Town NPC text exceeds its parser budget");
         var tokens = Regex.Matches(text, @"`[^`]*`|\[[^\]\r\n]+\]|[^\s]+", RegexOptions.CultureInvariant, Timeout)
@@ -72,7 +72,13 @@ internal static class TownNpcPlacements
             if (token.Equals("[NPC]", StringComparison.OrdinalIgnoreCase))
             {
                 int end = Array.FindIndex(tokens, at + 1, value => value.Equals("[/NPC]", StringComparison.OrdinalIgnoreCase));
-                if (end < 0) return [];
+                // 110CN 部分城镇地图（如西海岸中央驻地 WestCoastAllianceCamp/WestCoast.map）文件末尾 [NPC] 块缺少 [/NPC] 闭合标签，
+                // 仅当其后直到文件尾不含任何其他标签时按 EOF 闭合。
+                if (end < 0)
+                {
+                    if (!isClient110 || Array.FindIndex(tokens, at + 1, Tag) >= 0) return [];
+                    end = tokens.Length;
+                }
                 if (enclosing.Count == 0 && !invalidScope)
                 {
                     // Conditions or unknown extensions invalidate this block;

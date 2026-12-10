@@ -70,7 +70,8 @@ public sealed class LocalRaidBiddingModule(LocalRaidRecruiting recruiting,LocalR
     {
         var account=context.Session.Snapshot.Get<LocalAccountSnapshot>();
         if(account?.Selected is not {} selected||account.Phase!=LocalEntryPhase.TownReady
-            ||context.Session.Snapshot.Get<LocalChannelState>() is not {Ready:true})return;
+            ||context.Session.Snapshot.Get<LocalChannelState>() is not {Ready:true}
+            ||context.Session.Snapshot.Get<LocalDungeonState>() is {Phase:LocalDungeonPhase.Loading or LocalDungeonPhase.Ready})return;
         var probe=_probes.GetValue(context.Session,static _=>new());long now=_time.GetUtcNow().ToUnixTimeMilliseconds();
         if(probe.Uid==selected.Id&&probe.Epoch==account.Epoch&&now<probe.Next)return;
         var gate=LocalRevivalModule.ProjectionGate(context.Session);await gate.WaitAsync(token);

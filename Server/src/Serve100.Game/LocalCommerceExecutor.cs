@@ -24,6 +24,7 @@ public sealed record LocalCashBuyCommand(ushort Seq,ImmutableArray<uint> Commodi
     public LocalCashBuyCommand(ushort seq,uint commodity) : this(seq,[commodity]) { }
     public uint Commodity=>Commodities.IsDefaultOrEmpty?0:Commodities[0];
     public bool AllowAnyDeathRevivalCoinSku {get;init;}
+    public bool AllowLivingDungeonPurchase {get;init;}
     public ImmutableArray<LocalCashBuySelection> Selections {get;init;}=[];
     public ImmutableArray<LocalCashBuySelection> Lines=>Selections.IsDefaultOrEmpty
         ?Commodities.Select(id=>new LocalCashBuySelection(id,0,255,0)).ToImmutableArray():Selections;
@@ -131,6 +132,7 @@ public sealed record LocalCommerceOutcome(LocalCommerceStatus Result,LocalAccoun
     public bool RefreshPets { get; init; }
     public bool RefreshCommonInventory {get;init;}
     public bool RefreshPersonalCargo { get; init; }
+    public bool RefreshExtendedPersonalCargo { get; init; }
     public bool CargoStageGiftApplied { get; init; }
     public bool RefreshAccountCargo { get; init; }
     public bool RefreshAvatarCapacity { get; init; }
@@ -250,6 +252,16 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             && LocalDungeonNavigation.OrderedRooms(run.Definition!).Contains(deathRoom);
         try
         {
+            // The 110 cash mall belongs to the inventory owner, not a room NPC.
+            // Preserve the separate countdown-coin path, town selection UI (Selecting),
+            // and stale foreign-run town fallback; reject loading/uninitialized/dead dungeon rooms.
+            bool dungeonCash=commerce is LocalCashBuyCommand {AllowLivingDungeonPurchase:true}
+                && !deathCoin && townScene is null && run is not null && run.Current(account)
+                && run.Phase is not (LocalDungeonPhase.Idle or LocalDungeonPhase.Selecting);
+            var cashRoom=dungeonCash?LocalDungeonCommerceRules.LoadedRoom(account,run,recovery):null;
+            if(dungeonCash&&(cashRoom is null||run!.SharedPartyGeneration!=Guid.Empty
+                &&!LocalPartyDungeonGuardExecutor.CurrentSharedScene(context.Snapshot,account,run)))
+                return Failure(LocalCommerceStatus.Rejected,"Cash purchase requires the current living loaded dungeon room",20);
             // Manual disposal belongs to the living inventory owner, not a merchant.
             // A stale/transitioning run must not fall back to the retained town coordinates.
             var discardRoom=commerce is LocalInventoryDiscardCommand&&run is {Phase:not LocalDungeonPhase.Idle}
@@ -262,7 +274,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             bool oneClick=commerce is LocalEquipmentRepairCommand {OneClick:true} && run is not null
                 && (run.SharedPartyGeneration==Guid.Empty || LocalPartyDungeonGuardExecutor.CurrentSharedScene(context.Snapshot,account,run));
             bool portable=quick||oneClick;
-            bool rescuedMerchant=oculusScene&&!portable&&discardRoom is null;
+            bool rescuedMerchant=oculusScene&&!portable&&discardRoom is null&&cashRoom is null;
             var loaded=commerce is LocalEquipmentRepairCommand && !town && !rescuedMerchant
                 ?LocalDungeonCommerceRules.LoadedRoom(account,run,recovery):null;
             uint placedMerchant=loaded is not null && !portable?catalog.PlacedRepairMerchant(loaded):0;
@@ -276,11 +288,11 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             var owlCargoRoom=!town&&commerce is LocalAccountCargoGoldCommand or LocalAccountCargoUpgradeCommand
                 &&run is {Phase:not LocalDungeonPhase.Idle}
                 ?LocalDungeonOwlSummons.PreAuthorizedRoom(context.Snapshot,account,run,published,nowUnixSeconds):null;
-            var dungeonRoom=discardRoom??owlCargoRoom??(town||rescuedMerchant||deathCoin||challengeShop is not null?null:
+            var dungeonRoom=cashRoom??discardRoom??owlCargoRoom??(town||rescuedMerchant||deathCoin||challengeShop is not null?null:
                 portable||placedMerchant!=0?loaded:summonedRoom??LocalDungeonCommerceRules.CurrentRoom(account,run,recovery));
             bool activeRun=run is not null && run.Current(account) && run.Phase!=LocalDungeonPhase.Idle;
             bool serverAuthoritativeCommerce=commerce is LocalEndgameAdmissionCommand or LocalGoldDebitCommand or LocalSystemMailCommand;
-            if(!town && !deathCoin && !serverAuthoritativeCommerce && challengeShop is null && discardRoom is null && owlCargoRoom is null && ((!rescuedMerchant&&dungeonRoom is null)
+            if(!town && !deathCoin && !serverAuthoritativeCommerce && challengeShop is null && cashRoom is null && discardRoom is null && owlCargoRoom is null && ((!rescuedMerchant&&dungeonRoom is null)
                 ||commerce is not (LocalNpcBuyCommand or LocalSellCommand or LocalDisassembleCommand or LocalEquipmentRepairCommand)))
                 return Failure(LocalCommerceStatus.Rejected,placement==LocalCommercePlacement.Dungeon
                     ?"Dungeon merchant is available after the current room is cleared"
@@ -324,7 +336,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             }
             // Validate the current merchant before replay too: a cached transaction
             // cannot authorize another room, run or NPC with the same frame sequence.
-            if(dungeonRoom is not null&&commerce is not (LocalEquipmentRepairCommand or LocalInventoryDiscardCommand or LocalAccountCargoGoldCommand or LocalAccountCargoUpgradeCommand))
+            if(dungeonRoom is not null&&cashRoom is null&&commerce is not (LocalEquipmentRepairCommand or LocalInventoryDiscardCommand or LocalAccountCargoGoldCommand or LocalAccountCargoUpgradeCommand))
             {
                 npcStage=LocalNpcPurchaseStage.MerchantEligibility;
                 var (npc,shop)=commerce switch
@@ -581,6 +593,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     if(cashOffers.Any(offer=>offer.TargetAvatarExpansion!=0))
                     {
                         if(cashLines.Length!=1)throw new InvalidDataException("Avatar capacity requires its single next-stage purchase");
+                        if(before.Cera<cashOffers[0].Cera)return Failure(LocalCommerceStatus.Rejected,"Insufficient CERA",11);
                         var avatarCapacity=LocalCashAvatarCapacityRules.PlanPurchase(account,before,cashOffers[0]);
                         nextCharacter=avatarCapacity.Character;next=LocalCashCartRules.ApplyMileageAward(before,avatarCapacity.Assets,cashOffers[0],catalog);status=LocalCommerceStatus.CashBought;break;
                     }
@@ -598,12 +611,20 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     if(cashOffers.Any(offer=>offer.TargetAccountCargoCapacity!=0))
                     {
                         if(cashLines.Length!=1)throw new InvalidDataException("Account cargo expansion requires its single next-stage purchase");
+                        if(before.Cera<cashOffers[0].Cera)return Failure(LocalCommerceStatus.Rejected,"Insufficient CERA",11);
                         next=LocalCashCartRules.ApplyMileageAward(before,LocalCashAccountCargoRules.PlanPurchase(account,before,cashOffers[0]),cashOffers[0],catalog);status=LocalCommerceStatus.CashBought;break;
                     }
                     if(cashOffers.Any(offer=>offer.TargetPersonalCargoCapacity!=0))
                     {
                         if(cashLines.Length!=1)throw new InvalidDataException("Personal cargo expansion requires its single next-stage purchase");
+                        if(before.Cera<cashOffers[0].Cera)return Failure(LocalCommerceStatus.Rejected,"Insufficient CERA",11);
                         next=LocalCashCartRules.ApplyMileageAward(before,LocalCashCargoRules.PlanPurchase(account,before,cashOffers[0]),cashOffers[0],catalog);status=LocalCommerceStatus.CashBought;break;
+                    }
+                    if(cashOffers.Any(offer=>offer.TargetExtendedPersonalCargoCapacity!=0))
+                    {
+                        if(cashLines.Length!=1)throw new InvalidDataException("Extended personal cargo expansion requires its single next-stage purchase");
+                        if(before.Cera<cashOffers[0].Cera)return Failure(LocalCommerceStatus.Rejected,"Insufficient CERA",11);
+                        next=LocalCashCartRules.ApplyMileageAward(before,LocalCashCargoRules.PlanExtendedPurchase(account,before,cashOffers[0]),cashOffers[0],catalog);status=LocalCommerceStatus.CashBought;break;
                     }
                     if(cashOffers.Any(offer=>offer.TargetBagExpansion!=0))
                     {
@@ -621,7 +642,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     if(next.Cera==before.Cera&&!cashOffers.Any(offer=>offer.MileageOnly)&&!LocalItemRules.SameCashPurchases(before,next))
                         freePurchase=new(cashLines,purchaseTime);
                     status=LocalCommerceStatus.CashBought;break;
-                case LocalSellCommand {Shop:uint.MaxValue} traceSale when catalog.ValorTraceTrade?.Merchants.Contains(traceSale.Npc) == true:
+                case LocalSellCommand traceSale when catalog.ValorTraceTrade?.IsGoldExchange(before,traceSale) == true:
                     if (dungeonRoom is not null || !town) throw new InvalidDataException("Valor trace gold exchange requires a ready town");
                     return await new LocalNpcPurchaseExecutor(store,catalog,clock).SellValorTraceAsync(account,before,traceSale,context,token);
                 case LocalSellCommand sale:
@@ -636,6 +657,8 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                         if(line.List==0)
                         {
                             var row=LocalItemRules.All(before).SingleOrDefault(a=>a.Location==0 && a.Slot==line.Slot)??throw new InvalidDataException("Sale source is absent");
+                            if(catalog.ValorTraceTrade?.GoldPrices.ContainsKey(row.Template.TemplateId) == true)
+                                throw new InvalidDataException("Valor trace material cannot be sold as an ordinary item");
                             if(line.Count>row.Count || row.Template.Kind!=LocalItemKind.Stackable && line.Count!=1)throw new InvalidDataException("Sale amount exceeds source quantity");
                             credit=checked(credit+(long)catalog.SalePrice(row)*line.Count);debits.Add(new(row.InstanceId,line.Count,row));
                         }
@@ -967,6 +990,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     RefreshCharacterSlots=before.Premium.CharacterSlotExpansion!=assets.Premium.CharacterSlotExpansion,
                     ExchangeCounts=seria is null?[]:LocalNpcPurchaseExecutor.Counts(catalog,seria.TownScene?.TownCharacter(account)??account.Selected!,assets,2,seria.PurchasedAt),
                     RefreshPets=refreshPets,RefreshPersonalCargo=assets.PersonalCargoCapacity!=before.PersonalCargoCapacity,
+                    RefreshExtendedPersonalCargo=assets.ExtendedPersonalCargoCapacity!=before.ExtendedPersonalCargoCapacity,
                     RefreshAccountCargo=AccountCargoChanged(before,assets),
                     RefreshAvatarCapacity=account.Selected!.Gameplay.SpecialAssets.AvatarExpansion!=beforeAccount.Selected!.Gameplay.SpecialAssets.AvatarExpansion,
                     RefreshNameTag=account.Selected!.Gameplay.NameTag!=beforeAccount.Selected!.Gameplay.NameTag,

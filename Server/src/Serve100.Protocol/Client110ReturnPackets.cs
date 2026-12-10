@@ -30,9 +30,19 @@ public static class Client110ReturnPackets
         return writer.Raw(new byte[12]).Bytes();
     }
 
-    public static byte[] Status(bool active, uint ends, bool panelOpened)
-        => new PacketWriter(18).U32(active ? 1u : 0u).U32(0)
-            .U32(0).U32(ends).U16(panelOpened ? (ushort)1 : (ushort)0).Bytes();
+    public static byte[] Status(bool active, uint ends, bool panelOpened, bool welcomeClaimed = false)
+    {
+        // DNF.exe 0x1c1adc0 / 0x20b1fb0 实证：+0x06 (U16) 为赛丽亚欢迎礼状态 (0=灰置不可领, 1=可领亮起+红点, 2=已领印章)
+        ushort welcomeState = !active ? (ushort)0 : welcomeClaimed ? (ushort)2 : (ushort)1;
+        return new PacketWriter(18)
+            .U32(active ? 1u : 0u)
+            .U16(0)
+            .U16(welcomeState)
+            .U32(0)
+            .U32(ends)
+            .U16(panelOpened ? (ushort)1 : (ushort)0)
+            .Bytes();
+    }
 
     public static byte[] Missions(IReadOnlyList<Client110ReturnMissionView> rows)
     {
@@ -41,7 +51,11 @@ public static class Client110ReturnPackets
         var packet = new PacketWriter(1200);
         foreach (var row in rows)
             packet.U32(checked((uint)row.Id)).U32(checked((uint)row.Progress)).U32(checked((uint)row.State));
-        return packet.Raw(new byte[(100 - rows.Count) * 12]).Bytes();
+        // DNF.exe 0x6189190 / 0x1c1b0c0 实证：原版 chn_returnsystem.evt L1568 多余 [/mission] 会插入幽灵任务 id=0，
+        // 空槽必须填 id = 0xFFFFFFFF (-1)，避免 0x1c1b0c0 命中 id=0 导致出现 tier=0 与空白 0/0 金币幽灵格。
+        for (int empty = rows.Count; empty < 100; empty++)
+            packet.U32(uint.MaxValue).U32(0).U32(0);
+        return packet.Bytes();
     }
 
     public static byte[] Daily(Client110ReturnMissionView mission)

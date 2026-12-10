@@ -452,6 +452,18 @@ public static class Client110EntryPackets
         }
     }
 
+    // Native 0x143fca5c4 -> 0x1448a5600 -> CUser+0x11b48:
+    //   +0 (I32): pocket gold (bag + account vault, read at 0x143c7dda6)
+    //   +4 (I16): avatar count in pocket (read at 0x143c753c9)
+    //   +6 (I16): hatched creature count in pocket (read at 0x144628a50)
+    private static void WriteActorPocketCounts8(PacketWriter writer, LocalCharacterView character)
+    {
+        uint gold = Math.Min(character.PocketGold, (uint)int.MaxValue);
+        ushort avatars = Math.Min(character.PocketAvatarCount, (ushort)short.MaxValue);
+        ushort creatures = Math.Min(character.PocketCreatureCount, (ushort)short.MaxValue);
+        writer.U32(gold).U16(avatars).U16(creatures);
+    }
+
     private static IReadOnlyList<LocalEquipmentView> Equipment(LocalCharacterView character)
     {
         if (character.Worn is null)
@@ -517,20 +529,23 @@ public static class Client110EntryPackets
     // Native ACK4 (0x3f60a40..0x3f6183e): U32 initialTown + U8(cnt1=0) + U8(0) + U32(cnt2=0) tail.
     public static byte[] Select(LocalCharacterView character, uint initialTown = 0, ulong conquerorRemaining = 0,
         ulong skillMasterRemaining = 0, ulong crystalRemaining = 0, bool nativeOpening = false,
-        IReadOnlyList<ushort>? questNotifications = null, ulong growthRemaining = 0)
+        IReadOnlyList<ushort>? questNotifications = null, ulong growthRemaining = 0, ulong blackDiamondRemaining = 0)
     {
         ArgumentNullException.ThrowIfNull(character);
         if (conquerorRemaining > 253402300799UL || skillMasterRemaining > 253402300799UL
+            || blackDiamondRemaining > 253402300799UL
             || crystalRemaining > 253402300799UL || growthRemaining > 253402300799UL)
             throw new ProtocolException("Premium duration exceeds supported native range");
 
         byte count = (byte)((conquerorRemaining == 0 ? 0 : 1) + (skillMasterRemaining == 0 ? 0 : 1)
+            + (blackDiamondRemaining == 0 ? 0 : 1)
             + (growthRemaining == 0 ? 0 : 1) + (crystalRemaining == 0 ? 0 : 1));
         var writer = new PacketWriter(512 + count * 9)
             .U8(1).U32(0).U32(character.Created).U16(character.Id)
             .U16(character.FatigueUsed).U16(character.FatigueLimit).U16(0).U8(count);
         if (conquerorRemaining != 0) writer.U8(22).U64(conquerorRemaining);
         if (skillMasterRemaining != 0) writer.U8(27).U64(skillMasterRemaining);
+        if (blackDiamondRemaining != 0) writer.U8(56).U64(blackDiamondRemaining);
         if (growthRemaining != 0) writer.U8(84).U64(growthRemaining);
         if (crystalRemaining != 0) writer.U8(97).U64(crystalRemaining);
 
@@ -677,7 +692,8 @@ public static class Client110EntryPackets
         }
         writer.U32(0);
         WriteActorEquippedRunes(writer, character.EquippedRunes); // 0x143fca47e..0x143fca5ad -> 0x141eb5530 -> 0x14465cff0
-        writer.Raw(new byte[8]).U8(checked((byte)jade.Count));    // 0x143fca5c4..0x143fca7e5
+        WriteActorPocketCounts8(writer, character);               // 0x143fca5c4 -> 0x1448a5600 -> CUser+0x11b48
+        writer.U8(checked((byte)jade.Count));                     // 0x143fca7e5
         foreach (var row in jade.OrderBy(r => r.Slot))
             writer.U8(row.Slot).U32(row.TemplateId).Raw(row.Native16);
         writer
@@ -752,7 +768,8 @@ public static class Client110EntryPackets
         }
         writer.U32(0);
         WriteActorEquippedRunes(writer, character.EquippedRunes); // 0x143fca47e..0x143fca5ad -> 0x141eb5530 -> 0x14465cff0
-        writer.Raw(new byte[8]).U8(checked((byte)jade.Count));
+        WriteActorPocketCounts8(writer, character);               // 0x143fca5c4 -> 0x1448a5600 -> CUser+0x11b48
+        writer.U8(checked((byte)jade.Count));
         foreach (var row in jade.OrderBy(r => r.Slot))
             writer.U8(row.Slot).U32(row.TemplateId).Raw(row.Native16);
 

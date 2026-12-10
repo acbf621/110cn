@@ -103,9 +103,8 @@ public static partial class GmWebCommand
             try
             {
                 var results = new object?[batch.Requests.Length];
+                var pending = new List<(int Index, GmWebCreditRequest Request, LocalCharacterDirectoryEntry Target, LocalGmWalletGrantCommand Intent)>();
                 var seenIds = new HashSet<Guid>();
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-                timeout.CancelAfter(TimeSpan.FromSeconds(180));
                 for (int i = 0; i < batch.Requests.Length; i++)
                 {
                     var req = batch.Requests[i];
@@ -122,28 +121,37 @@ public static partial class GmWebCommand
                     try { FreezeCreditCore(root, req, flushToDisk: false); }
                     catch (InvalidDataException error)
                     { results[i] = new { success = false, error = error.Message, status = "Rejected", requestId = req.RequestId }; continue; }
-                    try
+                    var intent = new LocalGmWalletGrantCommand(target.Account, req.CharacterId, req.Amount, 0,
+                        req.RequestId, "DNF100 云服 GM 批量点券充值");
+                    pending.Add((i, req, target, intent));
+                }
+                if (pending.Count > 0)
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(120));
+                    var batchReply = await LocalGmOperatorService.CallWalletBatchAsync(root,
+                        new(pending.Select(p => p.Intent).ToArray()), timeout.Token, storage.DatabaseId);
+                    if (batchReply.Replies is null || batchReply.Replies.Length != pending.Count)
+                        throw new IOException("批量点券充值回执数量与请求不一致");
+                    for (int k = 0; k < pending.Count; k++)
                     {
-                        var intent = new LocalGmWalletGrantCommand(target.Account, req.CharacterId, req.Amount, 0,
-                            req.RequestId, "DNF100 云服 GM 批量点券充值");
-                        var reply = await LocalGmOperatorService.CallWalletAsync(root, intent, timeout.Token, storage.DatabaseId);
+                        var (index, req, target, _) = pending[k];
+                        var reply = batchReply.Replies[k];
                         bool confirmed = (reply.Status is "Granted" or "Replay") && reply.ReadBack && reply.WalletGrant is not null;
                         bool queued = reply.Status == "Queued" && reply.ReadBack;
                         audit?.Append(new(DateTimeOffset.UtcNow, "Credit", reply.Status, target.Account, target.CharacterId, target.Name,
                             req.RequestId.ToString("D"), $"点券 +{req.Amount:N0}",
                             confirmed ? $"余额 {reply.CurrentCera:N0}" : reply.Reason));
-                        results[i] = confirmed || queued
+                        results[index] = confirmed || queued
                             ? new { success = true, queued, readBack = true, requestId = req.RequestId, status = reply.Status,
                                 currentCera = reply.CurrentCera, account = target.Account, amount = req.Amount }
                             : new { success = false, error = Explain(reply.Reason ?? reply.Status), status = reply.Status, requestId = req.RequestId };
                     }
-                    catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException or UnauthorizedAccessException)
-                    {
-                        results[i] = new { success = false, error = "充值结果未确认：" + error.Message, status = "Unconfirmed", requestId = req.RequestId };
-                    }
                 }
                 return Results.Json(new { results });
             }
+            catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException or UnauthorizedAccessException)
+            { return Results.Json(new { error = "批量充值未确认：" + error.Message + "。请确认服务端和管理页已连接，然后核对原请求。" }, statusCode: 503); }
             finally { grants.Release(); }
         });
     }

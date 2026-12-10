@@ -287,6 +287,7 @@ internal static class LocalDungeonPassiveCombat
         nextCharacter=LocalDungeonCheckpoint.Capture(nextCharacter,nextRun);
         try{write=await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token);}
         catch(LocalEntryPersistenceException){return Reject("Passive preparation rolled back");}
+        catch(InvalidDataException error){return Reject(error.Message);}
         try
         {
             LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);
@@ -297,6 +298,7 @@ internal static class LocalDungeonPassiveCombat
                     QuestItemsChanged=!questDrop.Grants.IsEmpty,Drops=ground,DropRuleHash=dropHash});
             return new("LocalDungeonCombat",Prepared:new LocalDungeonPreparedEffect(write,accepted,Reject("Passive commit rolled back")));
         }
+        catch(InvalidDataException error){write.Dispose();return Reject(error.Message);}
         catch{write.Dispose();throw;}
     }
 }

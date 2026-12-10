@@ -56,10 +56,25 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
         return snapshot.Active&&identity.IsCurrent(false)?snapshot.Get<LocalPartyWorldState>()?.For(identity):null;
     }
 
+    public LocalPartyRoster? ForCharacter(uint characterId)
+    {
+        if(characterId is 0 or >ushort.MaxValue)return null;
+        var snapshot=_owner.Snapshot;
+        if(!snapshot.Active)return null;
+        return snapshot.Get<LocalPartyWorldState>()?.Parties.Values.FirstOrDefault(party=>
+            party.Members.Any(member=>member.Identity.Character==characterId&&member.Identity.IsCurrent(false)));
+    }
+
     public bool ContainsGeneration(Guid generation)
     {
         var snapshot = _owner.Snapshot;
         return snapshot.Active && snapshot.Get<LocalPartyWorldState>()?.Parties.Values.Any(party => party.Generation == generation) == true;
+    }
+
+    public LocalPartyRoster? FindById(ushort partyId)
+    {
+        var snapshot=_owner.Snapshot;
+        return snapshot.Active?snapshot.Get<LocalPartyWorldState>()?.Parties.GetValueOrDefault(partyId):null;
     }
 
     public bool RequiresSharedAdmission(Guid sessionId)
@@ -90,6 +105,8 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
         =>SubmitAsync(new Kick(leader,slot),token);
     public Task<LocalPartyChange> TransferLeaderAsync(LocalPartyIdentity leader,LocalPartyRoster roster,LocalPartyMember target,CancellationToken token=default)
         =>SubmitAsync(new TransferLeader(leader,roster,target),token);
+    public Task<LocalPartyChange> RejoinAsync(LocalPartyIdentity identity,ushort partyId,Guid expectedGeneration,byte preferredSlot,CancellationToken token=default)
+        =>SubmitAsync(new Rejoin(identity,partyId,expectedGeneration,preferredSlot),token);
     public Task<LocalPartyChange> PruneAsync(CancellationToken token=default)=>SubmitAsync(new Prune(),token);
     public Task<LocalPartyChange> CloseAsync(Guid sessionId,CancellationToken token=default)=>SubmitAsync(new Close(sessionId),token);
     public ValueTask DisposeAsync()=>_owner.DisposeAsync();
@@ -139,6 +156,7 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
     private sealed record Leave(LocalPartyIdentity Identity) : SessionCommand;
     private sealed record Kick(LocalPartyIdentity Leader,byte Slot) : SessionCommand;
     private sealed record TransferLeader(LocalPartyIdentity Leader,LocalPartyRoster Roster,LocalPartyMember Target) : SessionCommand;
+    private sealed record Rejoin(LocalPartyIdentity Identity,ushort PartyId,Guid ExpectedGeneration,byte PreferredSlot) : SessionCommand;
     private sealed record Prune : SessionCommand;
     private sealed record Close(Guid SessionId) : SessionCommand;
     private sealed record Requested(SessionCommand Command,CancellationToken RequestToken) : SessionCommand;
@@ -161,6 +179,7 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
                 Leave leave=>transition.Leave(leave.Identity),
                 Kick kick=>transition.Kick(kick.Leader,kick.Slot),
                 TransferLeader transfer=>transition.TransferLeader(transfer.Leader,transfer.Roster,transfer.Target),
+                Rejoin rejoin=>transition.Rejoin(rejoin.Identity,rejoin.PartyId,rejoin.ExpectedGeneration,rejoin.PreferredSlot,requireTownReady:true),
                 Close close=>transition.Close(close.SessionId),
                 Prune=>new LocalPartyChange(true,"Pruned"),
                 _=>throw new NotSupportedException("Unknown party world command")
@@ -181,6 +200,13 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
     {
         var transition=new Transition(topology,int.MaxValue,_clock);
         var result=transition.Close(sessionId);
+        return result with {Publication=transition.State,Events=transition.Events.ToImmutable()};
+    }
+
+    internal LocalPartyChange AddDungeonMember(LocalPartyWorldState topology,LocalPartyIdentity identity,ushort partyId,Guid expectedGeneration,byte preferredSlot)
+    {
+        var transition=new Transition(topology,int.MaxValue,_clock);
+        var result=transition.Rejoin(identity,partyId,expectedGeneration,preferredSlot,requireTownReady:false);
         return result with {Publication=transition.State,Events=transition.Events.ToImmutable()};
     }
 
@@ -314,6 +340,31 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
             if(target is null||target.Identity.Session.Id==party.Leader)return Reject("Kick requires an occupied nonleader slot");
             Remove(party,m=>m.Slot==slot);CleanInvitations();
             return new(true,"Kicked",Roster:State.Parties[party.Id]);
+        }
+
+        public LocalPartyChange Rejoin(LocalPartyIdentity identity,ushort partyId,Guid expectedGeneration,byte preferredSlot,bool requireTownReady)
+        {
+            if(!(requireTownReady?identity.IsCurrent():identity.IsCurrent(false)))
+                return Reject("Rejoin requires the current ready selection");
+            if(State.For(identity) is not null)
+                return Reject("Players already belong to parties");
+            if(!State.Parties.TryGetValue(partyId,out var party)||party.Generation!=expectedGeneration||party.Members.IsEmpty)
+                return Reject("Target party no longer exists");
+            if(party.Members[0].Identity.Channel!=identity.Channel)
+                return Reject("Party invitation cannot cross channels");
+            if(!party.Settings.MatchesScope(identity))
+                return Reject("A participant does not belong to the prepared party mode");
+            if(party.Members.Length>=party.Settings.Capacity)
+                return Reject("The party is full");
+            if(party.Members.Any(m=>SamePlayer(m.Identity,identity)))
+                return Reject("Cannot invite the same player");
+            byte slot=preferredSlot<party.Settings.Capacity&&party.Members.All(m=>m.Slot!=preferredSlot)
+                ?preferredSlot
+                :Enumerable.Range(0,party.Settings.Capacity).Select(n=>(byte)n).First(n=>party.Members.All(m=>m.Slot!=n));
+            var after=party with {Version=checked(party.Version+1),Members=party.Members.Add(new(identity,slot)).OrderBy(m=>m.Slot).ToImmutableArray()};
+            Publish(party,after);
+            CleanInvitations();
+            return new(true,"Rejoined",Roster:after);
         }
 
         private static string? CheckParticipants(LocalPartyIdentity from,LocalPartyIdentity to,LocalPartyRoster? fromParty,LocalPartyRoster? toParty)

@@ -83,6 +83,11 @@ public sealed record LocalCharacterView(ushort Id, string Name, byte Job, byte L
     public uint PartyFrameId {get;init;}
     public uint WeaponSkinId {get;init;}
     public LocalEquipmentSpecificityView? EquipmentSpecificity {get;init;}
+    // Native 110CN N2 Mode 1/3 8B pocket counts (0x143fca5c4 -> 0x1448a5600 -> CUser+0x11b48):
+    // [0..3] I32 pocket gold (0x143c7dda6), [4..5] I16 avatar count (0x143c753c9), [6..7] I16 hatched creature count (0x144628a50).
+    public uint PocketGold {get;init;}
+    public ushort PocketAvatarCount {get;init;}
+    public ushort PocketCreatureCount {get;init;}
 }
 public sealed record LocalEquipmentSpecificityView(
     uint TotalOptionLevel,

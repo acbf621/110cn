@@ -259,6 +259,7 @@ public static class GameplayRoutes
         var growthSupportCatalog110 = services.GetService<Client110GrowthSupportSupport>()?.Catalog;
         var nightmareCloisterCatalog110 = services.GetService<Client110NightmareCloisterSupport>()?.Catalog;
         var nightmareCloisterRuns110 = services.GetService<Client110NightmareCloisterRunRegistry>();
+        var chnWeeklyMissionCatalog110 = services.GetService<Client110ChnWeeklyMissionSupport>()?.Catalog;
         var festivalCommands = Client110FestivalItemsModule.BuildCommandHandlers(
             festival110, collectBoxes110, clock110, battlePass110, commerce110, quests110, unlockSpecialChannelQuests110,
             experienceItems: pvf110,
@@ -274,6 +275,7 @@ public static class GameplayRoutes
             preparePetEvolution: services.GetService<LocalPetEvolutionCatalog>() is { } petEvo110 ? petEvo110.PrepareAny : null,
             growthSupportCatalog: growthSupportCatalog110,
             nightmareCloisterCatalog: nightmareCloisterCatalog110,
+            chnWeeklyMissionCatalog: chnWeeklyMissionCatalog110,
             expertJobs: expertJobs110,
             disguises: services.GetService<LocalDisguiseCatalog>());
         var festivalProjector = Client110FestivalItemsModule.CreateEntryProjector(festival110, collectBoxes110, clock110, battlePass110);
@@ -298,6 +300,8 @@ public static class GameplayRoutes
         builder.Wrap(RouteTableBuilder.GameKey(Client110CargoTransportPackets.Opcode), LocalSessionProjectionGate.Serialize);
         foreach (var kvp in Client110ConsumablesModule.BuildCommandHandlers(services))
             builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110Consumables");
+        if (services.GetService<LocalAuraEmblemMoveCatalog>() is { } auraEmblemMove110)
+            builder.AddRangeUnique(LocalAuraEmblemMoveModule.Routes110(auraEmblemMove110.Prepare), "LocalAuraEmblemMove");
         if (expertJobs110 is not null)
         {
             var expertCatalogConcrete110 = services.GetService<LocalExpertJobCatalog>();
@@ -469,6 +473,14 @@ public static class GameplayRoutes
                 startCountdownMs: 3000),
             "Client110AdvancedDungeon");
         builder.ApplyAdapter(
+            routes => Client110ElvenmereModule.Routes(
+                routes,
+                clock110,
+                itemTemplates: itemTemplates110,
+                prepareItems: pvf110 is null ? null : ids => _ = pvf110.Prepare(ids),
+                advancedStore: advStore110),
+            "Client110Elvenmere");
+        builder.ApplyAdapter(
             routes => Client110NoblesseCodeModule.Routes(
                 routes,
                 clock110,
@@ -605,6 +617,16 @@ public static class GameplayRoutes
             builder.WrapManyGame([15, 16, 72],
                 inner => Client110NightmareCloisterModule.WrapStartDungeon(inner, nightmareCloisterCatalog110, nightmareCloisterRuns110, clock110));
         }
+        if (chnWeeklyMissionCatalog110 is { IsEnabled: true })
+        {
+            builder.AddRangeUnique(
+                Client110ChnWeeklyMissionModule.Routes(chnWeeklyMissionCatalog110, clock110),
+                "Client110ChnWeeklyMission");
+            builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode],
+                inner => Client110ChnWeeklyMissionModule.WrapEntrySync(inner, chnWeeklyMissionCatalog110, clock110));
+            builder.WrapManyGame([39, 45, 191],
+                inner => Client110ChnWeeklyMissionModule.WrapDungeonClear(inner, chnWeeklyMissionCatalog110, clock110));
+        }
 
         // 13. Outer shared-raid runtime/delivery/rewards wrappers (when raid lobbies are active)
         if (raidDelivery110 is not null)
@@ -656,8 +678,11 @@ public static class GameplayRoutes
         if (battlePass110 is not null)
             builder.WrapManyGame([15, 16, 26, 33, 34, 39, 45, 46, 64, 80, 191, 205, 272, 507],
                 inner => Client110MallGiftModule.WrapBattlePassGameplay(inner, battlePass110, clock110));
-        return quests110 is not null && commerceConcrete110 is not null
-            ? Client110QuestTicketProjection.Routes(builder.Build(),quests110,commerceConcrete110.FindPreparedQuestTicket)
+        IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> finalRoutes = quests110 is not null && commerceConcrete110 is not null
+            ? Client110QuestTicketProjection.Routes(builder.Build(), quests110, commerceConcrete110.FindPreparedQuestTicket)
             : builder.Build();
+        return growthSupportCatalog110 is not null
+            ? Client110GrowthSupportModule.LevelRewardRoutes(finalRoutes, growthSupportCatalog110, festival110, clock110)
+            : finalRoutes;
     }
 }

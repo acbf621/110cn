@@ -545,7 +545,8 @@ public static partial class Client110BakalRaidModule
             }
 
             byte? requestedRaidType = TryPeekRequestedRaidType(packet);
-            if (!coordinator.IsBakalContext(context, requestedRaidType, includePreBakalLobby: true))
+            bool includePreBakalLobby = packet.Opcode != Client110BakalRaidPackets.EntryCostOpcode;
+            if (!coordinator.IsBakalContext(context, requestedRaidType, includePreBakalLobby: includePreBakalLobby))
             {
                 if (inner is not null)
                     return await inner.HandleAsync(packet, context, token);

@@ -121,7 +121,6 @@ public static class LocalSpecialChannelRules
     public static bool Eligible(LocalSpecialChannel channel,LocalCharacter character,bool relaxedClient110=false)
     {
         if(!character.Gameplay.Initialized||LocalTutorialRules.Pending(character))return false;
-        if(IsClient110(channel.Id)||relaxedClient110)return character.Level>=1;
         return character.Level>=channel.MinimumLevel
             &&(channel.RequiredQuest==0||character.Gameplay.Quests.Cleared.GetValueOrDefault(channel.RequiredQuest)!=0);
     }
@@ -173,14 +172,17 @@ public static class LocalSpecialChannelRules
         if(!Ready(account,channel,routes))return Outcome(LocalEntryStatus.InvalidPhase,account);
         var origin=channel.Position!;
         var definition=Find(channel.SpecialChannelId)!;
-        bool allowClient110TargetNpc=IsClient110(channel.SpecialChannelId)&&change.TargetNpcId!=0;
-        if(change.NativeNpc||change.TransitionKind!=0||change.TargetNpcId!=0&&!allowClient110TargetNpc||change.Town!=origin.Town
+        bool isClient110=IsClient110(channel.SpecialChannelId);
+        bool allowClient110TargetNpc=isClient110&&change.TargetNpcId!=0;
+        bool allowedKind=change.TransitionKind==0||(isClient110&&change.TransitionKind==5);
+        if(change.NativeNpc||!allowedKind||change.TargetNpcId!=0&&!allowClient110TargetNpc||change.Town!=origin.Town
             ||!definition.AllowsArea(change.Area))
             return Outcome(LocalEntryStatus.Invalid,account);
         var target=new LocalTownPoint(origin.Town,change.Area,change.X,change.Y,change.Direction);
+        bool unsetPrevious=change.PreviousTown==uint.MaxValue||change.PreviousArea==byte.MaxValue;
         bool replay=channel.LastTransition is {} prior&&prior.CharacterId==account.Selected!.Id
-            &&prior.To==target&&origin==target&&prior.From.Town==change.PreviousTown&&prior.From.Area==change.PreviousArea;
-        if(!replay&&(change.PreviousTown!=origin.Town||change.PreviousArea!=origin.Area)
+            &&prior.To==target&&origin==target&&(unsetPrevious||prior.From.Town==change.PreviousTown&&prior.From.Area==change.PreviousArea);
+        if(!replay&&!unsetPrevious&&(change.PreviousTown!=origin.Town||change.PreviousArea!=origin.Area)
             ||(routes?.AllowsTransition(account.Selected!,replay?channel.LastTransition!.From:origin,target)!=true
                 &&!IsClient110(channel.SpecialChannelId)&&!channel.RelaxedClient110Admission))
             return Outcome(LocalEntryStatus.Invalid,account);

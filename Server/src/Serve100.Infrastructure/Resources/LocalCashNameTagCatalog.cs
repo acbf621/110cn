@@ -26,17 +26,17 @@ public sealed class LocalCashNameTagCatalog : ILocalCashNameTagCatalog
         PrepareCore(resources.Text("etc/(r)cerashop.etc"),id=>
         {
             string path=resources.Resolve("equipment",id);return(resources.Text(path),resources.Hash(path));
-        },resources.Text("etc/chn_coupon.etc"),resources.Text("etc/chn_cerashop_multibonus.etc"));
+        },resources.Text("etc/chn_coupon.etc"),resources.Text("etc/chn_cerashop_multibonus.etc"),resources.BudgetPolicy.IsClient110);
         return _offers.Count;
     }
     public static LocalCashNameTagCatalog Parse(string cerashop,
-        IReadOnlyDictionary<uint,(string Definition,string Hash)> equipment,string coupons="",string bonuses="")
+        IReadOnlyDictionary<uint,(string Definition,string Hash)> equipment,string coupons="",string bonuses="",bool isClient110=false)
     {
         var result=new LocalCashNameTagCatalog();
         result.PrepareCore(cerashop,id=>equipment.TryGetValue(id,out var source)?source:
-            throw new InvalidDataException("Name tag template is absent"),coupons,bonuses);return result;
+            throw new InvalidDataException("Name tag template is absent"),coupons,bonuses,isClient110);return result;
     }
-    private void PrepareCore(string cerashop,Func<uint,(string Definition,string Hash)> read,string coupons,string bonuses)
+    private void PrepareCore(string cerashop,Func<uint,(string Definition,string Hash)> read,string coupons,string bonuses,bool isClient110=false)
     {
         var restrictions=CommerceResourceTexts.Numbers(CommerceResourceTexts.Block(cerashop,"buy restrict item"));
         var discounts=CommerceResourceTexts.Numbers(CommerceResourceTexts.Block(cerashop,"discount list"));
@@ -64,7 +64,7 @@ public sealed class LocalCashNameTagCatalog : ILocalCashNameTagCatalog
                 ||days is not (7 or 30)||cera is 0 or >int.MaxValue||unsupported.Contains(commodity)||pointItems.Contains(id))continue;
             if(!templates.TryGetValue(id,out var template))
             {
-                try{var source=read(id);template=ParseTemplate(id,source.Definition,source.Hash);}
+                try{var source=read(id);template=ParseTemplate(id,source.Definition,source.Hash,isClient110);}
                 catch(InvalidDataException){template=null;}
                 templates.Add(id,template);
             }
@@ -76,7 +76,7 @@ public sealed class LocalCashNameTagCatalog : ILocalCashNameTagCatalog
     private static uint Unsigned(string value)=>uint.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out uint result)?result:
         throw new InvalidDataException("Name tag unsigned value exceeds its native range");
 
-    public static LocalNameTagTemplate ParseTemplate(uint id,string text,string hash)
+    public static LocalNameTagTemplate ParseTemplate(uint id,string text,string hash,bool isClient110=false)
     {
         var script=new GiftResourceScript(text);var fields=script.Fields;
         if(fields.Count==0||!string.IsNullOrWhiteSpace(text.Replace("\r","")[..fields[0].Start]))
@@ -86,14 +86,16 @@ public sealed class LocalCashNameTagCatalog : ILocalCashNameTagCatalog
             "name tag bar height rate","name tag bar alpha"];
         string[] blocks=["usable job","name tag img","name tag offset","name tag bar offset","impossible equip module"];
         var allowed=scalar.Concat(blocks).Concat(blocks.Select(x=>"/"+x)).ToHashSet(StringComparer.Ordinal);
-        if(fields.Any(f=>!allowed.Contains(f.Name)))throw new InvalidDataException("Name tag contains an unsupported resource field");
+        if(!isClient110 && fields.Any(f=>!allowed.Contains(f.Name)))throw new InvalidDataException("Name tag contains an unsupported resource field");
         foreach(string name in scalar.Concat(blocks))
         {
             int count=fields.Count(f=>f.Name==name);
-            if(count>1||count==0&&name is not ("name2" or "flavor text"))throw new InvalidDataException("Name tag resource field is absent or ambiguous: "+name);
+            bool optional=name is "name2" or "flavor text" || (isClient110 && name is "move wav" or "physical attack" or "physical defense" or "magical attack" or "magical defense" or "attack speed" or "cast speed" or "move speed" or "name tag bar height rate" or "name tag bar alpha" or "impossible equip module");
+            if(count>1||count==0&&!optional)throw new InvalidDataException("Name tag resource field is absent or ambiguous: "+name);
         }
         foreach(string name in blocks)
         {
+            if(isClient110 && name=="impossible equip module" && !fields.Any(f=>f.Name==name))continue;
             int index=fields.ToList().FindIndex(f=>f.Name==name);
             if(index<0||index+1>=fields.Count||fields[index+1].Name!="/"+name||fields[index+1].Value.Length!=0
                 ||fields.Count(f=>f.Name=="/"+name)!=1)throw new InvalidDataException("Name tag block is incomplete: "+name);
@@ -111,10 +113,13 @@ public sealed class LocalCashNameTagCatalog : ILocalCashNameTagCatalog
         if(attachType is not ("`[sealing]`" or "`[trade]`"))
             throw new InvalidDataException("Name tag resource policy is unsupported: attach type");
         Exact("usable job","`[all]`");
-        Exact("minimum level","1");Exact("rarity","2");Exact("weight","0");Exact("sub type","0");Exact("move wav","`NAME_TOUCH`");
-        foreach(string name in new[]{"physical attack","physical defense","magical attack","magical defense"})Exact(name,"3");
-        foreach(string name in new[]{"attack speed","cast speed","move speed"})Exact(name,"10");
-        Exact("impossible equip module","`[pvp type]` `[pvp]` `[fair pvp]`");Exact("name tag bar height rate","1");
+        if(!isClient110)
+        {
+            Exact("minimum level","1");Exact("rarity","2");Exact("weight","0");Exact("sub type","0");Exact("move wav","`NAME_TOUCH`");
+            foreach(string name in new[]{"physical attack","physical defense","magical attack","magical defense"})Exact(name,"3");
+            foreach(string name in new[]{"attack speed","cast speed","move speed"})Exact(name,"10");
+            Exact("impossible equip module","`[pvp type]` `[pvp]` `[fair pvp]`");Exact("name tag bar height rate","1");
+        }
         var icon=Regex.Match(Field("icon"),@"^`([^`]+)`\s+(\d+)$",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));
         if(!icon.Success||Unsigned(icon.Groups[2].Value)>int.MaxValue)throw new InvalidDataException("Name tag icon is malformed");
         var image=Regex.Match(Field("name tag img"),@"^`([^`]+)`\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)$",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));

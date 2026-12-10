@@ -41,7 +41,7 @@ public static class LocalRandomBoxRules
                 ??throw new InvalidDataException("Random-box source or key slot is empty");
             var character=account.Selected!;
             if(!LocalItemRules.SameBoxSourceTemplate(row.Template,template)||row.Count<request.Count
-                ||!LocalItemRules.OrdinaryNew(row)||row.Attributes.Locked
+                ||!LocalItemRules.OrdinaryUsable(row)||row.Attributes.Locked
                 ||row.Attributes.ExpiresAt is {} end&&end<=now.ToUnixTimeSeconds()
                 ||!LocalItemQuickSlots.OpenInventory(row,before)
                 ||character.Level<template.MinimumLevel

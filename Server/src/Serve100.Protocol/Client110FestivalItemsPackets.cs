@@ -186,7 +186,9 @@ public static class Client110FestivalItemsPackets
         776, 640, 641, 621, 2636, 2449, 414, 462, 482, 642, 2535, 2548,
         181, 281, 282, 2505, 2506, 2631, 2519,
         2626, 2705,
-        2691, 2692
+        2691, 2692,
+        826, // Unknown Forest NPCs declare [default npc visible]0 / [open visible event]826.
+        2514 // Weekly dungeon SeriaRoom cat NPC 400001083 declares [open visible event]2514 (Quest 8709).
     ];
 
     public const int UpgradeAcceptedBaseBytes = 37;       // 27B + 10B visualEffect (0x3fa3b13..34)
@@ -859,7 +861,7 @@ public static class Client110FestivalItemsPackets
     public static byte[] AvatarBag188(IReadOnlyList<LocalSpecialItemView> items, ushort expansion = 0)
     {
         ArgumentNullException.ThrowIfNull(items);
-        if (expansion > 360 || expansion % 8 != 0 || items.Count > 120 + expansion
+        if (expansion > 520 || expansion % 8 != 0 || items.Count > 120 + expansion
             || items.Any(r => r is null || r.Slot >= 120 + expansion || r.Avatar is null || r.Pet is not null)
             || items.Select(r => r.Slot).Distinct().Count() != items.Count)
             throw new ProtocolException("110CN 188B avatar bag rows are invalid");

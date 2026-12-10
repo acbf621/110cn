@@ -301,6 +301,42 @@ public static partial class Client110AdvancedAndNoblesseTests
         Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(p2Notice.Body.AsSpan(0, 4)));
         Check.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(p2Notice.Body.AsSpan(4, 4)));
 
+        // 3g-2. 机械七战神 1 阶段 (400001561) 正常击杀 Boss 通关 -> 抑制普通 N31 / 再挑战、瞬间广播 N2181(phase=0, state=3)
+        // 并由过场结束 C1645(1) 关电影窗 N1660 + 退回城镇（含共享队伍已解散兜底）+ 推 N2181(phase=1, state=2)
+        Check.True(Client110DungeonModule.SuppressDungeonClearNoticeN31(Client110AdvancedDungeonModule.MeisterPhase1DungeonId),
+            "Meister P1 (400001561) must suppress ordinary N31 to avoid Delilah/ordinary result UI lock");
+        Check.True(Client110AdvancedClearCards.SupportsReturnToTownOnlyRechallenge(Client110AdvancedDungeonModule.MeisterPhase1DungeonId),
+            "Meister P1 (400001561) must disallow ordinary rechallenge");
+        await h.SendAsync(1735, []);
+        outbound.Clear();
+        await h.SendAsync(1986, []);
+        currentTime = currentTime.AddSeconds(45);
+        await session.SubmitAsync(new SeedStateCommand(new LocalDungeonState(session.Id, 1, 1001, LocalDungeonPhase.Ready, 323, [Client110AdvancedDungeonModule.MeisterPhase1DungeonId])
+        {
+            Definition = meisterP1Def,
+            Room = meisterP1Room,
+            DungeonCleared = true,
+            SharedPartyGeneration = Guid.NewGuid()
+        }));
+        outbound.Clear();
+        await h.SendAsync(39, []);
+        var p1ClearN2181 = outbound.Single(p => p.Class == 0 && p.Opcode == 2181);
+        Check.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(p1ClearN2181.Body.AsSpan(0, 4)));
+        Check.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(p1ClearN2181.Body.AsSpan(4, 4)));
+        Check.Equal(1755u, BinaryPrimitives.ReadUInt32LittleEndian(p1ClearN2181.Body.AsSpan(12, 4)));
+        Check.Equal(45u, BinaryPrimitives.ReadUInt32LittleEndian(p1ClearN2181.Body.AsSpan(16, 4)));
+        outbound.Clear();
+        await h.SendAsync(117, []);
+        Check.Equal(0, outbound.Count(p => p.Class == 0 && p.Opcode == 2181));
+        // C1645(1) 在共享句柄返回 null（队伍已解散）时自动兜底 ReturnMeisterPhase1MembersToTownAsync 并切换二阶段
+        outbound.Clear();
+        await h.SendAsync(1645, [1]);
+        Check.True(outbound.Any(p => p.Class == 0 && p.Opcode == Client110LegionPreBakalPackets.PartyMovieSkipNoticeOpcode && p.Body.Length == 0),
+            "Meister P1 clear C1645(1) must emit 0B N1660");
+        var p1ClearToP2 = outbound.Last(p => p.Class == 0 && p.Opcode == 2181);
+        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(p1ClearToP2.Body.AsSpan(0, 4)));
+        Check.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(p1ClearToP2.Body.AsSpan(4, 4)));
+
         // 3h. 其余高级本（白云溪谷 / 索利达里斯 / 暮色 / 机械七战神 2 阶段）过场跳过 C1645(1) 均统一回 N1660(0B)
         foreach (uint advDgnId in new[]
         {

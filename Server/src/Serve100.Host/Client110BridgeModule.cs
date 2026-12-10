@@ -11,7 +11,7 @@ public static class Client110BridgeModule
 {
     internal static readonly ushort[] ObservedNoReplyOpcodes =
     [
-        209, 283, 284, 316, 469, 470, 495, 782, 822, 863, 1289, 1462, 1465, 1786, 1837, 1838, 1839, 1840,
+        209, 283, 284, 316, 469, 470, 495, 782, 783, 822, 863, 1289, 1462, 1465, 1718, 1786, 1837, 1838, 1839, 1840,
         1952, 2040, 2059, 2068, 2077, 2114, 2154, 2155, 2159, 2161
     ];
 
@@ -44,6 +44,9 @@ public static class Client110BridgeModule
         yield return Route(Client110PreferencePackets.DungeonAndLifeTutorialOpcode, new DungeonAndLifeTutorialHandler());
         // 110CN pet satiety sync/depletion report (C101, 2B, one-way) -> synchronizes satiety clock and publishes 10B N103.
         yield return Route(101, new PetSatietySyncHandler());
+        // 110CN event 0xa64 (2660) ReturnSystem CN mission report (C2055, 13B stack header + 3xI32 = 25B, DNF.exe 0xcd18c0/0xccf9a0)
+        // -> replies 9B ACK2055([1], U32(op), U32(missionIndex)) so the client clears its in-flight mission lock byte[entry+4].
+        yield return Route(2055, new ReturnSystemChnMissionHandler());
         foreach (ushort op in ObservedNoReplyOpcodes)
         {
             if (!includeBakalCombatReport && op == Client110BakalRaidPackets.CombatReportRequestOpcode)
@@ -208,6 +211,32 @@ public static class Client110BridgeModule
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, packet.Opcode, packet.Sequence, replyBody), token);
             await context.RecordResultAsync(outcome, $"opcode={packet.Opcode}; len={packet.Body.Length}");
             return new(outcome, $"opcode={packet.Opcode}");
+        }
+    }
+
+    private sealed class ReturnSystemChnMissionHandler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            byte[] body = packet.Body;
+            if (body.Length < 25 || body.Length > 32 || (body.Length > 25 && body.AsSpan(25).IndexOfAnyExcept((byte)0) >= 0))
+            {
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, 2055, packet.Sequence, [0, 1, 0]), token);
+                await context.RecordResultAsync("Client110ReturnChnMissionRejected", $"len={body.Length}");
+                return new("Client110ReturnChnMissionRejected", $"len={body.Length}");
+            }
+
+            uint op = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(13, 4));
+            uint missionIndex = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(17, 4));
+            uint count = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(21, 4));
+            byte[] ack = new byte[9];
+            ack[0] = 1;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ack.AsSpan(1, 4), op);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(ack.AsSpan(5, 4), missionIndex);
+            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, 2055, packet.Sequence, ack), token);
+            string detail = $"op={op}; mission={missionIndex}; count={count}";
+            await context.RecordResultAsync("Client110ReturnChnMissionAcknowledged", detail);
+            return new("Client110ReturnChnMissionAcknowledged", detail);
         }
     }
 

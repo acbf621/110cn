@@ -71,6 +71,7 @@ public static partial class Client110MallGiftModule
             var command = new LocalCashBuyCommand(packet.Sequence, cash.Select(row => row.Commodity).ToImmutableArray())
             {
                 AllowAnyDeathRevivalCoinSku = true,
+                AllowLivingDungeonPurchase = effectiveContext.Client110Bridge,
                 Selections = cash.Select(row => new LocalCashBuySelection(row.Commodity, row.AvatarFlag, row.AbilityId, row.PurchaseModel)
                 {
                     CouponTemplate = row.CouponTemplate,
@@ -189,6 +190,8 @@ public static partial class Client110MallGiftModule
             await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(effectiveContext, packet.Sequence, beforeAssets, assets, token);
             if (outcome.RefreshPersonalCargo && assets.PersonalCargoCapacity > 0)
                 await SendNoticeAsync(effectiveContext, Client110EntryPackets.CargoNoticeOpcode, packet.Sequence, CargoPacket110(assets, 2), token);
+            if (outcome.RefreshExtendedPersonalCargo && assets.ExtendedPersonalCargoCapacity > 0)
+                await SendNoticeAsync(effectiveContext, Client110EntryPackets.CargoNoticeOpcode, packet.Sequence, CargoPacket110(assets, LocalItemRules.ExtendedPersonalCargoLocation), token);
             if (outcome.RefreshAccountCargo && assets.AccountCargoCapacity > 0)
                 await SendNoticeAsync(effectiveContext, Client110EntryPackets.CargoNoticeOpcode, packet.Sequence, CargoPacket110(assets, 12), token);
 

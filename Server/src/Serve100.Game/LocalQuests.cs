@@ -201,7 +201,8 @@ public static partial class LocalQuestsRules
         }
         if(c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)!=0)return c;
         if(AcceptanceIssue(c,q,catalog) is {} issue)throw new InvalidDataException(issue);
-        if(c.Gameplay.Quests.Active.Count>=20)throw new InvalidDataException("Active quest capacity is full");
+        if(!IsGrowthGuide(q)&&c.Gameplay.Quests.Active.Keys.Count(id=>!IsGrowthGuide(catalog.Get(id)))>=20)
+            throw new InvalidDataException("Active quest capacity is full");
         var active=InitialActive(q,acceptedAt);
         var accepted=c with {Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with {Active=c.Gameplay.Quests.Active.Add(q.Id,active)}}};
         return advanceTownRange?LocalQuestTownRange.Advance(c,accepted,[q],towns):accepted;
@@ -218,6 +219,45 @@ public static partial class LocalQuestsRules
     /// 普通升级、登录和每日刷新不能授予这些剧情完成事实。
     /// </summary>
     public static readonly ImmutableArray<ushort> Client110Level100PrerequisiteQuests=[12167,12301,12422];
+    public const int MaximumOrdinaryActive = 20;
+    public const int MaximumActiveWithGrowthGuide = 512;
+
+    public static bool IsGrowthGuide(LocalQuestDefinition? q)
+        =>q is {Client110Verified:true,Grade:"110lv growth guide"};
+
+    public static int CountOrdinaryActive(LocalCharacter c,ILocalQuestCatalog catalog)
+        =>c.Gameplay.Quests.Active.Keys.Count(id=>!IsGrowthGuide(catalog.Get(id)));
+
+    public static bool NeedsGrowthGuideSync(LocalCharacter c,ILocalQuestCatalog catalog)
+    {
+        if(!catalog.TolerateCrossVersionActive||!c.Gameplay.Initialized||c.Level<110)return false;
+        var state=c.Gameplay.Quests;
+        foreach(var q in catalog.ManualCandidates)
+        {
+            if(!IsGrowthGuide(q)||q.UnsupportedReason is not null||q.HasUnsupportedEligibility)continue;
+            if(state.Cleared.GetValueOrDefault(q.Id)!=0||state.Active.ContainsKey(q.Id))continue;
+            if(AcceptanceIssue(c,q,catalog) is null)return true;
+        }
+        return false;
+    }
+
+    public static LocalCharacter SyncGrowthGuideActive(LocalCharacter c,ILocalQuestCatalog catalog)
+    {
+        if(!catalog.TolerateCrossVersionActive||!c.Gameplay.Initialized||c.Level<110)return c;
+        var state=c.Gameplay.Quests;
+        var active=state.Active;
+        foreach(var q in catalog.ManualCandidates)
+        {
+            if(!IsGrowthGuide(q)||q.UnsupportedReason is not null||q.HasUnsupportedEligibility)continue;
+            if(state.Cleared.GetValueOrDefault(q.Id)!=0||active.ContainsKey(q.Id))continue;
+            if(AcceptanceIssue(c,q,catalog) is not null)continue;
+            try{active=active.Add(q.Id,InitialActive(q));}
+            catch(InvalidDataException){/* Skip any malformed objective without breaking town entry. */}
+        }
+        return ReferenceEquals(active,state.Active)?c
+            :c with {Gameplay=c.Gameplay with {Quests=state with {Active=active}}};
+    }
+
     public static bool NeedsCrossVersionRebind(LocalCharacter c,ILocalQuestCatalog catalog)
         =>catalog.TolerateCrossVersionActive&&c.Gameplay.Initialized&&!c.Gameplay.Quests.Active.IsEmpty
             &&c.Gameplay.Quests.Active.Any(pair=>catalog.Get(pair.Key) is {UnsupportedReason:null,HasUnsupportedEligibility:false} q
@@ -281,7 +321,9 @@ public static partial class LocalQuestsRules
     public static LocalCharacter Abandon(LocalCharacter c,ushort id,ILocalQuestCatalog catalog)
     {
         if(!c.Gameplay.Quests.Active.ContainsKey(id))throw new InvalidDataException("Quest is not active");
-        if(catalog.Get(id) is not {CanAbandon:true})throw new InvalidDataException("PVF quest cannot be abandoned");
+        var quest=catalog.Get(id);
+        if(quest is not {CanAbandon:true})throw new InvalidDataException("PVF quest cannot be abandoned");
+        if(IsGrowthGuide(quest))throw new InvalidDataException("Growth guide quest cannot be abandoned");
         if(c.Gameplay.Quests.Active.Keys.Any(k=>catalog.Get(k)?.Parent==id))throw new InvalidDataException("Abandon active child quests first");
         return c with {Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with {Active=c.Gameplay.Quests.Active.Remove(id)}}};
     }
@@ -1515,6 +1557,7 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
                 if(quests.TolerateCrossVersionActive)
                 {
                     character=LocalQuestsRules.RebindCrossVersionActive(character,quests);
+                    character=LocalQuestsRules.SyncGrowthGuideActive(character,quests);
                 }
                 if(refresh.CheckRaid&&character.Gameplay.Quests.Active.ContainsKey(8746)&&quests.Get(8746) is {Kind:LocalQuestKind.RaidPhaseClear} raidQuest)
                     character=await LocalSirocoQuestRules.Refresh(store,account,character,raidQuest,token);

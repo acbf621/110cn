@@ -16,13 +16,19 @@ internal static partial class WeiyangCompassBoxTests
         yield return ("Weiyang graded range and multiple compass boxes freeze every result and source debit",Grades);
         yield return ("Weiyang multiple compass box commits distinct identities and replays without a second draw",MultipleExecutor);
         yield return ("Weiyang universal compass box supports 110CN Archer (Job 16)",ArcherJob16CanOpenUniversalCompassBox);
+        yield return ("Weiyang compass box allows traded account-bound source and rejects forged trade state",TradedCompassBoxCanOpenAndRejectsForgedTradeState);
     }
     private sealed class Catalog:ILocalWeiyangCompassBoxCatalog,ILocalWeiyangDungeonCatalog,ILocalWeiyangAssetCatalog
     {
-        public uint BoxId=490015913;public int DrawCount=1,PoolCount=1;public byte FirstFloor=1,LastFloor=1;public bool AfterFirstTrade;
+        public uint BoxId=490015913;public int DrawCount=1,PoolCount=1;public byte FirstFloor=1,LastFloor=1;public bool AfterFirstTrade,BoxAccountAfterFirstTrade;
         public string Hash=>new('A',64);
         private static LocalWeiyangDungeonSource Source=>new("synthetic.etc",new('A',64));
-        public LocalItemTemplate Box=>new(BoxId,LocalItemKind.Stackable,65,120,ushort.MaxValue,1000,0,1,ushort.MaxValue,Hash){PvfGiftItem=true,WeaponQualification=LocalWeaponQualification.None};
+        public LocalItemTemplate Box=>new(BoxId,LocalItemKind.Stackable,65,120,ushort.MaxValue,1000,0,1,ushort.MaxValue,Hash)
+        {
+            PvfGiftItem=true,WeaponQualification=LocalWeaponQualification.None,
+            AccountAfterFirstTrade=BoxAccountAfterFirstTrade,
+            TradePolicy=BoxAccountAfterFirstTrade?new(1,true,Hash):null
+        };
         public LocalWeiyangCompassBoxDefinition? GetBox(uint id)=>id==Box.TemplateId?new("synthetic.stk",Hash,new(Box,-1,[]){RandomUse=true,
             RandomPools=Enumerable.Range(0,PoolCount).Select(_=>new LocalGiftBoxRandomPool(DrawCount,
                 [new(1,new(101,1,Get(101)){AttachType=AfterFirstTrade?(byte)8:(byte)5}),new(3,new(102,1,Get(102)){AttachType=AfterFirstTrade?(byte)8:(byte)5})])).ToImmutableArray()}):null;
@@ -156,6 +162,32 @@ internal static partial class WeiyangCompassBoxTests
         Check.Equal((ushort)0,plan.ResultSlot);
         Check.Equal((byte)5,output.Attributes.WeiyangCompass!.First);
         LocalWeiyangCompassBoxRules.Validate(f.Account,f.Assets,plan,f.Catalog,f.Catalog,f.Catalog);
+        return Task.CompletedTask;
+    }
+    private static Task TradedCompassBoxCanOpenAndRejectsForgedTradeState()
+    {
+        var f=new Fixture(box:490711292);
+        f.Catalog.BoxAccountAfterFirstTrade=true;
+        var tradedBox=f.Assets.Items[0] with
+        {
+            Template=f.Catalog.Box,
+            Attributes=f.Assets.Items[0].Attributes with {TradeState=new(1,1,true,f.Catalog.Hash)}
+        };
+        Check.False(LocalItemRules.OrdinaryNew(tradedBox));
+        Check.True(LocalItemRules.OrdinaryUsable(tradedBox));
+        f.Assets=f.Assets with {Items=[tradedBox]};
+        var plan=f.Plan();
+        Check.Equal(101u,plan.Recipe.Compass.TemplateId);
+        Check.Equal(1u,plan.Assets.Items.Single(r=>r.Location==0).Count);
+        LocalWeiyangCompassBoxRules.Validate(f.Account,f.Assets,plan,f.Catalog,f.Catalog,f.Catalog);
+
+        var overLimit=f.Assets with {Items=[tradedBox with {Attributes=tradedBox.Attributes with {TradeState=new(2,1,true,f.Catalog.Hash)}}]};
+        Check.False(LocalItemRules.OrdinaryUsable(overLimit.Items[0]));
+        Check.Throws<InvalidDataException>(()=>LocalWeiyangCompassBoxRules.Generate(f.Account,overLimit,f.Command(),f.Catalog,f.Catalog,f.At,_=>0));
+
+        var forgedHash=f.Assets with {Items=[tradedBox with {Attributes=tradedBox.Attributes with {TradeState=new(1,1,true,new('B',64))}}]};
+        Check.False(LocalItemRules.OrdinaryUsable(forgedHash.Items[0]));
+        Check.Throws<InvalidDataException>(()=>LocalWeiyangCompassBoxRules.Generate(f.Account,forgedHash,f.Command(),f.Catalog,f.Catalog,f.At,_=>0));
         return Task.CompletedTask;
     }
 }

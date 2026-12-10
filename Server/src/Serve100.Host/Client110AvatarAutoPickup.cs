@@ -172,11 +172,9 @@ internal static class Client110AvatarAutoPickup
 
         var coordinator = PartyCoordinator;
         var cohort = coordinator?.ForSession(context.Session.Id);
-        var lockSession = cohort?.Roster.Members
-            .FirstOrDefault(m => m.Identity.Session.Id == cohort.Roster.Leader)?.Identity.Session
-            ?? context.Session;
-
-        var gate = LocalSessionProjectionGate.For(lockSession);
+        var gate = cohort is not null
+            ? LocalSessionProjectionGate.ForParty(cohort.Roster.Generation)
+            : LocalSessionProjectionGate.For(context.Session);
         await gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {

@@ -10,6 +10,12 @@ public sealed record LocalCoinRevivalCommand(ushort Target) : SessionCommand
 {
     /// <summary>巴卡尔攻坚战副本内允许倒地超过 10 秒后继续消耗小队复活币复活，不影响 100 级与普通副本默认 10 秒窗口。</summary>
     public bool AllowExpiredWindow { get; init; }
+    public bool IsPeerAssist { get; init; }
+    public bool PeerSponsorDebitOnly { get; init; }
+    public bool PeerSponsoredTarget { get; init; }
+    public ushort SponsorTargetActor { get; init; }
+    public uint SponsoredDeathCycle { get; init; }
+    public string? SponsoredDeathInput { get; init; }
 }
 public sealed record LocalPhaseRevivalCommand(ushort Target) : SessionCommand;
 public sealed record LocalDungeonReturnCommand(bool Expired=false) : SessionCommand;
@@ -53,6 +59,7 @@ public sealed record LocalRevivalOutcome(LocalRevivalStatus Result,LocalAccountS
     public LocalTownRecovery? Recovery { get; init; }
     public bool CancelledSelector { get; init; }
     public bool BlessedRevival {get;init;}
+    public ushort SponsorTargetActor {get;init;}
     public bool CoinRevivalProhibited {get;init;}
     public LocalRevivalAllowance? SharedCoinAllowance {get;init;}
     public LocalRevivalAllowance? PersonalCoinAllowance {get;init;}
@@ -141,13 +148,17 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
             assets=await store.ReadAssetsAsync(account,assets,token);
             var restoredProg=LocalRevivalRules.RestoreTownVitals(currentChar.Gameplay.Progression,currentChar.Stats);
             var nextChar=currentChar with {State=0,Gameplay=currentChar.Gameplay with {Progression=restoredProg,AlchemistBlessing=null}};
-            var preparedRestore=await store.PrepareGameplayChangeAsync(account,assets,nextChar,assets,token);
+            IPreparedLocalAssetsWrite preparedRestore;
+            try{preparedRestore=await store.PrepareGameplayChangeAsync(account,assets,nextChar,assets,token);}
+            catch(LocalEntryPersistenceException){return Result(LocalRevivalStatus.Rejected,"Town vitals preparation rolled back");}
+            catch(InvalidDataException error){return Result(LocalRevivalStatus.Rejected,error.Message);}
             try
             {
                 LocalPreparedGameplayProof.Validate(preparedRestore,account,assets,nextChar,assets);
                 return new("LocalRevival",Prepared:new Prepared(preparedRestore,LocalDungeonState.Empty,LocalRevivalStatus.Revived,
                     null,account,assets,run,true));
             }
+            catch(InvalidDataException error){preparedRestore.Dispose();return Result(LocalRevivalStatus.Rejected,error.Message);}
             catch{preparedRestore.Dispose();throw;}
         }
         if(command is LocalDungeonSelectionReturnCommand)
@@ -177,7 +188,10 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
             assets=await store.ReadAssetsAsync(account,assets,token);
             var selected=account.Selected!;
             var next=selected with {State=0};
-            var cancelled=await store.PrepareGameplayChangeAsync(account,assets,next,assets,token);
+            IPreparedLocalAssetsWrite cancelled;
+            try{cancelled=await store.PrepareGameplayChangeAsync(account,assets,next,assets,token);}
+            catch(LocalEntryPersistenceException){return Result(LocalRevivalStatus.Rejected,"Selector cancel preparation rolled back");}
+            catch(InvalidDataException error){return Result(LocalRevivalStatus.Rejected,error.Message);}
             // A selector has no run identity. This token identifies only its
             // pending native scene teardown and cannot qualify dungeon events.
             var recovery=new LocalTownRecovery(account.OwnerGuid,account.Epoch,selected.Id,Guid.NewGuid())
@@ -188,6 +202,7 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
                 return new("LocalRevival",Prepared:new Prepared(cancelled,LocalDungeonState.Empty,LocalRevivalStatus.Returned,
                     recovery,account,assets,run,true));
             }
+            catch(InvalidDataException error){cancelled.Dispose();return Result(LocalRevivalStatus.Rejected,error.Message);}
             catch{cancelled.Dispose();throw;}
         }
         bool oculusLoadingRetreat=command is LocalDungeonReturnCommand&&run.Current(account)&&LocalRevivalRules.OculusLoadingRetreat(run);
@@ -242,7 +257,7 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
         if(!character.Gameplay.Initialized)return Result(LocalRevivalStatus.Rejected,"Gameplay profile is not initialized");
         var progression=character.Gameplay.Progression;
         LocalRevivalStatus status;LocalDungeonState nextRun;LocalAssetsSnapshot nextAssets=assets;
-        bool blessedRevival=false;
+        bool blessedRevival=false;ushort sponsorTargetActor=0;
         switch(command)
         {
             case LocalPlayerDeathCommand death:
@@ -263,9 +278,29 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
                 progression=progression with {Hp=0};status=LocalRevivalStatus.Dead;break;
             case LocalCoinRevivalCommand revive when run.Definition?.Abaddon!=true:
                 if(LocalRubyCurse.Supported(run.Definition!.Id))return Result(LocalRevivalStatus.Rejected,"Ruby PVF prohibits coin revival");
+                if(revive.PeerSponsorDebitOnly)
+                {
+                    if(assets.Coin<=0)return Result(LocalRevivalStatus.Rejected,"No revival coin");
+                    if(run.WeiyangEntry is not null&&(LocalWeiyangRevivalRules.PersonalLimit(run) is not null||LocalWeiyangRevivalRules.SharedLimit(run) is not null))
+                        return Result(LocalRevivalStatus.Rejected,"Weiyang revival coin limit does not support peer sponsorship");
+                    nextAssets=LocalAssetMutations.PlanChange(account,assets,[],[],new(Coin:-1),
+                        new($"revive-assist:{run.RunId:N}:{revive.SponsorTargetActor}:{revive.SponsoredDeathCycle}",revive.SponsoredDeathInput??"","coin:-1;assist"));
+                    nextRun=run;status=LocalRevivalStatus.Revived;sponsorTargetActor=revive.SponsorTargetActor;break;
+                }
                 if(revive.Target!=character.Id)return Result(LocalRevivalStatus.Rejected,"Revival target is not the current player");
                 if(run.Death is null)return Result(run.LastRevived?LocalRevivalStatus.Replay:LocalRevivalStatus.Rejected,"Player is not dead");
-                if(!revive.AllowExpiredWindow && LocalRevivalRules.Due(run,now,Stopwatch.Frequency))goto default;
+                if(!revive.AllowExpiredWindow && LocalRevivalRules.Due(run,now,Stopwatch.Frequency))
+                {
+                    if(revive.PeerSponsoredTarget)return Result(LocalRevivalStatus.Rejected,"This member's revival window expired");
+                    goto default;
+                }
+                if(revive.PeerSponsoredTarget)
+                {
+                    nextAssets=LocalAssetMutations.PlanChange(account,assets,[],[],new(),
+                        new($"revive-assisted:{run.RunId:N}:{run.DeathCycle}",run.Death.Input,"coin:0;hp/mp:maximum"));
+                    progression=progression with {Hp=checked((uint)character.Stats.Get("hp_max")),Mp=checked((uint)character.Stats.Get("mp_max"))};
+                    nextRun=run with {Death=null,LastRevived=true};status=LocalRevivalStatus.Revived;break;
+                }
                 if(assets.Coin<=0)return Result(LocalRevivalStatus.Rejected,"No revival coin");
                 if(run.WeiyangEntry is not null)
                 {
@@ -302,7 +337,8 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
                     if(run.Death is null)return Result(run.LastRevived?LocalRevivalStatus.Replay:LocalRevivalStatus.Rejected,"Player is not dead");
                     if(!LocalRevivalRules.Due(run,now,Stopwatch.Frequency))return Result(LocalRevivalStatus.Rejected,"Abaddon automatic revival is not due");
                 }
-                LocalAbaddonRules.RequireEntry(assets,run);
+                try{LocalAbaddonRules.RequireEntry(assets,run);}
+                catch(InvalidDataException error){return Result(LocalRevivalStatus.Rejected,error.Message);}
                 nextAssets=LocalAssetMutations.PlanChange(account,assets,[],[],new(),new($"abaddon-revive:{run.RunId:N}:{run.DeathCycle}",
                     run.Death!.Input,"automatic;coin:0;hp/mp:maximum"));
                 progression=progression with {Hp=checked((uint)character.Stats.Get("hp_max")),Mp=checked((uint)character.Stats.Get("mp_max"))};
@@ -316,7 +352,7 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
         // Native N32 revival invokes maintenance event 1 (sub_3d0aa80(1), checking +0x1c);
         // dungeon return invokes maintenance event 2 (sub_3d0aa80(2), checking +0x1d).
         // Groups/items without the matching maintenance bit clear their cooldowns on client.
-        nextGameplay=status switch
+        nextGameplay=sponsorTargetActor!=0?nextGameplay:status switch
         {
             LocalRevivalStatus.Revived=>LocalPotionRules.ClearCooldownsOnRevival(nextGameplay),
             LocalRevivalStatus.Returned=>LocalPotionRules.ClearCooldownsOnDungeonReturn(nextGameplay),
@@ -325,7 +361,10 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
         var nextCharacter=character with {Revision=checked(character.Revision+1),State=status==LocalRevivalStatus.Returned?(byte)0:character.State,
             Gameplay=nextGameplay};
         nextCharacter=LocalDungeonCheckpoint.Capture(nextCharacter,nextRun);
-        var write=await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token);
+        IPreparedLocalAssetsWrite write;
+        try{write=await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token);}
+        catch(LocalEntryPersistenceException){return Result(LocalRevivalStatus.Rejected,"Revival preparation rolled back");}
+        catch(InvalidDataException error){return Result(LocalRevivalStatus.Rejected,error.Message);}
         var returnLobby=context.Snapshot.Get<LocalChannelState>() is {Kind:LocalChannelKind.SpecialLobby} retSpecial
             &&LocalSpecialChannelRules.IsClient110(retSpecial.SpecialChannelId)?retSpecial:null;
         var pending=status==LocalRevivalStatus.Returned?new LocalTownRecovery(account.OwnerGuid,account.Epoch,character.Id,run.RunId)
@@ -333,13 +372,15 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
                 RaidChannel=returnLobby?.SpecialChannelId??0}:null;
         var channel=pending?.WeiyangChannel==true&&context.Snapshot.Get<LocalChannelState>() is {Kind:LocalChannelKind.SpecialLobby,SpecialChannelId:69} lobby
             ?lobby with {PendingPlacement=true}:null;
-        try{LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);return new("LocalRevival",Prepared:new Prepared(write,nextRun,status,pending,account,assets,run,channel:channel,blessedRevival:blessedRevival));}catch{write.Dispose();throw;}
+        try{LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);return new("LocalRevival",Prepared:new Prepared(write,nextRun,status,pending,account,assets,run,channel:channel,blessedRevival:blessedRevival,sponsorTargetActor:sponsorTargetActor));}
+        catch(InvalidDataException error){write.Dispose();return Result(LocalRevivalStatus.Rejected,error.Message);}
+        catch{write.Dispose();throw;}
     }
     private sealed class Prepared(IPreparedLocalAssetsWrite write,LocalDungeonState run,LocalRevivalStatus status,LocalTownRecovery? recovery,
-        LocalAccountSnapshot before,LocalAssetsSnapshot assets,LocalDungeonState oldRun,bool cancelledSelector=false,LocalChannelState? channel=null,bool blessedRevival=false) : IPreparedCommandEffect
+        LocalAccountSnapshot before,LocalAssetsSnapshot assets,LocalDungeonState oldRun,bool cancelledSelector=false,LocalChannelState? channel=null,bool blessedRevival=false,ushort sponsorTargetActor=0) : IPreparedCommandEffect
     {
         public CommandEffect Success { get; }=new("LocalRevival",new LocalRevivalOutcome(status,write.ProposedAccount,write.ProposedAssets,run,true)
-            {BeforeAssets=assets,Recovery=recovery,CancelledSelector=cancelledSelector,Channel=channel,BlessedRevival=blessedRevival,
+            {BeforeAssets=assets,Recovery=recovery,CancelledSelector=cancelledSelector,Channel=channel,BlessedRevival=blessedRevival,SponsorTargetActor=sponsorTargetActor,
                 CoinRevivalProhibited=status==LocalRevivalStatus.Dead&&run.Definition is {} def&&LocalRubyCurse.Supported(def.Id),
                 SharedCoinAllowance=status==LocalRevivalStatus.Dead&&run.SharedPartyGeneration==Guid.Empty
                     ?LocalWeiyangRevivalRules.DeathAllowance(write.ProposedAccount,write.ProposedAssets,run,shared:true):null,

@@ -12,15 +12,16 @@ public static class LocalCashCargoCatalog
     {
         string script=resources.Text("etc/(r)cerashop.etc"),block=CommerceResourceTexts.Block(script,"item etc");
         if(string.IsNullOrWhiteSpace(block))return [];
+        bool isClient110=resources.BudgetPolicy.IsClient110;
         var definitions=new Dictionary<uint,string>();
-        foreach(var stage in LocalCashCargoRules.Stages)
+        foreach(var stage in isClient110?LocalCashCargoRules.Stages.Concat(LocalCashCargoRules.ExtendedStages):LocalCashCargoRules.Stages)
             if(Regex.IsMatch(block,@"\b"+stage.Commodity.ToString(CultureInfo.InvariantCulture)+@"\b"))
                 definitions.Add(stage.TemplateId,resources.Text(resources.Resolve("stackable",stage.TemplateId)));
-        return Parse(script,definitions,resources.Text("etc/chn_cerashop_multibonus.etc"),resources.Text("etc/chn_coupon.etc"));
+        return Parse(script,definitions,resources.Text("etc/chn_cerashop_multibonus.etc"),resources.Text("etc/chn_coupon.etc"),isClient110);
     }
 
     public static ImmutableArray<LocalCashOffer> Parse(string script,IReadOnlyDictionary<uint,string> definitions,
-        string bonuses="",string coupons="")
+        string bonuses="",string coupons="",bool includeExtendedStages=false)
     {
         string block=CommerceResourceTexts.Block(script,"item etc");
         if(string.IsNullOrWhiteSpace(block))return [];
@@ -39,7 +40,14 @@ public static class LocalCashCargoCatalog
         foreach(Match row in rows)
         {
             uint commodity=Number(row,1);if(!seen.Add(commodity))throw new InvalidDataException("Cash cargo commodity is duplicated");
-            var stage=LocalCashCargoRules.Stages.FirstOrDefault(stage=>stage.Commodity==commodity);if(stage is null)continue;
+            bool extended=false;
+            var stage=LocalCashCargoRules.Stages.FirstOrDefault(stage=>stage.Commodity==commodity);
+            if(stage is null&&includeExtendedStages)
+            {
+                stage=LocalCashCargoRules.ExtendedStages.FirstOrDefault(stage=>stage.Commodity==commodity);
+                extended=stage is not null;
+            }
+            if(stage is null)continue;
             uint template=Number(row,2),count=Number(row,3),price=Number(row,6);
             if(template!=stage.TemplateId || count!=1 || Number(row,4)!=0 || Number(row,5)!=0 || price is 0 or >int.MaxValue
                 || Number(row,7)!=0 || Number(row,8)!=0 || points.Contains(template) || bonusNumbers.Contains(commodity)
@@ -49,7 +57,9 @@ public static class LocalCashCargoCatalog
                 throw new InvalidDataException("Cash cargo service has unsupported identity price currency quantity flags or supplemental policy");
             if(!definitions.TryGetValue(template,out string? definition))throw new InvalidDataException("Cash cargo display template is absent");
             RequireTemplate(definition);
-            result.Add(new(commodity,template,1,price){TargetPersonalCargoCapacity=stage.Capacity});
+            result.Add(extended
+                ?new(commodity,template,1,price){TargetExtendedPersonalCargoCapacity=stage.Capacity}
+                :new(commodity,template,1,price){TargetPersonalCargoCapacity=stage.Capacity});
         }
         return result.ToImmutable();
     }

@@ -47,6 +47,16 @@ public static class LocalItemTradeRules
     }
     public static bool InitialOrAbsent(LocalItemAsset row)=>row.Attributes.TradeState is null
         ||ValidPolicy(row.Template)&&row.Attributes.TradeState==NewState(row.Template);
+    public static bool IsValidState(LocalItemAsset row)
+    {
+        if(!ValidPolicy(row.Template))return false;
+        if(row.Attributes.TradeState is not {} state)return true;
+        var policy=row.Template.TradePolicy;
+        if(policy is null&&row.Template.Kind==LocalItemKind.WeiyangCompass&&row.Template.Weiyang?.AccountAfterFirstTrade==true)
+            policy=new(1,true,row.Template.ResourceHash);
+        return policy is not null&&state.Limit==policy.Limit&&state.AccountAfterTrade==policy.AccountAfterTrade
+            &&state.ResourceHash==policy.ResourceHash&&state.Completed>=0&&state.Completed<=state.Limit;
+    }
     public static void ValidateState(LocalItemAsset row)
     {
         if(!ValidPolicy(row.Template))throw new InvalidDataException("Saved item trade policy differs from its frozen template");

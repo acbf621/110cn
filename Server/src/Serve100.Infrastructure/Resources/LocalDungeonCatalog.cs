@@ -136,8 +136,8 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         if(id==LocalOperationHopeLayout.Dungeon)
             return gate==LocalOperationHopeLayout.Gate&&OperationHopeUnlocked(character)&&!snapshot.OperationHope.IsEmpty
                 ?snapshot.OperationHope[0].MinimumLevel:null;
-        if(gate==WatcherGate&&id is WatcherDungeon or WatcherTerminalDungeon)return WatcherAllowed(character)&&!snapshot.Watcher.IsEmpty?(byte)100:null;
-        if(gate==WatcherGate&&id==WatcherStoryDungeon)return snapshot.WatcherStory is {} story&&WatcherStoryAllowed(story,character)?(byte)100:null;
+        if(WatcherGateMatch(snapshot,gate)&&id is WatcherDungeon or WatcherTerminalDungeon)return WatcherAllowed(character)&&!snapshot.Watcher.IsEmpty?(byte)100:null;
+        if(WatcherGateMatch(snapshot,gate)&&id==WatcherStoryDungeon)return snapshot.WatcherStory is {} story&&WatcherStoryAllowed(story,character)?(byte)100:null;
         if(id is WatcherDungeon or WatcherStoryDungeon or WatcherTerminalDungeon)return null;
         if(BakalRaidGates.Contains(gate)&&snapshot.BakalRaid.TryGetValue(id,out var bakal))return bakal.MinimumLevel;
         if(snapshot.LegionPreBakal.TryGetValue(gate,out var legionGate)&&legionGate.TryGetValue(id,out var legionDef))return legionDef.MinimumLevel;
@@ -174,10 +174,10 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         if(gate==LocalOperationHopeLayout.Gate&&!snapshot.OperationHope.IsEmpty&&OperationHopeUnlocked(character)
             &&character.Level>=snapshot.OperationHope[0].MinimumLevel)ids.Add(LocalOperationHopeLayout.Dungeon);
         ids.AddRange(snapshot.Farming.Where(row=>row.Gate==gate&&FarmingAllowed(row,character)).Select(row=>row.Dungeon.Id));
-        if(gate==WatcherGate&&!snapshot.Watcher.IsEmpty&&WatcherAllowed(character))ids.AddRange(snapshot.Watcher.Select(d=>d.Id));
-        if(gate==WatcherGate&&snapshot.WatcherStory is {} watcherStory&&WatcherStoryAllowed(watcherStory,character))ids.Add(WatcherStoryDungeon);
+        if(WatcherGateMatch(snapshot,gate)&&!snapshot.Watcher.IsEmpty&&WatcherAllowed(character))ids.AddRange(snapshot.Watcher.Select(d=>d.Id));
+        if(WatcherGateMatch(snapshot,gate)&&snapshot.WatcherStory is {} watcherStory&&WatcherStoryAllowed(watcherStory,character))ids.Add(WatcherStoryDungeon);
         if(WisdomGate(snapshot,gate)&&!snapshot.Wisdom.IsEmpty&&WisdomAllowed(character))ids.Add(LocalWisdomRules.Dungeon);
-        if(gate==LocalStormLaneRules.Gate&&LocalStormLaneRules.Allowed(character))ids.AddRange(snapshot.StormLane.Select(row=>row.Id));
+        if(StormLaneGateMatch(snapshot,gate)&&LocalStormLaneRules.Allowed(character))ids.AddRange(snapshot.StormLane.Select(row=>row.Id));
         if(gate==LocalRubyCurse.Gate&&LocalRubyCurse.Allowed(character))ids.AddRange(snapshot.Ruby.Select(row=>row.Id));
         if(gate==LocalAbaddonRules.Gate)ids.AddRange(snapshot.Abaddon.Where(row=>LocalAbaddonRules.Allowed(character,row.Id)).Select(row=>row.Id));
         if(BakalRaidGates.Contains(gate)&&character.Gameplay.Initialized)ids.AddRange(snapshot.BakalRaid.Keys);
@@ -209,7 +209,8 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 ?nmcDungeon:null;
         if(Current().AdvancedDungeons.TryGetValue(gate,out var advDefs)&&advDefs.TryGetValue(id,out var advDungeon))
         {
-            if(challengeStage!=0||!character.Gameplay.Initialized||character.Level<advDungeon.MinimumLevel)
+            bool elvenmereStage=id==ElvenmereDungeonId&&challengeStage<=100;
+            if((challengeStage!=0&&!elvenmereStage)||!character.Gameplay.Initialized||character.Level<advDungeon.MinimumLevel)
                 return null;
             if(id==100003395)
             {
@@ -229,7 +230,11 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 advDungeon=phase4;
             else if(id==ArbitratorDungeonId&&Current().ArbitratorVariants is {IsDefaultOrEmpty:false} arbVariants)
                 advDungeon=arbVariants[(int)(seed%(uint)arbVariants.Length)];
-            return advDungeon.SelectDifficulty(difficulty);
+            var selectedAdv=advDungeon.SelectDifficulty(difficulty);
+            if(selectedAdv is null||!elvenmereStage)return selectedAdv;
+            // DNF.exe 0xeb9280 + Script.pvf 实证：仅 100007201_Start.map 声明了完整 [phase shift map]（4个等候室+全部100层战斗图），
+            // 100007203/205/207 均不含 [phase shift map]；进图 N29 必须始终加载 100007201，由客户端 0xeb9787 本地切 phase 至对应区等候室。
+            return selectedAdv with {ChallengeStage=challengeStage};
         }
         if(Current().Client110NormalDungeons.TryGetValue(gate,out var normal110Defs)&&normal110Defs.TryGetValue(id,out var normal110Dungeon))
         {
@@ -248,8 +253,8 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         }
         if(id is WatcherDungeon or WatcherStoryDungeon or WatcherTerminalDungeon)
         {
-            if(gate!=WatcherGate||difficulty!=0||challengeStage!=0)return null;
             var watcher=Current();
+            if(!WatcherGateMatch(watcher,gate)||difficulty!=0||challengeStage!=0)return null;
             if(id is WatcherDungeon or WatcherTerminalDungeon)return WatcherAllowed(character)&&!watcher.Watcher.IsEmpty
                 ?SelectWatcher(watcher.Watcher.Where(d=>d.Id==id).ToImmutableArray(),seed):null;
             return id==WatcherStoryDungeon&&watcher.WatcherStory is {} story&&WatcherStoryAllowed(story,character)
@@ -268,7 +273,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 ?floors[seed%(uint)floors.Length]:null;
         }
         if(LocalStormLaneRules.Supported(id))
-            return gate==LocalStormLaneRules.Gate&&LocalStormLaneRules.Allowed(character)&&difficulty==4
+            return StormLaneGateMatch(Current(),gate)&&LocalStormLaneRules.Allowed(character)&&difficulty==4
                 ?Current().StormLane.SingleOrDefault(row=>row.Id==id):null;
         if(id==LocalWisdomRules.Dungeon&&WisdomGate(Current(),gate))
             return challengeStage==0?WisdomForCharacter(gate,character,difficulty,seed,false,false):null;
@@ -327,7 +332,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
     private bool QualifiedSky(Snapshot snapshot,ushort id,LocalCharacter character)
     {
         if(quests is null||!snapshot.Sky.TryGetValue(id,out var branch)||quests.Get(id)!=branch.Quest
-            ||character.Gameplay.Quests.Active.Count>20||character.Level<branch.Dungeon.MinimumLevel
+            ||LocalQuestsRules.CountOrdinaryActive(character,quests)>LocalQuestsRules.MaximumOrdinaryActive||character.Level<branch.Dungeon.MinimumLevel
             ||!character.Gameplay.Quests.Active.TryGetValue(id,out var active)||active.ObjectiveHash!=branch.Quest.Hash
             ||active.Remaining.IsDefault||active.Remaining.Length!=1||active.Remaining[0]>1||active.Receipts is null)
             return false;
@@ -1322,6 +1327,21 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                     {PassiveObjectCodes=PassiveObjects(mirrorText,allowZero:mainline),NpcTemplates=UnconditionalNpcs(mirrorText)};
                 aliases=aliases.Remove(100008786U).Remove(100008697U);
             }
+            // 110CN 神界主线「击垮钢铁意志的伤口」(Quest 21234, Dungeon 100003401 Maze 0, Boss 房 100009837)：
+            // 挂载双层 layered：甲板一阶段 100009843 (CinematicInterlude) + 飞天二阶段 100009841 (CinematicLayer, 含真 Boss 109016098 Type3)。
+            if(isClient110&&id==100003401u&&maze==0&&map==100009837u&&(x,y)==(0,0)
+                &&questConnections.SetEquals([21234])&&aliases.SetEquals([100009843u,100009841u]))
+            {
+                string interludeText=readMap(100009843u);
+                hash.AppendData(BitConverter.GetBytes(100009843u));hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(interludeText)));
+                cinematicInterlude=new(0,0,100009843u,TryParseCombatLayerActors(interludeText,knownMonster,objectTypes,basis),0)
+                    {PassiveObjectCodes=PassiveObjects(interludeText,allowZero:mainline),NpcTemplates=UnconditionalNpcs(interludeText)};
+                string bossLayerText=readMap(100009841u);
+                hash.AppendData(BitConverter.GetBytes(100009841u));hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(bossLayerText)));
+                cinematic=new(0,0,100009841u,TryParseCombatLayerActors(bossLayerText,knownMonster,objectTypes,basis),0)
+                    {PassiveObjectCodes=PassiveObjects(bossLayerText,allowZero:mainline),NpcTemplates=UnconditionalNpcs(bossLayerText)};
+                aliases=aliases.Remove(100009843u).Remove(100009841u);
+            }
             if(id>=100000326&&cinematic is null)
             {
                 var layerMaps=specs.Where(row=>row.Kind=="layered"&&row.X==x&&row.Y==y&&aliases.Contains(row.Map))
@@ -1458,7 +1478,11 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
             else throw new InvalidDataException("Ordinary dungeon boss room is missing");
         }
         ushort entryFatigue=lostLandMaps is null?(ushort)1:(ushort)0,roomFatigue=entryFatigue;
-        if(Match(text,@"^\[use fatigue only start dungeon\]").Success)
+        if(Match(text,@"^\[no fatigue\]").Success)
+        {
+            entryFatigue=0;roomFatigue=0;
+        }
+        else if(Match(text,@"^\[use fatigue only start dungeon\]").Success)
         {
             long[] costs=Numbers(Block(text,"use fatigue only start dungeon"));
             if(costs.Length!=1||costs[0] is <0 or >ushort.MaxValue)
@@ -1480,6 +1504,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 NamedMonsterCodes=ParseNamedMonsters(text,knownMonster),
                 DisableDrops=Match(text,@"^\[disable drop item\]").Success,
                 DisableClearReward=Match(text,@"^\[disable clear reward\]").Success,
+                DisableBlackDiamondCardReward=Match(text,@"^\[disable black diamond card reward\]").Success,
                 DisableExperience=Match(text,@"^\[no experience monster and result\]").Success,
                 HellDungeon=HellDungeonFlag(text),
                 TowerOfGrief=Match(text,@"(?im)^\[(?:tower of grief|towerofgrief)\]").Success

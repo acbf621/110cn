@@ -20,28 +20,36 @@ internal static partial class MySqlSchemaMigrations
             }
             catch (InvalidDataException)
             {
-                var previous = MySqlSchemaDefinition.BeforeExtendedCargo.Single(t => t.Name == inventory.Name);
                 try
                 {
-                    await MySqlSchemaValidator.ValidateTableAsync(db, previous, token);
+                    await MySqlSchemaValidator.ValidateTableAsync(db,
+                        MySqlSchemaDefinition.BeforeExtendedCargoCapacity.Single(t => t.Name == inventory.Name), token);
                 }
                 catch (InvalidDataException)
                 {
-                    if (marked && !preparing)
-                        throw new InvalidDataException("Marked guild progress schema has an older or changed guardian-gem inventory constraint");
-                    var legacyMedals = MySqlSchemaDefinition.PreGuildProgressLocalEntry.Single(t => t.Name == inventory.Name);
-                    var upgraded = inventory;
+                    var previous = MySqlSchemaDefinition.BeforeExtendedCargo.Single(t => t.Name == inventory.Name);
                     try
                     {
-                        await MySqlSchemaValidator.ValidateTableAsync(db, MySqlSchemaDefinition.WithExtendedCargo(legacyMedals), token);
+                        await MySqlSchemaValidator.ValidateTableAsync(db, previous, token);
                     }
                     catch (InvalidDataException)
                     {
-                        await MySqlSchemaValidator.ValidateTableAsync(db, legacyMedals, token);
-                        upgraded = previous;
+                        if (marked && !preparing)
+                            throw new InvalidDataException("Marked guild progress schema has an older or changed guardian-gem inventory constraint");
+                        var legacyMedals = MySqlSchemaDefinition.PreGuildProgressLocalEntry.Single(t => t.Name == inventory.Name);
+                        var upgraded = inventory;
+                        try
+                        {
+                            await MySqlSchemaValidator.ValidateTableAsync(db, MySqlSchemaDefinition.WithExtendedCargo(legacyMedals), token);
+                        }
+                        catch (InvalidDataException)
+                        {
+                            await MySqlSchemaValidator.ValidateTableAsync(db, legacyMedals, token);
+                            upgraded = previous;
+                        }
+                        await ExecuteAsync(db, "ALTER TABLE local_item_assets DROP CHECK local_item_assets_chk_15, ADD CONSTRAINT local_item_assets_chk_15 CHECK (" + MySqlSchemaDefinition.GuildGuardianGemCheck + ")", token);
+                        await MySqlSchemaValidator.ValidateTableAsync(db, upgraded, token);
                     }
-                    await ExecuteAsync(db, "ALTER TABLE local_item_assets DROP CHECK local_item_assets_chk_15, ADD CONSTRAINT local_item_assets_chk_15 CHECK (" + MySqlSchemaDefinition.GuildGuardianGemCheck + ")", token);
-                    await MySqlSchemaValidator.ValidateTableAsync(db, upgraded, token);
                 }
             }
             if(!marked)

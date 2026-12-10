@@ -44,4 +44,33 @@ internal sealed partial class TownRouteCatalog
             &&snapshot.Areas.TryGetValue(new(75,0),out var area)&&area.Permission.DeathValleyEpisode
             &&(area.Permission with {Except=[],ActiveAny=[]}).Allows(character.Level,character,relaxedQuestGates)
             &&EffectiveMaps(snapshot,area,character).All(path=>snapshot.Maps.ContainsKey(path));
+
+    // 110CN 超时空之战事件任务「最后防线」(Q8665..Q8669)：假面骑士 618 (Town 38/0) <-> 619 (Town 55/0)。
+    private static readonly ushort[] FiendwarEpisodeQuests=[8665,8666,8667,8668,8669];
+    private static bool FiendwarEntryRole(string text)
+    {
+        var dataBlocks=Blocks(text,"npc role data");
+        if(dataBlocks.Count!=1)return false;
+        string data=dataBlocks[0].Groups[1].Value;
+        var prefix=Regex.Match(data,@"\A\s*`\[move town\]`",RegexOptions.CultureInvariant);
+        if(!prefix.Success)return false;
+        data=data[prefix.Length..];
+        if(Blocks(data,"in progress quest").Count!=1
+            ||!LocalGameplayResourceText.Integers(LocalGameplayResourceText.Section(data,"in progress quest"))
+                .SequenceEqual(FiendwarEpisodeQuests.Select(id=>(int)id)))
+            return false;
+        return string.IsNullOrWhiteSpace(Regex.Replace(data,@"\[in progress quest\].*?\[/in progress quest\]","",
+            RegexOptions.Singleline|RegexOptions.CultureInvariant));
+    }
+    private static bool FiendwarReturnRole(string text)
+        =>Tokens(LocalGameplayResourceText.Section(text,"role")).SequenceEqual(new[]{"`[move town]`","618"},StringComparer.OrdinalIgnoreCase)
+            &&BareTagCount(text,"npc role data")==0;
+    private static bool FiendwarRoute(AreaKey source,uint npc,uint target,LocalTownPoint destination)
+        =>source==new AreaKey(38,0)&&npc==618&&target==619&&destination is {Town:55,Area:0}
+            ||source==new AreaKey(55,0)&&npc==619&&target==618&&destination is {Town:38,Area:0};
+    private static bool FiendwarQuestStage(LocalCharacter character,NpcMove move)
+    {
+        if(move.Source==new AreaKey(55,0))return true;
+        return character.Level>=90&&FiendwarEpisodeQuests.Any(id=>character.Gameplay.Quests.Active.ContainsKey(id));
+    }
 }

@@ -51,6 +51,7 @@ public sealed partial class Client110FameCatalog
         string? EquipmentType)
     {
         public IReadOnlyDictionary<byte, int>? EnchantmentKeys { get; init; }
+        public IReadOnlyDictionary<byte, int>? EnchantmentAddFame { get; init; }
     }
 
     private static readonly int[] NormalUpgradeFame =
@@ -502,7 +503,9 @@ public sealed partial class Client110FameCatalog
         int key = meta.EnchantmentKeys is { } keys ? keys.GetValueOrDefault(stage)
             : stage == 0 && string.Equals(meta.FameTableType, "enchant", StringComparison.OrdinalIgnoreCase)
                 ? meta.FameTableKey.GetValueOrDefault() : 0;
-        return key > 0 ? LookupTable("enchant", key) : 0;
+        int tableFame = key > 0 ? LookupTable("enchant", key) : 0;
+        int extraFame = meta.EnchantmentAddFame is { } adds ? adds.GetValueOrDefault(stage) : 0;
+        return Math.Max(0, tableFame + extraFame);
     }
 
     private ItemFameMeta GetEquipmentMeta(uint templateId)
@@ -689,16 +692,18 @@ public sealed partial class Client110FameCatalog
         if (eqMatch.Success)
             eqType = eqMatch.Groups["type"].Value.Trim();
 
+        var (enchantKeys, enchantAddFame) = ReadEnchantmentFameStages(text);
         return new(tableType, tableKey, addFame, rarity, minLevel, eqType)
         {
-            EnchantmentKeys = ReadEnchantmentKeys(text)
+            EnchantmentKeys = enchantKeys,
+            EnchantmentAddFame = enchantAddFame
         };
     }
 
-    private static IReadOnlyDictionary<byte, int>? ReadEnchantmentKeys(string text)
+    private static (IReadOnlyDictionary<byte, int>? Keys, IReadOnlyDictionary<byte, int>? AddFame) ReadEnchantmentFameStages(string text)
     {
         if (!text.Contains("[enchant table]", StringComparison.OrdinalIgnoreCase))
-            return null;
+            return (null, null);
 
         GiftResourceScript card;
         // Use the crafting parser to validate stage boundaries before reading that stage’s fame.
@@ -707,9 +712,10 @@ public sealed partial class Client110FameCatalog
             card = new GiftResourceScript(text);
             _ = LocalEquipmentCraftCatalog.EnchantLevels(card, upgradeTarget: false);
         }
-        catch (InvalidDataException) { return ImmutableDictionary<byte, int>.Empty; }
+        catch (InvalidDataException) { return (ImmutableDictionary<byte, int>.Empty, null); }
 
         var keys = new Dictionary<byte, int>();
+        var addFame = new Dictionary<byte, int>();
         bool inTable = false;
         byte? stage = null;
         foreach (var field in card.Fields)
@@ -725,11 +731,15 @@ public sealed partial class Client110FameCatalog
                     if (tokens.Length == 2 && tokens[0].Equals("`enchant`", StringComparison.OrdinalIgnoreCase)
                         && int.TryParse(tokens[1], NumberStyles.None, CultureInfo.InvariantCulture, out int key)
                         && key > 0 && !keys.TryAdd(level, key))
-                        return ImmutableDictionary<byte, int>.Empty;
+                        return (ImmutableDictionary<byte, int>.Empty, null);
+                    break;
+                case "add fame value" when stage is { } level:
+                    if (int.TryParse(field.Value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int bonus) && bonus != 0)
+                        addFame[level] = addFame.GetValueOrDefault(level) + bonus;
                     break;
             }
         }
-        return keys;
+        return (keys, addFame.Count > 0 ? addFame : null);
     }
 
     private static List<int> ParseInts(string body)

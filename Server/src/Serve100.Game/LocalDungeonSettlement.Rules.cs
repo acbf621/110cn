@@ -8,15 +8,17 @@ namespace Serve100.Game;
 public static class LocalDungeonSettlementRules
 {
     public static LocalDungeonRechallengeStatus? Rechallenge(LocalCharacter character,LocalAssetsSnapshot assets,
-        LocalDungeonDefinition? definition,DateTimeOffset when)
+        LocalDungeonDefinition? definition,DateTimeOffset when,bool client110Bridge=false)
     {
         if(definition is not null&&Client110AdvancedClearCards.UsesPvfEplpButtonMap(definition.Id))
             return LocalDungeonRechallengeStatus.Allowed;
         if(definition is not null&&Client110AdvancedClearCards.SupportsReturnToTownOnlyRechallenge(definition.Id))
             return LocalDungeonRechallengeStatus.EntryCostUnavailable;
-        if(definition?.Id is not (LocalWisdomRules.Dungeon or LocalWatcherRules.Dungeon or LocalWatcherRules.EndGuide
+        if(definition is null)return null;
+        bool knownRechallenge=definition.Id is LocalWisdomRules.Dungeon or LocalWatcherRules.Dungeon or LocalWatcherRules.EndGuide
             or LocalDungeonCombatRules.ArbitratorDungeonId or >=100003295u and <=100003297u
-            or 400002192u or 400002193u))return null;
+            or 400002192u or 400002193u;
+        if(!knownRechallenge&&!client110Bridge)return null;
         bool fatigueAvailable=LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression,when).Fatigue>0;
         if(definition.MaterialEntryCost is {} matCost)
         {
@@ -26,19 +28,22 @@ public static class LocalDungeonSettlementRules
                 ?LocalDungeonRechallengeStatus.FatigueUnavailable
                 :LocalDungeonRechallengeStatus.EntryCostUnavailable;
         }
+        if(definition.Abaddon||LocalGuildDungeonRules.Supported(definition.Id))
+            return LocalDungeonRechallengeStatus.Allowed;
         if(!fatigueAvailable)
             return LocalDungeonRechallengeStatus.FatigueUnavailable;
-        if(definition.Id is LocalDungeonCombatRules.ArbitratorDungeonId or >=100003295u and <=100003297u
-            or 400002192u or 400002193u)
-            return LocalDungeonRechallengeStatus.Allowed;
         if(definition.Id==LocalWisdomRules.Dungeon)
             return LocalWisdomRules.TryEntryDebits(assets,definition.EntryTicketCount,definition.WisdomPasses,out _,definition.WisdomMaterials,definition.ExtraWisdomMaterialIds)
                 ?LocalDungeonRechallengeStatus.Allowed:LocalDungeonRechallengeStatus.EntryCostUnavailable;
-        var watcher=definition.Watcher??throw new InvalidDataException("Rechallenge requires the prepared Watcher admission policy");
-        if(watcher.EndGuide&&LocalWatcherGaugeRules.Read(character.Gameplay)<watcher.RequiredGauge)
-            return LocalDungeonRechallengeStatus.EntryCostUnavailable;
-        return LocalWatcherTicketRules.TrySelect(assets,watcher.Tickets,when,out _)
-            ?LocalDungeonRechallengeStatus.Allowed:LocalDungeonRechallengeStatus.EntryCostUnavailable;
+        if(definition.Id is LocalWatcherRules.Dungeon or LocalWatcherRules.EndGuide)
+        {
+            var watcher=definition.Watcher??throw new InvalidDataException("Rechallenge requires the prepared Watcher admission policy");
+            if(watcher.EndGuide&&LocalWatcherGaugeRules.Read(character.Gameplay)<watcher.RequiredGauge)
+                return LocalDungeonRechallengeStatus.EntryCostUnavailable;
+            return LocalWatcherTicketRules.TrySelect(assets,watcher.Tickets,when,out _)
+                ?LocalDungeonRechallengeStatus.Allowed:LocalDungeonRechallengeStatus.EntryCostUnavailable;
+        }
+        return LocalDungeonRechallengeStatus.Allowed;
     }
     public const string SpecificPaidPolicy="PVFSpecificPaidCard/v1";
     public const string ChallengePremiumPolicyPrefix="LocalFarmingChallengeResourcePremium/v1";
@@ -693,8 +698,8 @@ public static class LocalDungeonSettlementRules
         if(string.IsNullOrWhiteSpace(reward.Policy) || reward.Policy.Length>512 || reward.ResourceHash is not {Length:64}
             || reward.ResourceHash.Any(c=>!Uri.IsHexDigit(c)) || reward.Items.IsDefault || reward.Items.Length>126
             || reward.UnavailableReason is {} reason && (string.IsNullOrWhiteSpace(reason) || reason.Length>512
-                || reward.Cost!=0 || reward.Gold!=0 || !reward.Items.IsEmpty || reward.Artifact is not null)
-            || reward.UnavailableReason is null && (reward.Cost==0 || reward.Gold==0 && reward.Items.IsEmpty&&reward.Artifact is null))
+                || reward.Cost!=0 || reward.Gold!=0 || !reward.Items.IsEmpty || reward.Artifact is not null || reward.BlackDiamondFree)
+            || reward.UnavailableReason is null && ((!reward.BlackDiamondFree && reward.Cost==0) || (reward.BlackDiamondFree && reward.Cost!=0) || reward.Gold==0 && reward.Items.IsEmpty&&reward.Artifact is null))
             throw new InvalidDataException("Frozen paid-card reward or no-charge unsupported plan is invalid");
         if(reward.Items.Any(item=>item is null||item.Template is null))
             throw new InvalidDataException("Paid-card item qualification is absent");

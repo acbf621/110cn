@@ -273,11 +273,15 @@ public static class Client110AttendanceEventsModule
         }
         else if (!outcome.Accepted && !string.IsNullOrWhiteSpace(outcome.Reason))
         {
+            await context.RecordResultAsync("Client110BattlePassSocialRejected", outcome.Reason);
+            string notice = outcome.Reason is "AttendanceEventsPrepare" or "AssetsPrepare" or "PersistenceFailure"
+                ? "战令助力状态保存失败，请稍后重试"
+                : outcome.Reason;
             await Client110FestivalItemsModule.SendNoticeAsync(
                 context,
                 LocalServerNoticePackets.Opcode,
                 sequence,
-                LocalServerNoticePackets.Announcement(outcome.Reason),
+                LocalServerNoticePackets.Announcement(notice),
                 token);
         }
         return true;

@@ -18,8 +18,7 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
     public async ValueTask TickAsync(RouteContext context,bool luckDue,CancellationToken token)
     {
         var cohort=_coordinator.ForSession(context.Session.Id);if(cohort is null||cohort.Run.GuildParty is null&&!LocalOperationHopeAdmission.IsSharedCombatRun(cohort.Run))return;
-        var leader=cohort.Roster.Members.Single(m=>m.Identity.Session.Id==cohort.Roster.Leader).Identity.Session;
-        var gate=LocalSessionProjectionGate.For(leader);await gate.WaitAsync(token);
+        var gate=LocalSessionProjectionGate.ForParty(cohort.Roster.Generation);await gate.WaitAsync(token);
         try
         {
             var snapshot=context.Session.Snapshot;var run=snapshot.Get<LocalDungeonState>();
@@ -35,7 +34,7 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
             {
                 if(luckDue)commands.Add(new LocalDungeonLuckTickCommand(identity.Character,snapshot.Get<LocalDungeonLuckClock>()?.Timestamp??0));
                 var card=snapshot.Get<LocalDungeonSettlementState>();
-                if(LocalDungeonSettlementRules.CardTimeoutDue(card,run,TimeProvider.System))commands.Add(new LocalDungeonCardTimeoutCommand(card!.RunId,card.FreeCardOpenedAt!.Value));
+                if(LocalDungeonSettlementRules.CardTimeoutDue(card,run,TimeProvider.System))commands.Add(new LocalDungeonCardTimeoutCommand(card!.RunId,card.FreeCardOpenedAt!.Value){Client110Bridge=context.Client110Bridge});
             }
             foreach(var command in commands)
             {
@@ -44,6 +43,9 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                         m=>m.Identity.Session.Snapshot.Get<LocalAssetsSnapshot>())
                     :null;
                 var result=await _coordinator.ExecuteAsync(identity,command,token);if(!result.Accepted)continue;
+                var timeoutCardSnapshot=context.Client110Bridge&&result.Roster is {Members.Length:>=2} timeoutRoster
+                    &&result.Members.Any(m=>m.Outcome is LocalDungeonSettlementOutcome {Result:LocalDungeonSettlementStatus.FreeCard})
+                    ?BuildPartyCardSnapshotSeats110(timeoutRoster,run.RunId):null;
                 foreach(var member in result.Members)
                 {
                     var recipient=member.Identity.Session==context.Session?context:(context.OnlinePeers?.Invoke()??[]).FirstOrDefault(p=>p.Session==member.Identity.Session);
@@ -61,7 +63,8 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                     {
                         if(recipient.Client110Bridge)
                         {
-                            await Client110DungeonModule.ProjectFreeCardAsync(cardOutcome,capture,0,token);
+                            if(result.Roster is {} cardRoster)cardOutcome=ResolvePartyRechallenge110(cardOutcome,cardRoster);
+                            await Client110DungeonModule.ProjectFreeCardAsync(cardOutcome,capture,0,token,timeoutCardSnapshot);
                             await Client110DungeonModule.SendRechallengeIfPresentAsync(cardOutcome,capture,0,token);
                         }
                         else
@@ -73,6 +76,14 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                         :member.Identity.Session.Snapshot.Get<LocalDungeonState>()?.RunId==run.RunId);
                     if(recipient.TrySendBatch is not null)recipient.TrySendBatchChunked(frames,Current);
                     else if(Current())foreach(byte[] frame in frames)await recipient.SendAsync(frame,token);
+                }
+                if(timeoutCardSnapshot is {Count:>0}&&result.Roster is {} broadcastTimeoutRoster)
+                {
+                    var changedIdentities=result.Members
+                        .Where(m=>m.Outcome is LocalDungeonSettlementOutcome {Result:LocalDungeonSettlementStatus.FreeCard})
+                        .Select(m=>m.Identity)
+                        .ToHashSet();
+                    BroadcastPartyCardSnapshot110(broadcastTimeoutRoster,changedIdentities,context,run.RunId,timeoutCardSnapshot);
                 }
             }
         }
@@ -128,27 +139,50 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                 return result;
             }
             var cohort=owner._coordinator.ForSession(context.Session.Id);
-            var leader=cohort?.Roster.Members.Single(m=>m.Identity.Session.Id==cohort.Roster.Leader).Identity.Session;
-            if(leader is null)throw new ProtocolException("Guild party projection lost its existing cohort owner");
-            var gate=LocalSessionProjectionGate.For(leader);await gate.WaitAsync(token);
+            if(cohort is null)throw new ProtocolException("Guild party projection lost its existing cohort owner");
+            var gate=LocalSessionProjectionGate.ForParty(cohort.Roster.Generation);await gate.WaitAsync(token);
             try
             {
                 var identity=LocalPartyIdentity.CaptureSelection(context.Session,context.ChannelId)??throw new LocalEntryLeaseException();
-                bool wisdom=LocalOperationHopeAdmission.IsWisdomPartyRun(run);
-                bool ordinary=LocalOperationHopeAdmission.IsOrdinaryPartyRun(run);
-                bool weiyang=run.WeiyangEntry is not null;
-                string module=ordinary?"LocalOrdinaryParty":weiyang?"LocalWeiyangParty":wisdom?"LocalWisdomParty":run.Gate==LocalStormLaneRules.Gate?"LocalStormLaneParty":run.GuildParty is null?"LocalHopeParty":"LocalGuildParty";
+                var liveRun=context.Session.Snapshot.Get<LocalDungeonState>()??run;
+                bool wisdom=LocalOperationHopeAdmission.IsWisdomPartyRun(liveRun);
+                bool ordinary=LocalOperationHopeAdmission.IsOrdinaryPartyRun(liveRun);
+                bool weiyang=liveRun.WeiyangEntry is not null;
+                string module=ordinary?"LocalOrdinaryParty":weiyang?"LocalWeiyangParty":wisdom?"LocalWisdomParty":liveRun.Gate==LocalStormLaneRules.Gate?"LocalStormLaneParty":liveRun.GuildParty is null?"LocalHopeParty":"LocalGuildParty";
+                if(context.Client110Bridge&&packet.Opcode==43)
+                {
+                    var pickupDto=Client110DungeonPackets.ReadGroundPickup(packet.Body);
+                    if(Client110DungeonModule.IsStaleClient110SceneSlot(liveRun,pickupDto))
+                    {
+                        await context.SendAsync(Frame(1,43,packet.Sequence,LocalDungeonDropPackets.PickupRejected(21)),token);
+                        return new(ordinary?"LocalOrdinaryPartyRejected":weiyang?"LocalWeiyangPartyRejected":wisdom?"LocalWisdomPartyRejected":"LocalGuildPartyRejected","Ground object already picked or absent");
+                    }
+                }
                 var pendingBeforeCard=packet.Opcode==71?context.Session.Snapshot.Get<LocalDungeonSettlementState>():null;
-                var command=Read(packet,LocalOperationHopeAdmission.CardMember(run),context.Client110Bridge,pendingBeforeCard);
+                var command=Read(packet,LocalOperationHopeAdmission.CardMember(liveRun),context.Client110Bridge,pendingBeforeCard,liveRun);
                 var pickupBefore=command is LocalDungeonPickupCommand?context.Session.Snapshot.Get<LocalAssetsSnapshot>():null;
                 // Capture each recipient before the shared command publishes its
                 // return. The sender's inventory is never a peer's baseline.
                 var returnAssetsBefore=context.Client110Bridge&&command is
                     (LocalDungeonReturnCommand or LocalDungeonSelectionReturnCommand or LocalDungeonSettlementExitCommand or LocalCoinRevivalCommand)
-                    ?cohort!.Roster.Members.ToDictionary(m=>m.Identity.Session.Id,
+                    ?cohort.Roster.Members.ToDictionary(m=>m.Identity.Session.Id,
                         m=>m.Identity.Session.Snapshot.Get<LocalAssetsSnapshot>())
                     :null;
                 var result=await owner._coordinator.ExecuteAsync(identity,command,token);
+                bool downgradedToTownReturn=false;
+                if(!result.Accepted&&context.Client110Bridge&&command is LocalDungeonSettlementExitCommand {Action:1,Option:0}
+                    &&cohort.Roster.Leader==identity.Session.Id
+                    &&cohort.Roster.Members.All(m=>m.Identity.Session.Snapshot.Get<LocalDungeonSettlementState>() is {ResultSent:true} st&&st.RunId==liveRun.RunId))
+                {
+                    var fallbackReturn=new LocalDungeonSettlementExitCommand(1,2,System.Collections.Immutable.ImmutableArray.Create<byte>(1,2,1));
+                    var fallbackResult=await owner._coordinator.ExecuteAsync(identity,fallbackReturn,token);
+                    if(fallbackResult.Accepted)
+                    {
+                        command=fallbackReturn;
+                        result=fallbackResult;
+                        downgradedToTownReturn=true;
+                    }
+                }
                 if(!result.Accepted)
                 {
                     if(command is LocalCoinRevivalCommand)
@@ -157,13 +191,30 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                         await context.SendAsync(Frame(1,39,packet.Sequence,context.Client110Bridge
                             ?Client110DungeonPackets.MonsterDeathRejected(4,rejectedDeath.ActorKey<=ushort.MaxValue?(ushort)rejectedDeath.ActorKey:ushort.MaxValue)
                             :LocalDungeonPackets.DeathRejected(rejectedDeath.ActorKey)),token);
-                    else if(ordinary&&command is LocalDungeonPaidCardCommand)
-                        await context.SendAsync(Frame(1,71,packet.Sequence,LocalDungeonSettlementPackets.PaidCardRejected(
-                            context.Session.Snapshot.Get<LocalDungeonSettlementState>() is {EmptyCardRevealed:true} card&&card.RunId==run.RunId,
-                            LocalOperationHopeAdmission.CardMember(run))),token);
+                    else if((ordinary||context.Client110Bridge)&&command is LocalDungeonPaidCardCommand)
+                    {
+                        byte[] paidRejectBody=context.Client110Bridge&&cohort.Roster.Members.Length>=2
+                            ?Client110DungeonPackets.PartyCardSnapshotAck71(accepted:false,BuildPartyCardSnapshotSeats110(cohort.Roster,liveRun.RunId))
+                            :LocalDungeonSettlementPackets.PaidCardRejected(
+                                context.Session.Snapshot.Get<LocalDungeonSettlementState>() is {EmptyCardRevealed:true} card&&card.RunId==liveRun.RunId,
+                                LocalOperationHopeAdmission.CardMember(liveRun));
+                        await context.SendAsync(Frame(1,71,packet.Sequence,paidRejectBody),token);
+                    }
+                    else if(context.Client110Bridge&&command is LocalDungeonSettlementExitCommand rejectedExit110)
+                        await context.SendAsync(Frame(1,72,packet.Sequence,Client110DungeonPackets.ExitRejected110(rejectedExit110.Option)),token);
                     else if(ordinary&&command is LocalDungeonSettlementExitCommand {Action:2})
                         await context.SendAsync(Frame(1,72,packet.Sequence,[0,4,0,0]),token);
-                    else if(packet.Opcode==43)await context.SendAsync(Frame(1,43,packet.Sequence,LocalDungeonDropPackets.PickupRejected()),token);
+                    else if(packet.Opcode==43)
+                    {
+                        if(context.Client110Bridge)
+                        {
+                            var rejectedAccount=context.Session.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.Session.Id);
+                            var rejectedOutcome=new LocalDungeonPickupOutcome(LocalDungeonPickupStatus.Rejected,rejectedAccount,pickupBefore,liveRun,Reason:result.Reason);
+                            await Client110DungeonModule.ProjectPickupAsync(packet,context,rejectedOutcome,token,pickupBefore);
+                        }
+                        else
+                            await context.SendAsync(Frame(1,43,packet.Sequence,LocalDungeonDropPackets.PickupRejected()),token);
+                    }
                     else if(packet.Opcode==117)await context.SendAsync(Frame(0,115,packet.Sequence,LocalDungeonSettlementPackets.ConfirmationRejected()),token);
                     else if((wisdom||weiyang)&&packet.Opcode==72)await context.SendAsync(Frame(1,72,packet.Sequence,[0,4,0,0]),token);
                     else if(wisdom&&packet.Opcode==71)await context.SendAsync(Frame(1,71,packet.Sequence,LocalDungeonSettlementPackets.PaidCardRejected(false)),token);
@@ -194,6 +245,12 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                             confirmationSequences[participant.Identity.Session.Id]=saved.Confirmations[0].Sequence;
                     confirmation=await owner._coordinator.ExecuteAsync(identity,new LocalDungeonTryConfirmPendingCommand(),token);
                 }
+                var partyFreeSeats=context.Client110Bridge&&packet.Opcode==46&&result.Roster is {Members.Length:>=2} n35Roster
+                    ?BuildPartyFreeCardSeats110(n35Roster,liveRun.RunId,result.Members):null;
+                var partyLayoutFatigues=context.Client110Bridge&&packet.Opcode==70&&result.Roster is {Members.Length:>=2} ack70Roster
+                    ?BuildPartyLayoutFatigues110(ack70Roster,liveRun.RunId):null;
+                var partyCardSnapshot=context.Client110Bridge&&packet.Opcode==71&&result.Roster is {Members.Length:>=2} ack71Roster
+                    ?BuildPartyCardSnapshotSeats110(ack71Roster,liveRun.RunId):null;
                 foreach(var member in result.Members)
                 {
                     var recipient=member.Identity.Session==context.Session?context:(context.OnlinePeers?.Invoke()??[])
@@ -219,11 +276,17 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                         case LocalDungeonSettlementOutcome settlement:
                             if(recipient.Client110Bridge)
                             {
+                                if(result.Roster is {} settlementRoster)settlement=ResolvePartyRechallenge110(settlement,settlementRoster);
                                 if(packet.Opcode==117)
                                     await Client110DungeonModule.ProjectConfirmationAsync(settlement,capture,sequence,token);
                                 else
+                                {
                                     await Client110DungeonModule.ProjectSettlementAsync(projectedPacket,command,settlement,capture,pendingBeforeCard,token,
-                                        returnAssetsBefore?.GetValueOrDefault(member.Identity.Session.Id));
+                                        returnAssetsBefore?.GetValueOrDefault(member.Identity.Session.Id),
+                                        partyFreeSeats,partyLayoutFatigues,partyCardSnapshot);
+                                    if(downgradedToTownReturn&&settlement.Result is LocalDungeonSettlementStatus.Exited or LocalDungeonSettlementStatus.ExitReplay)
+                                        await capture.SendAsync(Frame(0,488,0,LocalServerNoticePackets.Announcement("有队员疲劳值或入场材料不足，队伍已自动返回城镇。")),token);
+                                }
                             }
                             else
                             {
@@ -274,10 +337,27 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                                 &&member.Identity.Session.Snapshot.Get<LocalDungeonState>()?.Phase==LocalDungeonPhase.Idle));
                     }
                 }
-                if(command is LocalPlayerDeathCommand or LocalCoinRevivalCommand
-                    &&result.Members.FirstOrDefault(member=>member.Identity==identity)?.Outcome is LocalRevivalOutcome life
-                    &&LocalRevivalModule.PlayerState(life) is {} lifeBody)
-                    owner.ProjectPeerLife(result,identity,context,life.Run,lifeBody);
+                if(partyCardSnapshot is {Count:>0}&&result.Roster is {} broadcastCardRoster)
+                {
+                    var cardSenders=result.Members
+                        .Where(m=>m.Outcome is LocalDungeonSettlementOutcome
+                        {
+                            Result:LocalDungeonSettlementStatus.FreeCard
+                                or LocalDungeonSettlementStatus.EmptyPaidCard
+                                or LocalDungeonSettlementStatus.PaidCard
+                        })
+                        .Select(m=>m.Identity)
+                        .ToHashSet();
+                    if(cardSenders.Count>0)
+                        BroadcastPartyCardSnapshot110(broadcastCardRoster,cardSenders,context,liveRun.RunId,partyCardSnapshot);
+                }
+                if(command is LocalPlayerDeathCommand or LocalCoinRevivalCommand)
+                {
+                    foreach(var revivedMember in result.Members)
+                        if(revivedMember.Outcome is LocalRevivalOutcome {SponsorTargetActor:0} life
+                            &&LocalRevivalModule.PlayerState(life) is {} lifeBody)
+                            owner.ProjectPeerLife(result,revivedMember.Identity,context,life.Run,lifeBody);
+                }
                 if(weiyang&&command is LocalDungeonDeathCommand&&owner._coordinator.For(identity) is {Run.DungeonCleared:true} cleared)
                     await LocalPartyDungeonHost.DrainWeiyangAsync(owner._coordinator,cleared,context,CancellationToken.None);
                 if(!context.Client110Bridge&&run.GuildParty is not null&&result.Members.Any(m=>m.Outcome is LocalDungeonSettlementOutcome {Result:LocalDungeonSettlementStatus.Completed or LocalDungeonSettlementStatus.ResultReplay}))
@@ -325,7 +405,7 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
         if(context.TrySendBatch is {} queue)queue([frame],Current);
         else if(Current())await context.SendAsync(frame,token);
     }
-    private static SessionCommand Read(WirePacket packet,byte member,bool client110Bridge,LocalDungeonSettlementState? pendingBeforeCard)
+    private static SessionCommand Read(WirePacket packet,byte member,bool client110Bridge,LocalDungeonSettlementState? pendingBeforeCard,LocalDungeonState? activeRun=null)
     {
         switch(packet.Opcode)
         {
@@ -354,24 +434,170 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                 var player=LocalRevivalPackets.ReadDeath(packet.Body);return new LocalPlayerDeathCommand(player.X,player.Y,player.Related);
             case 41:return new LocalCoinRevivalCommand(LocalRevivalPackets.ReadRevive(packet.Body));
             case 43:
-                var pickup=client110Bridge?Client110DungeonPackets.ReadGroundPickup(packet.Body):LocalDungeonDropPackets.ReadPickup(packet.Body);
+                if(client110Bridge)
+                {
+                    var pickup110=Client110DungeonPackets.ReadGroundPickup(packet.Body);
+                    return Client110DungeonModule.ResolvePickupCommand110(activeRun,pickup110);
+                }
+                var pickup=LocalDungeonDropPackets.ReadPickup(packet.Body);
                 return new LocalDungeonPickupCommand(pickup.ObjectKey,pickup.CompleteBody);
             case 117:var boss=LocalDungeonSettlementPackets.ReadBossConfirmation(packet.Body);return new LocalDungeonBossConfirmationCommand(boss.Actor,boss.ReportedOwnerKey,boss.CompleteBody){Sequence=packet.Sequence};
             case 46:var play=LocalDungeonSettlementPackets.ReadPlayResult(packet.Body);return new LocalDungeonPlayResultCommand(play.RankPoint,play.CompleteBody){Sequence=packet.Sequence};
             case 69:LocalDungeonSettlementPackets.ReadEmpty(packet.Body);return new LocalDungeonCardScrollCommand{Client110Bridge=client110Bridge};
             case 70:LocalDungeonSettlementPackets.ReadEmpty(packet.Body);return new LocalDungeonCardLayoutCommand{Client110Bridge=client110Bridge};
-            case 1426:LocalDungeonSettlementPackets.ReadEmpty(packet.Body);return new LocalDungeonCardSkipCommand();
+            case 1426:LocalDungeonSettlementPackets.ReadEmpty(packet.Body);return new LocalDungeonCardSkipCommand{Client110Bridge=client110Bridge};
             case 71:
                 ReadOnlySpan<byte> cardBody=packet.Body;
                 if(client110Bridge&&cardBody.Length==2&&cardBody[0]==1&&cardBody[1]==0&&member==1&&pendingBeforeCard is not {EmptyCardRevealed:true})
                     cardBody=cardBody[..1];
                 var card=LocalDungeonSettlementPackets.ReadMemberCard(cardBody,member);
-                return card.Paid?new LocalDungeonPaidCardCommand(card.Member,card.CompleteBody):new LocalDungeonFreeCardCommand(card.Member,card.Automatic,card.CompleteBody);
+                return card.Paid?new LocalDungeonPaidCardCommand(card.Member,card.CompleteBody):new LocalDungeonFreeCardCommand(card.Member,card.Automatic,card.CompleteBody){Client110Bridge=client110Bridge};
             case 72:
                 var exit=client110Bridge?Client110DungeonPackets.ReadExit110(packet.Body):LocalDungeonSettlementPackets.ReadExit(packet.Body);
                 return new LocalDungeonSettlementExitCommand(exit.Action,exit.Option,exit.CompleteBody);
             default:throw new ProtocolException("Unsupported shared guild dungeon event");
         }
+    }
+    private static IReadOnlyList<Client110DungeonPackets.Client110PartyFreeCardSeat>? BuildPartyFreeCardSeats110(
+        LocalPartyRoster roster,
+        Guid runId,
+        System.Collections.Immutable.ImmutableArray<LocalPartyDungeonMemberProjection> projectedMembers)
+    {
+        var seats=new List<Client110DungeonPackets.Client110PartyFreeCardSeat>(roster.Members.Length);
+        foreach(var member in roster.Members)
+        {
+            if(member.Slot>=8)continue;
+            LocalDungeonSettlementReceiptResult? receipt=null;
+            if(projectedMembers.FirstOrDefault(p=>p.Identity==member.Identity)?.Outcome is LocalDungeonSettlementOutcome {Receipt:{} outcomeReceipt})
+            {
+                receipt=outcomeReceipt;
+            }
+            else
+            {
+                var snap=member.Identity.Session.Snapshot;
+                var acc=snap.Get<LocalAccountSnapshot>();
+                var run=snap.Get<LocalDungeonState>();
+                var assets=snap.Get<LocalAssetsSnapshot>();
+                if(acc is not null&&run is not null&&assets is not null&&run.RunId==runId&&assets.BelongsTo(acc))
+                {
+                    try
+                    {
+                        var entry=LocalDungeonSettlementRules.ReadEntry(acc,assets,run);
+                        receipt=LocalDungeonSettlementRules.ReadResult(assets,run,entry);
+                    }
+                    catch(InvalidDataException) { }
+                }
+            }
+            if(receipt is null)continue;
+            seats.Add(new(member.Slot,receipt.FreeCardReward?.Gold??0,Client110DungeonModule.BuildFreeCardViews(receipt)));
+        }
+        return seats.Count>1?seats:null;
+    }
+
+    private static IReadOnlyList<(byte Slot,ushort RemainingFatigue)>? BuildPartyLayoutFatigues110(LocalPartyRoster roster,Guid runId)
+    {
+        var list=new List<(byte Slot,ushort RemainingFatigue)>(roster.Members.Length);
+        var now=DateTimeOffset.UtcNow;
+        foreach(var member in roster.Members)
+        {
+            if(member.Slot>=8)continue;
+            var snap=member.Identity.Session.Snapshot;
+            var acc=snap.Get<LocalAccountSnapshot>();
+            var run=snap.Get<LocalDungeonState>();
+            if(acc?.Selected is not {} ch||run?.RunId!=runId)continue;
+            ushort fat=LocalProgressionRules.RefreshFatigue(ch.Gameplay.Progression,now).Fatigue;
+            list.Add((member.Slot,fat));
+        }
+        return list.Count>1?list:null;
+    }
+
+    private static IReadOnlyList<Client110DungeonPackets.Client110PartyCardSnapshotSeat> BuildPartyCardSnapshotSeats110(LocalPartyRoster roster,Guid runId)
+    {
+        var seats=new List<Client110DungeonPackets.Client110PartyCardSnapshotSeat>(roster.Members.Length);
+        foreach(var member in roster.Members)
+        {
+            if(member.Slot>=8)continue;
+            var snap=member.Identity.Session.Snapshot;
+            var acc=snap.Get<LocalAccountSnapshot>();
+            var run=snap.Get<LocalDungeonState>();
+            var st=snap.Get<LocalDungeonSettlementState>();
+            var assets=snap.Get<LocalAssetsSnapshot>();
+            if(acc is null||run is null||run.RunId!=runId)continue;
+            bool currentSt=st?.Current(acc,run)==true;
+            bool freeRevealed=currentSt&&st!.EmptyCardRevealed;
+            bool paidRevealed=currentSt&&st!.PaidCardRevealed;
+            LocalDungeonCardRewardView[]? paidViews=null;
+            bool isSpecial=false;
+            if(paidRevealed&&assets is not null&&assets.BelongsTo(acc))
+            {
+                try
+                {
+                    var entry=LocalDungeonSettlementRules.ReadEntry(acc,assets,run);
+                    var receipt=LocalDungeonSettlementRules.ReadResult(assets,run,entry);
+                    if(receipt.PaidCardReward is {} paidPlan&&LocalDungeonSettlementRules.HasPaidCardClaim(assets,run,receipt))
+                    {
+                        paidViews=Client110DungeonModule.BuildPaidRewardViews(paidPlan);
+                        isSpecial=paidPlan.Surprise;
+                    }
+                }
+                catch(InvalidDataException) { }
+            }
+            seats.Add(new(member.Slot,freeRevealed,paidRevealed,paidViews,isSpecial));
+        }
+        return seats;
+    }
+
+    private static bool CanReceivePartyCardBroadcast110(LocalPartyIdentity identity,Guid runId)
+    {
+        if(!identity.IsCurrent(false))return false;
+        var snap=identity.Session.Snapshot;
+        var acc=snap.Get<LocalAccountSnapshot>();
+        var run=snap.Get<LocalDungeonState>();
+        var st=snap.Get<LocalDungeonSettlementState>();
+        return acc is not null&&run is {Phase:LocalDungeonPhase.Ready,DungeonCleared:true}&&run.RunId==runId
+            &&st is {ResultSent:true,ExitOption:null}&&st.Current(acc,run);
+    }
+
+    private static void BroadcastPartyCardSnapshot110(
+        LocalPartyRoster roster,
+        IReadOnlySet<LocalPartyIdentity> excludedSenders,
+        RouteContext source,
+        Guid runId,
+        IReadOnlyList<Client110DungeonPackets.Client110PartyCardSnapshotSeat> seats)
+    {
+        byte[] frame=Frame(1,71,0,Client110DungeonPackets.PartyCardSnapshotAck71(accepted:true,seats));
+        var peers=source.OnlinePeers?.Invoke()??[];
+        foreach(var member in roster.Members)
+        {
+            if(excludedSenders.Contains(member.Identity))continue;
+            if(!CanReceivePartyCardBroadcast110(member.Identity,runId))continue;
+            var recipient=member.Identity.Session==source.Session?source
+                :peers.FirstOrDefault(p=>p.Session==member.Identity.Session&&p.ChannelId==member.Identity.Channel);
+            if(recipient is not {Client110Bridge:true,TrySendBatch:{} queue})continue;
+            var targetId=member.Identity;
+            queue([frame],()=>CanReceivePartyCardBroadcast110(targetId,runId));
+        }
+    }
+
+    private static LocalDungeonSettlementOutcome ResolvePartyRechallenge110(LocalDungeonSettlementOutcome outcome,LocalPartyRoster roster)
+    {
+        if(outcome.Rechallenge is not {} merged||roster.Members.Length<2)return outcome;
+        var now=DateTimeOffset.UtcNow;
+        foreach(var member in roster.Members)
+        {
+            var snap=member.Identity.Session.Snapshot;
+            var account=snap.Get<LocalAccountSnapshot>();
+            var assets=snap.Get<LocalAssetsSnapshot>();
+            if(account?.Selected is not {} character||assets is null||!assets.BelongsTo(account))continue;
+            LocalDungeonRechallengeStatus? peerStatus;
+            try{peerStatus=LocalDungeonSettlementRules.Rechallenge(character,assets,outcome.Run.Definition,now,client110Bridge:true);}
+            catch(InvalidDataException){peerStatus=LocalDungeonRechallengeStatus.EntryCostUnavailable;}
+            if(peerStatus==LocalDungeonRechallengeStatus.FatigueUnavailable)
+                return outcome with {Rechallenge=LocalDungeonRechallengeStatus.FatigueUnavailable};
+            if(peerStatus==LocalDungeonRechallengeStatus.EntryCostUnavailable&&merged==LocalDungeonRechallengeStatus.Allowed)
+                merged=LocalDungeonRechallengeStatus.EntryCostUnavailable;
+        }
+        return merged==outcome.Rechallenge?outcome:outcome with {Rechallenge=merged};
     }
     private static byte[] Frame(byte kind,ushort opcode,ushort sequence,byte[] body)=>PacketCodec.EncodeGame(PacketDirection.ServerToClient,kind,opcode,sequence,body);
 }

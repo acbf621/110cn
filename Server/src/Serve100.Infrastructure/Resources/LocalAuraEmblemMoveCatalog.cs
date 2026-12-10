@@ -10,23 +10,38 @@ public sealed class LocalAuraEmblemMoveCatalog(PvfResourceProvider provider):ILo
     private readonly LocalEmblemSocketCatalog _emblems=new(provider);
     private readonly object _gate=new();
     private LocalAuraEmblemMoveDefinition? _source;
+    private readonly Dictionary<uint,LocalAuraEmblemMoveDefinition> _sources=[];
     private readonly Dictionary<uint,LocalSpecialTemplate> _auras=[];
     private readonly Dictionary<uint,int> _colors=[];
     public LocalAuraEmblemMoveDefinition? Source {get{lock(_gate)return _source;}}
-    public LocalSpecialTemplate? Aura(uint id){lock(_gate)return _auras.GetValueOrDefault(id);}
-    public int EmblemColor(uint id){lock(_gate)return _colors.GetValueOrDefault(id);}
-    public void PrepareSource()
+    public LocalAuraEmblemMoveDefinition? SourceFor(uint templateId)
     {
         lock(_gate)
         {
-            if(_source is not null)return;
-            string path=_resources.Resolve("stackable",LocalAuraEmblemMoveRules.SourceTemplate);
-            _source=ParseSource(_resources.Text(path),_resources.Hash(path));
+            if(_sources.TryGetValue(templateId,out var found))return found;
+            return templateId==LocalAuraEmblemMoveRules.SourceTemplate?_source:null;
+        }
+    }
+    public LocalSpecialTemplate? Aura(uint id){lock(_gate)return _auras.GetValueOrDefault(id);}
+    public int EmblemColor(uint id){lock(_gate)return _colors.GetValueOrDefault(id);}
+    public void PrepareSource()=>PrepareSource(LocalAuraEmblemMoveRules.SourceTemplate);
+    public void PrepareSource(uint templateId)
+    {
+        lock(_gate)
+        {
+            if(_sources.ContainsKey(templateId))return;
+            if(_sources.Count>=256)throw new InvalidDataException("Aura transfer ticket catalog exceeds its bound");
+            string path=_resources.Resolve("stackable",templateId);
+            var parsed=ParseSource(templateId,_resources.Text(path),_resources.Hash(path));
+            _sources[templateId]=parsed;
+            if(templateId==LocalAuraEmblemMoveRules.SourceTemplate)_source=parsed;
         }
     }
     public void Prepare(uint source,uint destination,ImmutableArray<uint> emblems)
+        =>Prepare(LocalAuraEmblemMoveRules.SourceTemplate,source,destination,emblems);
+    public void Prepare(uint couponTemplateId,uint source,uint destination,ImmutableArray<uint> emblems)
     {
-        PrepareSource();
+        PrepareSource(couponTemplateId);
         lock(_gate)
         {
             foreach(uint id in new[]{source,destination})
@@ -49,11 +64,13 @@ public sealed class LocalAuraEmblemMoveCatalog(PvfResourceProvider provider):ILo
         }
     }
     public static LocalAuraEmblemMoveDefinition ParseSource(string text,string hash)
+        =>ParseSource(LocalAuraEmblemMoveRules.SourceTemplate,text,hash);
+    public static LocalAuraEmblemMoveDefinition ParseSource(uint templateId,string text,string hash)
     {
         var script=new GiftResourceScript(text);
         if(script.Section("action type")!="`[emblem move]`"||script.Section("stackable type")!="`[etc]` 1")
             throw new InvalidDataException("Aura transfer source action differs");
-        var template=LocalPvfGiftItemTemplates.Parse(LocalAuraEmblemMoveRules.SourceTemplate,false,text,hash);
+        var template=LocalPvfGiftItemTemplates.Parse(templateId,false,text,hash);
         var places=Regex.Matches(script.Section("action usable place"),@"`\[([^\]]+)\]`").Select(match=>match.Groups[1].Value).ToImmutableArray();
         if(template.Kind!=LocalItemKind.Stackable||template.FirstBagSlot!=65||template.LastBagSlot!=120||places.IsDefaultOrEmpty
             ||places.Any(x=>x is not ("village" or "seria room" or "dont use assult")))throw new InvalidDataException("Aura transfer source acquisition or places differ");

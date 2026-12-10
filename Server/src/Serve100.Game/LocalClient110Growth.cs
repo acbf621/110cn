@@ -15,6 +15,7 @@ public enum Client110GrowthItemKind
     OptionLotteryCrystal,    // [new random option lottery] / 锁词条晶体 / 魔方
     EquipmentLotteryCrystal, // [new random option equipment lottery] (变异的次元晶体，变换定制史诗本体与4词条)
     MistGearTicket,          // [mistgear ticket] (星辰百变装备兑换券)
+    MistGearMaterial,        // etc/epicitemexchange.etc [available basic item] (璀璨的星辰百变装备原料 10342938)
     WeaponCloneTransform, // [transform weapon clone avartar] 1/2 (精致/完美武器变换器)
     SkinCloneTransform,   // [transform skin clone avartar] 1/2 (精致/完美皮肤变换器)
     BakalWeaponEffectRegistration
@@ -1266,8 +1267,19 @@ public static partial class LocalClient110GrowthRules
         {
             RequireUsableTicket(source, now);
             var meta = catalog.InspectStackable(source.Template.TemplateId);
-            if (meta is not { Kind: Client110GrowthItemKind.MistGearTicket })
+            if (meta is not { Kind: Client110GrowthItemKind.MistGearTicket or Client110GrowthItemKind.MistGearMaterial })
                 throw new InvalidDataException("Source stackable is not a MistGear exchange ticket");
+
+            // 璀璨的星辰百变装备原料 (10342938) 免材料/金币，但按客户端图鉴规则扣减所选 4 条图鉴属性各 1 个；小百变兑换券直出免扣图鉴
+            var nextGameplay = character.Gameplay;
+            if (meta.Kind == Client110GrowthItemKind.MistGearMaterial)
+            {
+                for (int i = 0; i < 4; i++)
+                    nextGameplay = LocalCustomOptionCollectionRules.ConsumeOption(nextGameplay, targetTemplate.WornSlot, opts[i], 1);
+            }
+            var nextCharacter = ReferenceEquals(nextGameplay, character.Gameplay)
+                ? character
+                : character with { Gameplay = nextGameplay };
 
             // 生成全新 75 级星辰百变史诗放入背包
             uint qualitySeed = (uint)((Math.Abs(seed) % 999_999_997) + 1);
@@ -1291,13 +1303,13 @@ public static partial class LocalClient110GrowthRules
 
             var grant = new LocalAssetGrant(targetTemplate, 1, attrs, raw.ToImmutableArray());
             var debits = ImmutableArray.Create(new LocalAssetDebit(source.InstanceId, 1, source));
-            var next = LocalAssetMutations.PlanChange(account, before, debits, [grant], new());
+            var next = LocalAssetMutations.PlanChange(account, before, debits, [grant], new(), nextCharacter: nextCharacter);
             var grantedRow = LocalItemRules.All(next).Single(r =>
                 r.Template.TemplateId == targetTemplate.TemplateId
                 && r.Attributes.Epic110Options == mistOptions
                 && !rows.Any(old => old.InstanceId == r.InstanceId));
-            ValidatePlannedAssets(account, character, next);
-            return new LocalClient110GrowthPlan(cmd, now, seed, character, next,
+            ValidatePlannedAssets(account, nextCharacter, next);
+            return new LocalClient110GrowthPlan(cmd, now, seed, nextCharacter, next,
                 new LocalClient110GrowthResult(
                     ExchangeType: cmd.ExchangeType,
                     ResultItemId: targetTemplate.TemplateId,
@@ -1638,8 +1650,10 @@ public sealed class LocalClient110GrowthExecutor(
             token.ThrowIfCancellationRequested();
             LocalAssetsRules.Validate(before, account);
 
+            // DNF.exe 实证: C2092 byte[19]==0(0x140875bf0 右按钮「应用转换属性」)应用新词条,
+            // byte[19]==1(0x140875af0->0x1408761b0 左按钮「应用当前属性」/关窗)保留旧词条。
             if (command is LocalClient110BakalWeaponFlameApplyCommand applyCmd
-                && applyCmd.ApplyNewOption == 1
+                && applyCmd.ApplyNewOption == 0
                 && applyCmd.CandidateOption2 == 0
                 && context.Snapshot.Get<LocalBakalPendingRoll>() is { } pendingRoll)
             {

@@ -18,7 +18,8 @@ public sealed record LocalStormLaneEntryInput(string Policy,ushort Character,Gui
 
 public static class LocalStormLaneRules
 {
-    public const int Gate=182,RecentCount=7,HiddenRouteRate=10;
+    public const int Gate=182,Client110Gate=350,RecentCount=7,HiddenRouteRate=10;
+    public static bool SupportedGate(int gate)=>gate is Gate or Client110Gate;
     public const uint RewardMultiplier=50;
     public const string RewardPolicy="LocalStormLaneRewards/item-chance50-gold-amount50/v1";
     public const string Policy="LocalStormLaneRoutes/v2",LegacyPolicy="LocalStormLaneNormalRoutes/v1",

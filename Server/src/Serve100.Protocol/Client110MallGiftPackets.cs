@@ -32,6 +32,7 @@ public static class Client110MallGiftPackets
     public const ushort MileageNoticeOpcode = 413;            // Native NOTI 413 consumer 0x3fe1620 (13B)
     public const ushort ContainerBagCouponOpcode = 422;       // Native C422 0x458e360 (no ACK)
     public const ushort ItemActionOpcode = 507;               // Native C507 (19B) / ACK 507
+    public const ushort VipServiceNoticeOpcode = 487;          // Native NOTI 487 consumer 0x3f38660 (1B U8 vipTier 0..3)
     public const ushort CashPackageOpenOpcode = 510;          // Native C510 / ACK 510 0x3fa9130
     public const ushort CrystalContractOpcode = 527;          // Native C527 0x2a8e430 / ACK 527 0x3f964e0
     public const ushort ShopPurchaseCountOpcode = 707;        // Native C707 0x3bf123c / ACK 707 0x3f9e220
@@ -335,7 +336,7 @@ public static class Client110MallGiftPackets
     public static byte[] AvatarBag188(IReadOnlyList<LocalSpecialItemView> items, ushort expansion = 0)
     {
         ArgumentNullException.ThrowIfNull(items);
-        if (expansion > 360 || expansion % 8 != 0 || items.Count > 120 + expansion
+        if (expansion > 520 || expansion % 8 != 0 || items.Count > 120 + expansion
             || items.Any(r => r is null || r.Slot >= 120 + expansion || r.Avatar is null || r.Pet is not null)
             || items.Select(r => r.Slot).Distinct().Count() != items.Count)
         {
@@ -577,6 +578,14 @@ public static class Client110MallGiftPackets
     // Native NOTI 1037 consumer (0x3fce510): U32(buyCount) = 4B.
     public static byte[] BuyCountExtraNoticeN1037(uint buyCount)
         => new PacketWriter(BuyCountNoticeBytes).U32(buyCount).Bytes();
+
+    // Native NOTI 487 consumer (0x3f38660): 1B U8(vipTier), 0 clears, 1/2/3 equips hidden VIP item & HUD icon.
+    public static byte[] VipServiceNoticeN487(byte tier)
+    {
+        if (tier > 3)
+            throw new ProtocolException("110CN N487 VIP tier must be within 0..3");
+        return [tier];
+    }
 
     // Native NOTI 1755 consumer (0x4009d50): U8(count) + count * [U8(type) + U64(remaining)].
     public static byte[] PremiumBatchNoticeN1755(IReadOnlyList<(byte Type, ulong Remaining)>? entries = null)

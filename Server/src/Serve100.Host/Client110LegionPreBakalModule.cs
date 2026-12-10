@@ -5066,7 +5066,9 @@ public static class Client110LegionPreBakalModule
 
                         if (activeScope.IsMultiMemberParty
                             && report.ReportedOwnerKey != activeCharacter.Id
-                            && activeScope.OnlineMembers.Any(m => m.Character.Id == report.ReportedOwnerKey)
+                            && (report.ReportedOwnerKey == 0
+                                || report.ReportedOwnerKey == ushort.MaxValue
+                                || activeScope.OnlineMembers.Any(m => m.Character.Id == report.ReportedOwnerKey))
                             && packet.Body.Length >= 6)
                         {
                             byte[] patchedDeath = packet.Body.ToArray();

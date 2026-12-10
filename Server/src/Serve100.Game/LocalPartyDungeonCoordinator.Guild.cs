@@ -6,7 +6,7 @@ namespace Serve100.Game;
 
 public sealed partial class LocalPartyDungeonCoordinator
 {
-    internal static bool PersonalEvent(SessionCommand command)=>command is LocalPlayerDeathCommand or LocalCoinRevivalCommand
+    internal static bool PersonalEvent(SessionCommand command)=>command is LocalPlayerDeathCommand or LocalCoinRevivalCommand {IsPeerAssist:false}
         or LocalDeathExpiryCommand or LocalDungeonPickupCommand or LocalDungeonPickupBatchCommand or LocalDungeonFreeCardCommand
         or LocalDungeonPaidCardCommand or LocalDungeonCardTimeoutCommand or LocalDungeonCardScrollCommand or LocalDungeonCardLayoutCommand
         or LocalDungeonCardSkipCommand or LocalDungeonSettlementExitCommand {Action:2} or LocalDungeonLuckTickCommand;
@@ -47,23 +47,35 @@ public sealed partial class LocalPartyDungeonCoordinator
         if(weiyang&&command is LocalDungeonPickupCommand pickup)
             return await PickupWeiyangAsync(sender,pickup,participants.Single(p=>p.Member.Identity==sender),reservations,previous.Roster,token);
         LocalGuildPartyDungeonReturnCommand? expiryReturn=null;
+        Participant? peerReviveTarget=null;
         if(command is LocalDeathExpiryCommand or LocalCoinRevivalCommand)
         {
             var producer=participants.Single(p=>p.Member.Identity==sender);var death=producer.Run;long now=Stopwatch.GetTimestamp();
-            if(weiyang&&death.DungeonCleared&&death.Death is not null)
-                return new(true,"Ignored",null,previous.Roster,[new(sender,new LocalRevivalOutcome(LocalRevivalStatus.Ignored,
-                    producer.Account!,producer.Snapshot.Get<LocalAssetsSnapshot>(),death))]);
-            if(command is LocalDeathExpiryCommand expiry&&(expiry.Run!=death.RunId||expiry.Cycle!=death.DeathCycle||!LocalRevivalRules.Due(death,now,Stopwatch.Frequency)))
-                return new(true,"Ignored",null,previous.Roster,[new(sender,new LocalRevivalOutcome(LocalRevivalStatus.Ignored,producer.Account!,producer.Snapshot.Get<LocalAssetsSnapshot>(),death))]);
-            if(death.Death is not null&&LocalRevivalRules.Due(death,now,Stopwatch.Frequency))
+            if(command is LocalCoinRevivalCommand assistCoin&&assistCoin.Target!=producer.Member.Identity.Character)
             {
-                if(command is LocalCoinRevivalCommand coin&&coin.Target!=producer.Member.Identity.Character)return Rejected(previous.Roster,"Late revival target differs from its actual source member");
-                if(participants.Any(p=>p.Run.DungeonCleared||p.Run.Phase!=LocalDungeonPhase.Ready
-                    ||!LocalRevivalRules.Due(p.Run,now,Stopwatch.Frequency)||p.Snapshot.Get<LocalAssetsSnapshot>() is not {} inventory
-                    ||!LocalGuildPartyDungeonCombatRules.DefeatedMember(p.Account!,inventory,p.Run)))
-                    return command is LocalDeathExpiryCommand?new(true,"Ignored",null,previous.Roster,[])
-                        :Rejected(previous.Roster,"This member's revival window expired");
-                expiryReturn=new(death.RunId,producer.Member.Identity.Character,death.DeathCycle,now,command);
+                peerReviveTarget=participants.FirstOrDefault(p=>p.Member.Identity.Character==assistCoin.Target);
+                if(peerReviveTarget is null||peerReviveTarget.Run.Death is null
+                    ||(!assistCoin.AllowExpiredWindow&&LocalRevivalRules.Due(peerReviveTarget.Run,now,Stopwatch.Frequency)))
+                    return Rejected(previous.Roster,"Target teammate is not awaiting coin revival");
+                command=assistCoin with {IsPeerAssist=true};
+            }
+            else
+            {
+                if(weiyang&&death.DungeonCleared&&death.Death is not null)
+                    return new(true,"Ignored",null,previous.Roster,[new(sender,new LocalRevivalOutcome(LocalRevivalStatus.Ignored,
+                        producer.Account!,producer.Snapshot.Get<LocalAssetsSnapshot>(),death))]);
+                if(command is LocalDeathExpiryCommand expiry&&(expiry.Run!=death.RunId||expiry.Cycle!=death.DeathCycle||!LocalRevivalRules.Due(death,now,Stopwatch.Frequency)))
+                    return new(true,"Ignored",null,previous.Roster,[new(sender,new LocalRevivalOutcome(LocalRevivalStatus.Ignored,producer.Account!,producer.Snapshot.Get<LocalAssetsSnapshot>(),death))]);
+                if(death.Death is not null&&LocalRevivalRules.Due(death,now,Stopwatch.Frequency))
+                {
+                    if(command is LocalCoinRevivalCommand coin&&coin.Target!=producer.Member.Identity.Character)return Rejected(previous.Roster,"Late revival target differs from its actual source member");
+                    if(participants.Any(p=>p.Run.DungeonCleared||p.Run.Phase!=LocalDungeonPhase.Ready
+                        ||!LocalRevivalRules.Due(p.Run,now,Stopwatch.Frequency)||p.Snapshot.Get<LocalAssetsSnapshot>() is not {} inventory
+                        ||!LocalGuildPartyDungeonCombatRules.DefeatedMember(p.Account!,inventory,p.Run)))
+                        return command is LocalDeathExpiryCommand?new(true,"Ignored",null,previous.Roster,[])
+                            :Rejected(previous.Roster,"This member's revival window expired");
+                    expiryReturn=new(death.RunId,producer.Member.Identity.Character,death.DeathCycle,now,command);
+                }
             }
         }
         LocalRevivalAllowance? sharedAllowance=null;
@@ -111,10 +123,14 @@ public sealed partial class LocalPartyDungeonCoordinator
             var producer=participants.SingleOrDefault(p=>p.Member.Identity.Character==report.ReportedOwnerKey)
                 ??participants.Single(p=>p.Member.Identity==sender);
             bool replay=report.ActorKey<ushort.MaxValue&&previous.Run.DeadActors.Contains((ushort)report.ActorKey);
-            if(!LocalDungeonCombatRules.BodyMatches(report)||!replay&&(producer.Run.Death is not null||producer.Account!.Selected!.Gameplay.Progression.Hp==0))
+            bool anyLivingInParty=participants.Any(p=>p.Run.Death is null&&p.Account?.Selected?.Gameplay.Progression.Hp>0);
+            bool recentSelfDeath=producer.Run.Death is not null||producer.Account!.Selected!.Gameplay.Progression.Hp==0;
+            // 允许脱手/持续技能在队员阵亡瞬间（队内有人存活或本局尚未全灭超时关闭）合法入账，防止回发 ACK39 拒绝造成客户端幽灵白怪锁门。
+            if(!LocalDungeonCombatRules.BodyMatches(report)||(!replay&&recentSelfDeath&&!anyLivingInParty&&previous.Run.Phase!=LocalDungeonPhase.Ready))
                 return Rejected(previous.Roster,"Guild death report lacks its complete native body and living source");
         }
-        bool personal=PersonalEvent(command)||command is LocalDungeonBossConfirmationCommand&&LocalOperationHopeAdmission.IsWisdomPartyRun(previous.Run)
+        bool peerAssist=peerReviveTarget is not null&&command is LocalCoinRevivalCommand {IsPeerAssist:true};
+        bool personal=PersonalEvent(command)||peerAssist||command is LocalDungeonBossConfirmationCommand&&LocalOperationHopeAdmission.IsWisdomPartyRun(previous.Run)
             ||weiyang&&(command is LocalDungeonPlayResultCommand or LocalDungeonTryConfirmPendingCommand or LocalDungeonDrainWeiyangResultCommand
                 ||command is LocalDungeonBossConfirmationCommand confirmation&&!LocalWeiyangCompletion.IsFinalBoss(previous.Run,confirmation.Actor));
         if(expiryReturn is not null)personal=false;
@@ -153,11 +169,16 @@ public sealed partial class LocalPartyDungeonCoordinator
         }
         else foreach(var participant in participants)
         {
-            if(personal&&participant.Member.Identity!=sender)continue;
+            if(personal&&participant.Member.Identity!=sender&&(!peerAssist||participant.Member.Identity!=peerReviveTarget!.Member.Identity))continue;
             var capture=new LocalPartyDungeonPlanningStore(assetsStore,guildStore);
             var executor=guildEventPlannerFactory(capture,capture);
             var localCommand=expiryReturn is not null?new LocalDungeonReturnCommand(Expired:true)
-                :command is LocalDungeonMoveCommand move&&participant.Run.Death is not null&&participant.Member.Identity!=sender?move with {PartyFollower=true}
+                :peerAssist&&command is LocalCoinRevivalCommand peerCoin
+                    ?(participant.Member.Identity==sender
+                        ?peerCoin with {Target=sender.Character,PeerSponsorDebitOnly=true,SponsorTargetActor=peerReviveTarget!.Member.Identity.Character,
+                            SponsoredDeathCycle=peerReviveTarget.Run.DeathCycle,SponsoredDeathInput=peerReviveTarget.Run.Death?.Input}
+                        :peerCoin with {PeerSponsoredTarget=true})
+                :command is LocalDungeonMoveCommand move&&participant.Run.Death is not null?move with {PartyFollower=true}
                 :!guild&&command is LocalDungeonBossConfirmationCommand boss&&participant.Member.Identity!=sender?boss with {Sequence=0,PartyMirror=weiyang}:command;
             var effect=await executor.ExecuteAsync(localCommand,new(participant.Member.Identity.Session.Id,participant.Snapshot),token);
             using var prepared=effect.Prepared;var outcome=(prepared?.Success??effect).Outcome;
@@ -201,7 +222,20 @@ public sealed partial class LocalPartyDungeonCoordinator
         {
             if(commits.Count!=0)
             {
-                if(!personal&&commits.Count!=participants.Length)throw new InvalidDataException("Shared guild event omitted a participant write");
+                if(!personal&&commits.Count!=participants.Length)
+                {
+                    var committedOwners=commits.Select(c=>c.Expected.OwnerGuid).ToHashSet();
+                    foreach(var participant in participants)
+                    {
+                        if(committedOwners.Contains(participant.Account!.OwnerGuid))continue;
+                        LocalAssetsSnapshot before;
+                        try{before=await assetsStore.ReadAssetsAsync(participant.Account!,token);}
+                        catch(LocalEntryLeaseException){return Rejected(previous.Roster,"A member's durable lease changed while finalizing the shared event");}
+                        var outcome=results.FirstOrDefault(p=>p.Identity==participant.Member.Identity)?.Outcome;
+                        var nextRun=outcome is null?participant.Run:GuildRun(outcome)??participant.Run;
+                        commits.Add(new(participant.Account!,before,participant.Account!.Selected!,before,participant.Run,nextRun));
+                    }
+                }
                 var plan=new LocalGuildPartyDungeonWritePlan(previous.Roster,expiryReturn??command,commits.ToImmutable());
                 // Validate exactly the baseline used for this frozen rebase.
                 // A later guild change belongs to the writer's locked compare
@@ -219,15 +253,20 @@ public sealed partial class LocalPartyDungeonCoordinator
                 }
                 catch(LocalEntryPersistenceException){return Rejected(previous.Roster,"Guild party preparation rolled back; the original frozen event is retained");}
                 catch(LocalGuildProgressChangedException){return Rejected(previous.Roster,"Guild progress advanced during commit; retry preserves the original frozen reward");}
-                if(write.ProposedMembers.Length!=commits.Count)throw new InvalidDataException("Guild party writer omitted a committed member");
-                results=results.Select(projection=>
+                catch(InvalidDataException error){return Rejected(previous.Roster,error.Message);}
+                if(write.ProposedMembers.Length!=commits.Count)return Rejected(previous.Roster,"Guild party writer omitted a committed member");
+                try
                 {
-                    int index=Enumerable.Range(0,commits.Count).SingleOrDefault(i=>commits[i].Expected.OwnerGuid==projection.Identity.Session.Id,-1);
-                    if(index<0)return projection;
-                    var result=write.ProposedMembers[index];var request=commits[index];
-                    LocalPreparedGameplayProof.Validate(new ProposedWrite(result),request.Expected,request.Before,request.Character,request.Assets);
-                    return projection with{Outcome=GuildOutcome(projection.Outcome,result.Account,result.Assets)};
-                }).ToImmutableArray();
+                    results=results.Select(projection=>
+                    {
+                        int index=Enumerable.Range(0,commits.Count).SingleOrDefault(i=>commits[i].Expected.OwnerGuid==projection.Identity.Session.Id,-1);
+                        if(index<0)return projection;
+                        var result=write.ProposedMembers[index];var request=commits[index];
+                        LocalPreparedGameplayProof.Validate(new ProposedWrite(result),request.Expected,request.Before,request.Character,request.Assets);
+                        return projection with{Outcome=GuildOutcome(projection.Outcome,result.Account,result.Assets)};
+                    }).ToImmutableArray();
+                }
+                catch(InvalidDataException error){return Rejected(previous.Roster,error.Message);}
             }
             var cohort=previous with {Run=canonical,PendingGuildEvent=null,Loaded=command is LocalDungeonLoadedCommand
                 ?participants.Select(p=>p.Member.Identity.Session.Id).ToImmutableHashSet():command is LocalDungeonMoveCommand?ImmutableHashSet<Guid>.Empty:previous.Loaded,

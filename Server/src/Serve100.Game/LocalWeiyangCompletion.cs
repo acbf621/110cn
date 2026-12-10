@@ -43,7 +43,9 @@ public static class LocalWeiyangCompletion
             if(!actors.TryGetValue(actor,out var source))throw new InvalidDataException("Weiyang clear records a death outside its frozen actor allocation");
             var result=LocalDungeonCombatRules.ReadCommittedDeath(account,assets,run,source.Room,actor);
             deaths.Add(actor,result);
-            lastDeathRevision=Math.Max(lastDeathRevision,assets.Receipts[LocalDungeonCombatRules.DeathKey(run,source.Room,actor)].Revision);
+            // 仅按阻塞怪（BlocksRoom）统计最后死亡版本，允许 Boss 死后打破非阻塞宝箱/破坏物而不误拒换票与结算退图。
+            if(source.Monster.BlocksRoom)
+                lastDeathRevision=Math.Max(lastDeathRevision,assets.Receipts[LocalDungeonCombatRules.DeathKey(run,source.Room,actor)].Revision);
         }
         ushort roomFirst=LocalDungeonNavigation.ActorBase(run with {Room=current});var bosses=new List<ushort>();var clears=new List<ushort>();
         for(int i=0;i<current.Monsters.Length;i++)

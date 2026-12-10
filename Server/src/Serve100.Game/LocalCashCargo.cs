@@ -19,8 +19,21 @@ public static class LocalCashCargoRules
         new(104891,10304726,232,248),new(104892,10304727,248,264)
     ];
 
+    public static ImmutableArray<LocalCashCargoStage> ExtendedStages {get;}=
+    [
+        new(106378,10333160,24,40),new(106379,10333161,40,56),new(106380,10333162,56,72),
+        new(106381,10333163,72,88),new(106382,10333164,88,104),new(106383,10333165,104,120),
+        new(106384,10333166,120,136),new(106385,10333167,136,152),
+        new(106386,10333168,152,168),new(106387,10333169,168,184),new(106388,10333170,184,200),
+        new(106389,10333171,200,216),new(106390,10333172,216,232),
+        new(106391,10333173,232,248),new(106392,10333174,248,264)
+    ];
+
     public static ushort Target(uint commodity,uint template)
         =>Stages.FirstOrDefault(stage=>stage.Commodity==commodity && stage.TemplateId==template)?.Capacity??0;
+
+    public static ushort ExtendedTarget(uint commodity,uint template)
+        =>ExtendedStages.FirstOrDefault(stage=>stage.Commodity==commodity && stage.TemplateId==template)?.Capacity??0;
 
     public static LocalAssetsSnapshot PlanPurchase(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalCashOffer offer)
     {
@@ -28,7 +41,7 @@ public static class LocalCashCargoRules
         var stage=Stages.FirstOrDefault(row=>row.Commodity==offer.Commodity && row.TemplateId==offer.TemplateId);
         bool stageMatched=stage is not null && (before.PersonalCargoCapacity==stage.PreviousCapacity
             ||(before.PersonalCargoCapacity==8 && stage.Commodity==100064));
-        if(stage is null || offer.TargetPersonalCargoCapacity!=stage.Capacity || !stageMatched
+        if(stage is null || offer.TargetPersonalCargoCapacity!=stage.Capacity || offer.TargetExtendedPersonalCargoCapacity!=0 || !stageMatched
             || offer.Count!=1 || offer.Cera is 0 or >int.MaxValue || offer.TargetBagExpansion!=0 || offer.TargetAccountCargoCapacity!=0
             || offer.TargetAvatarExpansion!=0 || offer.NameTag is not null || offer.RevivalCoins
             || offer.PetTemplate is not null || offer.BonusItems.IsDefault || !offer.BonusItems.IsEmpty
@@ -39,18 +52,49 @@ public static class LocalCashCargoRules
             with {PersonalCargoCapacity=stage.Capacity};
     }
 
+    public static LocalAssetsSnapshot PlanExtendedPurchase(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalCashOffer offer)
+    {
+        LocalAssetsRules.Validate(before,account);
+        var stage=ExtendedStages.FirstOrDefault(row=>row.Commodity==offer.Commodity && row.TemplateId==offer.TemplateId);
+        bool stageMatched=stage is not null && (before.ExtendedPersonalCargoCapacity==stage.PreviousCapacity
+            ||(before.ExtendedPersonalCargoCapacity==8 && stage.Commodity==106378));
+        if(stage is null || offer.TargetExtendedPersonalCargoCapacity!=stage.Capacity || offer.TargetPersonalCargoCapacity!=0 || !stageMatched
+            || offer.Count!=1 || offer.Cera is 0 or >int.MaxValue || offer.TargetBagExpansion!=0 || offer.TargetAccountCargoCapacity!=0
+            || offer.TargetAvatarExpansion!=0 || offer.NameTag is not null || offer.RevivalCoins
+            || offer.PetTemplate is not null || offer.BonusItems.IsDefault || !offer.BonusItems.IsEmpty
+            || offer.AccountRestriction!=0 || offer.AccountLimit!=0 || offer.CharacterRestriction!=0 || offer.CharacterDailyLimit!=0)
+            throw new InvalidDataException("Extended personal cargo purchase requires its next matched native stage and complete cash offer");
+        if(before.Cera<offer.Cera)throw new InvalidDataException("Insufficient CERA");
+        return LocalAssetMutations.PlanChange(account,before,[],[],new(Cera:-(long)offer.Cera))
+            with {ExtendedPersonalCargoCapacity=stage.Capacity};
+    }
+
     public static void ValidateTransition(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalCharacter character,LocalAssetsSnapshot next)
     {
-        if(next.PersonalCargoCapacity==before.PersonalCargoCapacity)return;
         var previous=account.Selected!;
-        bool validStep=Stages.Any(stage=>stage.PreviousCapacity==before.PersonalCargoCapacity && stage.Capacity==next.PersonalCargoCapacity)
-            ||(before.PersonalCargoCapacity==8 && next.PersonalCargoCapacity==40);
-        if(!validStep
-            || next.Cera>=before.Cera
-            || !LocalItemRules.SameAssets(before,next with {Cera=before.Cera,PersonalCargoCapacity=before.PersonalCargoCapacity})
-            || character.Level!=previous.Level || character.State!=previous.State
-            || !character.Stats.Values.OrderBy(pair=>pair.Key).SequenceEqual(previous.Stats.Values.OrderBy(pair=>pair.Key))
-            || !LocalItemRules.SameProfile(character.Gameplay,previous.Gameplay))
-            throw new InvalidDataException("Personal cargo expansion must purchase exactly its next stage without changing unrelated facts");
+        if(next.PersonalCargoCapacity!=before.PersonalCargoCapacity)
+        {
+            bool validStep=Stages.Any(stage=>stage.PreviousCapacity==before.PersonalCargoCapacity && stage.Capacity==next.PersonalCargoCapacity)
+                ||(before.PersonalCargoCapacity==8 && next.PersonalCargoCapacity==40);
+            if(!validStep
+                || next.Cera>=before.Cera
+                || !LocalItemRules.SameAssets(before,next with {Cera=before.Cera,PersonalCargoCapacity=before.PersonalCargoCapacity})
+                || character.Level!=previous.Level || character.State!=previous.State
+                || !character.Stats.Values.OrderBy(pair=>pair.Key).SequenceEqual(previous.Stats.Values.OrderBy(pair=>pair.Key))
+                || !LocalItemRules.SameProfile(character.Gameplay,previous.Gameplay))
+                throw new InvalidDataException("Personal cargo expansion must purchase exactly its next stage without changing unrelated facts");
+        }
+        if(next.ExtendedPersonalCargoCapacity!=before.ExtendedPersonalCargoCapacity)
+        {
+            bool validStep=ExtendedStages.Any(stage=>stage.PreviousCapacity==before.ExtendedPersonalCargoCapacity && stage.Capacity==next.ExtendedPersonalCargoCapacity)
+                ||(before.ExtendedPersonalCargoCapacity==8 && next.ExtendedPersonalCargoCapacity==40);
+            if(!validStep
+                || next.Cera>=before.Cera
+                || !LocalItemRules.SameAssets(before,next with {Cera=before.Cera,ExtendedPersonalCargoCapacity=before.ExtendedPersonalCargoCapacity})
+                || character.Level!=previous.Level || character.State!=previous.State
+                || !character.Stats.Values.OrderBy(pair=>pair.Key).SequenceEqual(previous.Stats.Values.OrderBy(pair=>pair.Key))
+                || !LocalItemRules.SameProfile(character.Gameplay,previous.Gameplay))
+                throw new InvalidDataException("Extended personal cargo expansion must purchase exactly its next stage without changing unrelated facts");
+        }
     }
 }

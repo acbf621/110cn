@@ -46,7 +46,8 @@ internal static partial class LocalPartyDungeonHostTests
         fixture.QueuedBatch=batch=>
         {
             if(batch.Receiver!=0||!batch.Has(0,27)||entry is not null)return;
-            Check.Equal(0,LocalSessionProjectionGate.For(fixture.Core.Leader.Session).CurrentCount);
+            var party=fixture.Core.World.For(fixture.Core.Leader)!;
+            Check.Equal(0,LocalSessionProjectionGate.ForParty(party.Generation).CurrentCount);
             entry=fixture.Send(0,16,Enter());
             Check.True(!entry.IsCompleted,"Entry crossed the leader's incomplete selector projection");
             Check.Equal(0,fixture.Core.Store.Prepares);

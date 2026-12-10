@@ -63,6 +63,8 @@ public static class Client110ItemsAndGrowthTests
             OptionLevelTransferPreservesMaterialAndSwapsUpgradesFlow);
         yield return ("110CN C1722 inheritance: single-choice gold/material quote, cross-weapon, Bakal 3-option raw119, unrepaired gear, unsealed [sealing], no-NPC & worn N2265",
             Client110InheritanceFullRulesAndWornSyncFlow);
+        yield return ("110CN C1561 MistGear basic material (10342938) parses from epicitemexchange.etc, consumes 4 collection options (+N2431) & grants Lv.75 MistGear",
+            MistGearBasicMaterial10342938Flow);
         yield return ("110CN custom option collection: unseeded/null custom epics collect via C26/C2135/C2012, personal C235 & player disassembly stall with N2431",
             CustomOptionCollectionUnseededAndExpertDisassemblyFlow);
         yield return ("110CN fame excludes cosmetic skin slots (11 aura skin, 33 pet skin), offhand weapon (24) & untagged PVF weapon/aura skins",
@@ -4510,6 +4512,132 @@ public static class Client110ItemsAndGrowthTests
         Check.True(sent256.Any(p => p.Class == 1 && p.Opcode == 256), "C256 must reply ACK256");
         Check.True(sent256.Any(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 0), "C256 must emit lightweight N14(list=0) delta");
         Check.True(!sent256.Any(p => p.Class == 0 && p.Opcode == 13), "C256 Used must NOT emit full N13 bag snapshot");
+    }
+
+    private static async Task MistGearBasicMaterial10342938Flow()
+    {
+        // 1) 静态解析 etc/epicitemexchange.etc 中星辰百变组 10 的 [available basic item] 10342938
+        const string sampleExchange = """
+            [regular exchange]
+            [ability group]
+            6
+            [available basic item]
+            99999999
+            [/ability group]
+            [ability group]
+            10
+            [available basic item]
+            10342938
+            [/ability group]
+            [/regular exchange]
+            """;
+        var parsedBasics = Client110GrowthCatalog.ParseMistGearBasicMaterials(sampleExchange);
+        Check.True(parsedBasics.Contains(10342938u), "Group 10 [available basic item] 10342938 must be parsed");
+        Check.True(!parsedBasics.Contains(99999999u), "Non-MistGear group [available basic item] must be excluded");
+
+        // 2) 若本机存在真实 110CN PVF 及 Client110Profile.json，验证 InspectStackable(10342938) 直接返回 MistGearMaterial
+        const string pvfPath = @"C:\Games\110CN\110CN\Script.pvf";
+        const string profilePath = @"E:\PC\DNF100\DNF100\CloudLauncher100\worktrees\bridge-110cn-20261123\artifacts\CloudRelease110\20261125-cloud110\CloudServer110\game\Data\Client110Profile.json";
+        if (File.Exists(pvfPath) && File.Exists(profilePath))
+        {
+            using var provider = new PvfResourceProvider(pvfPath, clientProfilePath: profilePath, budgetPolicy: ResourceBudgetPolicy.ForVersion("110"));
+            var realCatalog = new Client110GrowthCatalog(provider);
+            var realMeta = realCatalog.InspectStackable(10342938u);
+            Check.True(realMeta is { Kind: Client110GrowthItemKind.MistGearMaterial },
+                $"Real PVF 10342938 must inspect as MistGearMaterial, got {realMeta}");
+        }
+
+        // 3) 端到端 C1561：放入大百变原料 10342938，图鉴不足拒单 (15B)，图鉴充足时消耗 1 个 10342938 + 扣减 4 条图鉴并推 N2431 + 发放 Lv.75 纯净星辰百变史诗 (13B ACK1561)
+        var store = new InMemoryGrowthStore();
+        var catalog = new MistGearBasicMaterialTestCatalog();
+        var executor = new LocalClient110GrowthExecutor(store, catalog, new SeedOnlyExecutor(), clock: () => 1_750_000_000L, seedGenerator: () => 12345);
+        await using var session = new GameSession(88, executor);
+
+        var materialItem = new LocalItemAsset(
+            Guid.NewGuid(),
+            new LocalItemTemplate(10342938u, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 1, 0, 1, ushort.MaxValue, HashA),
+            1u, 0, 121, new LocalItemAttributes(0, 0), new byte[119].ToImmutableArray(), ImmutableArray<byte>.Empty);
+
+        var (baseAccount, baseAssets) = BuildTownSessionState(session.Id, [materialItem], gold: 0);
+        store.Seed(baseAccount, baseAssets);
+        await session.SubmitAsync(new SeedCommand(baseAccount, baseAssets), CancellationToken.None);
+
+        var growthHandlers = Client110GrowthModule.BuildCommandHandlers();
+        var sent = new List<WirePacket>();
+        RouteContext MakeCtx() => new(
+            session,
+            (raw, _) => { sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask)
+        { Client110Bridge = true };
+
+        byte[] c1561Body = new PacketWriter(34)
+            .U32(121u).U32(10342938u).U8(0).U32(100390676u).U32(10u)
+            .U32(40001u).U32(40002u).U32(40003u).U32(40004u).U8(0).Bytes();
+
+        // 3a) 图鉴为空时应拒绝并返回精确 15B 失败包，且不消耗 10342938
+        sent.Clear();
+        var rReject = await growthHandlers[1561].HandleAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 1561, 1, false, c1561Body, c1561Body),
+            MakeCtx(), CancellationToken.None);
+        Check.Equal("Client110MistGearExchangeRejected", rReject.Outcome);
+        var ackReject = sent.Single(p => p.Class == 1 && p.Opcode == 1561).Body;
+        Check.Equal(15, ackReject.Length);
+        Check.Equal((byte)0, ackReject[0]);
+        Check.Equal(1u, LocalItemRules.All(store.CurrentAssets).Single(r => r.Slot == 121).Count);
+
+        // 3b) 写入 4 条自定义图鉴库存（耳环部位 group=25）后再次执行 C1561 -> 成功！
+        var seededGameplay = LocalCustomOptionCollectionRules.AddOptions(baseAccount.Selected!.Gameplay, 25, [40001, 40002, 40003, 40004]);
+        var seededChar = baseAccount.Selected! with { Gameplay = seededGameplay };
+        var seededAcc = baseAccount with
+        {
+            Characters = [seededChar],
+            Selected = seededChar
+        };
+        store.Seed(seededAcc, baseAssets);
+        await session.SubmitAsync(new SeedCommand(seededAcc, baseAssets), CancellationToken.None);
+
+        sent.Clear();
+        var rOk = await growthHandlers[1561].HandleAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 1561, 2, false, c1561Body, c1561Body),
+            MakeCtx(), CancellationToken.None);
+        Check.True(rOk.Outcome == "Client110MistGearExchangeSucceeded", $"Expected MistGearExchangeSucceeded, got {rOk.Outcome}: {rOk.Detail}");
+        var ackOk = sent.Single(p => p.Class == 1 && p.Opcode == 1561).Body;
+        Check.Equal(13, ackOk.Length);
+        Check.Equal((byte)1, ackOk[0]);
+        Check.Equal(10u, BinaryPrimitives.ReadUInt32LittleEndian(ackOk.AsSpan(1, 4)));
+        Check.Equal(100390676u, BinaryPrimitives.ReadUInt32LittleEndian(ackOk.AsSpan(5, 4)));
+        ushort grantedSlot = checked((ushort)BinaryPrimitives.ReadUInt32LittleEndian(ackOk.AsSpan(9, 4)));
+
+        Check.True(!LocalItemRules.All(store.CurrentAssets).Any(r => r.Template.TemplateId == 10342938u),
+            "Basic MistGear material 10342938 must be consumed");
+        var granted = LocalItemRules.All(store.CurrentAssets).Single(r => r.Location == 0 && r.Slot == grantedSlot);
+        Check.True(granted.Attributes.Epic110Options is { IsMistGear: true, ExtraFlags: 0x01, OptionExp: 755_039UL, Option0: 40001, Option1: 40002, Option2: 40003, Option3: 40004 },
+            "Granted MistGear must be Lv.75 pure MistGear with all 4 selected custom options");
+        Check.True(LocalMistGearRules.IsPureMistGear(granted), "Granted MistGear must be recognized as pure MistGear for unlimited future transforms");
+        Check.True(sent.Any(p => p.Class == 0 && p.Opcode == Client110GrowthPackets.CustomOptionCollectionNoticeOpcode),
+            "Consuming 4 collection options during basic MistGear exchange must push N2431");
+        foreach (ushort opt in new ushort[] { 40001, 40002, 40003, 40004 })
+        {
+            uint remaining = store.Account.Selected!.Gameplay.CustomOptionCollection.TryGetValue($"25:{opt}", out uint c) ? c : 0u;
+            Check.Equal(0u, remaining);
+        }
+    }
+
+    private sealed class MistGearBasicMaterialTestCatalog : ILocalClient110GrowthCatalog
+    {
+        public ulong Lv75Exp => 755_039UL;
+        public ulong ExpForLevel(int level, bool isSeon110 = false) => level >= 75 ? Lv75Exp : (ulong)level * 10_000UL;
+        public int LevelForExp(ulong exp, bool isSeon110 = false) => exp >= Lv75Exp ? 75 : (int)(exp / 10_000UL);
+        public ulong MaxExp(bool isSeon110 = false) => 1_000_000UL;
+        public ImmutableArray<ushort> ValidCustomOptions(uint templateId, ushort wornSlot) => [40001, 40002, 40003, 40004, 40005];
+        public Client110GrowthItemMeta? InspectStackable(uint templateId) => templateId == 10342938u
+            ? new Client110GrowthItemMeta(templateId, Client110GrowthItemKind.MistGearMaterial)
+            : null;
+        public LocalItemTemplate? PrepareEquipmentTemplate(uint templateId) => templateId == 100390676u
+            ? new LocalItemTemplate(100390676u, LocalItemKind.Equipment, 9, 64, 25, 1, 0, 105, ushort.MaxValue, HashB) { WornSlotIsNative = true }
+            : null;
+        public bool IsWeaponCloneMaterial(uint templateId) => false;
+        public Client110WeaponCloneTarget? ResolveWeaponCloneTarget(byte job, uint sourceAvatarTemplateId, uint transformMode, uint selectedTargetTemplateId, int seed) => null;
     }
 
     private sealed class LambdaExecutor(Func<SessionCommand, CommandEffect> run) : ICommandExecutor

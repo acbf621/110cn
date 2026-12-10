@@ -12,12 +12,13 @@ public sealed partial class LocalPartyDungeonCoordinator
         if(weiyangRun&&leader.Member.Identity.RaidChannel==69)
             return member.Member.Identity.RaidChannel==69&&LocalWeiyangEntryScene.PartyLobby(member.Account,member.Snapshot.Get<LocalChannelState>())
                 &&LocalWeiyangEntryScene.ChannelEntrance(member.Snapshot.Get<LocalChannelState>()?.Position);
-        if(leader.Member.Identity.RaidChannel==88)
+        if(leader.Member.Identity.RaidChannel is 87 or 88)
         {
             var leaderPoint=leader.Snapshot.Get<LocalChannelState>()?.Position;
             var channel=member.Snapshot.Get<LocalChannelState>();
-            return member.Member.Identity.RaidChannel==88&&LocalSpecialChannelRules.IsClient110PartyLobby(member.Account,channel)
-                &&leaderPoint is {Town:170,Area:2}&&channel?.Position is {Town:170,Area:2};
+            ushort expectedTown=leader.Member.Identity.RaidChannel==87?(ushort)183:(ushort)170;
+            return member.Member.Identity.RaidChannel==leader.Member.Identity.RaidChannel&&LocalSpecialChannelRules.IsClient110PartyLobby(member.Account,channel)
+                &&leaderPoint is {Area:2}&&leaderPoint.Town==expectedTown&&channel?.Position is {Area:2} point&&point.Town==expectedTown;
         }
         return member.Account!.Phase==LocalEntryPhase.TownReady&&character.Town==leader.Account!.Selected!.Town
             &&character.Area==leader.Account.Selected.Area;

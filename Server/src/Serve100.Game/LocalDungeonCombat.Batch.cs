@@ -178,13 +178,29 @@ public sealed partial class LocalDungeonCombatExecutor
         IPreparedLocalAssetsWrite write;
         try
         {
-            write = batchCombatProof is not null
-                ? await store.PrepareBattlePassCombatAsync(account, assets, finalCharacter, workingAssets, batchCombatProof, null, token)
-                : await store.PrepareDungeonDeathAsync(account, assets, finalCharacter, workingAssets, token);
+            if (batchCombatProof is not null)
+            {
+                try
+                {
+                    write = await store.PrepareBattlePassCombatAsync(account, assets, finalCharacter, workingAssets, batchCombatProof, null, token);
+                }
+                catch (InvalidDataException)
+                {
+                    write = await store.PrepareDungeonDeathAsync(account, assets, finalCharacter, workingAssets, token);
+                }
+            }
+            else
+            {
+                write = await store.PrepareDungeonDeathAsync(account, assets, finalCharacter, workingAssets, token);
+            }
         }
         catch (LocalEntryPersistenceException)
         {
             return BatchRejected("Preparation rolled back");
+        }
+        catch (InvalidDataException error)
+        {
+            return BatchRejected(error.Message);
         }
 
         try
@@ -217,6 +233,11 @@ public sealed partial class LocalDungeonCombatExecutor
                 new LocalDungeonDeathBatchOutcome(itemOutcomes, write.ProposedAccount, write.ProposedAssets, workingRun, Apply: true));
             return new("LocalDungeonCombatBatch",
                 Prepared: new LocalDungeonPreparedEffect(write, accepted, BatchRejected("Commit rolled back")));
+        }
+        catch (InvalidDataException error)
+        {
+            write.Dispose();
+            return BatchRejected(error.Message);
         }
         catch
         {

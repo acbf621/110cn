@@ -32,7 +32,7 @@ public static class LocalPlayerMailValidation
             throw new InvalidDataException("Player mail daily quota differs from its complete debit");
         if(plan.Assets.Gold!=before.Gold-(long)mail.Gold-plan.Fee || plan.Assets.Coin!=before.Coin || plan.Assets.Cera!=before.Cera
             || plan.Assets.AccountRevision!=before.AccountRevision || plan.Assets.BagExpansion!=before.BagExpansion
-            || plan.Assets.PersonalCargoCapacity!=before.PersonalCargoCapacity || plan.Assets.AccountCargoCapacity!=before.AccountCargoCapacity
+            || plan.Assets.PersonalCargoCapacity!=before.PersonalCargoCapacity || plan.Assets.ExtendedPersonalCargoCapacity!=before.ExtendedPersonalCargoCapacity || plan.Assets.AccountCargoCapacity!=before.AccountCargoCapacity
             || plan.Assets.Receipts.Count!=before.Receipts.Count || plan.Assets.Receipts.Any(p=>!before.Receipts.TryGetValue(p.Key,out var value)||!LocalItemRules.SameReceipt(p.Value,value)))
             throw new InvalidDataException("Player mail changes unrelated wallets, capacities or receipts");
         var originals=LocalItemRules.All(before);var future=LocalItemRules.All(plan.Assets);var sources=new HashSet<Guid>();

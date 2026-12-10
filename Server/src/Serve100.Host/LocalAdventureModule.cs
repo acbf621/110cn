@@ -9,47 +9,70 @@ internal static class LocalAdventureModule
         LocalAdventureDirectory directory,CancellationToken token)
     {
         LocalAdventureRequest command;
-        switch(packet.Opcode)
+        try
         {
-            case LocalAdventurePackets.CheckName:
-            case LocalAdventurePackets.CreateName:
-                command=new(packet.Opcode==LocalAdventurePackets.CheckName?LocalAdventureOperation.CheckName:LocalAdventureOperation.CreateName,
-                    directory,Name:LocalAdventurePackets.ReadName(packet.Opcode,packet.Body));
-                break;
-            case LocalAdventurePackets.ProfileRequest:
-                if (context.Client110Bridge && packet.Body.Length >= 2
-                    && System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(packet.Body) == 0)
-                {
-                    await Send(context, 1, packet.Opcode, packet.Sequence, LocalAdventurePackets.Rejected(3), token);
-                    return new("Client110AdventureProfileTargetZeroIgnored");
-                }
-                command=new(LocalAdventureOperation.Profile,directory,Target:LocalAdventurePackets.ReadTarget(packet.Body,context.Client110Bridge));
-                if(command.Target!=context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id)
-                    return await LocalCharacterInfoModule.ProjectAsync(context,command.Target,directory,packet.Sequence,token);
-                break;
-            case LocalAdventurePackets.SelectChallenge:
-                command=new(LocalAdventureOperation.SelectChallenge,directory,Target:LocalAdventurePackets.ReadChallengeCategory(packet.Body));
-                break;
-            case LocalAdventurePackets.Remove:
-            case LocalAdventurePackets.Candidates:
-                var profession=LocalAdventurePackets.ReadProfession(packet.Body);
-                command=new(packet.Opcode==LocalAdventurePackets.Remove?LocalAdventureOperation.Remove:LocalAdventureOperation.Candidates,directory,Job:profession.Job,Packed:profession.Packed);
-                break;
-            default:
-                var request=LocalAdventurePackets.ReadRegistration(packet.Body);
-                command=new(LocalAdventureOperation.Register,directory,Job:request.Job,Packed:request.Packed,GroupTag:request.Tag,Token:request.Token);
-                break;
+            switch(packet.Opcode)
+            {
+                case LocalAdventurePackets.CheckName:
+                case LocalAdventurePackets.CreateName:
+                    command=new(packet.Opcode==LocalAdventurePackets.CheckName?LocalAdventureOperation.CheckName:LocalAdventureOperation.CreateName,
+                        directory,Name:LocalAdventurePackets.ReadName(packet.Opcode,packet.Body));
+                    break;
+                case LocalAdventurePackets.ProfileRequest:
+                    if (context.Client110Bridge && (packet.Body.Length < 2
+                        || System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(packet.Body) == 0))
+                    {
+                        await Send(context, 1, packet.Opcode, packet.Sequence, LocalAdventurePackets.Rejected(3), token);
+                        return new("Client110AdventureProfileTargetZeroIgnored");
+                    }
+                    command=new(LocalAdventureOperation.Profile,directory,Target:LocalAdventurePackets.ReadTarget(packet.Body,context.Client110Bridge));
+                    if(command.Target!=context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id)
+                        return await LocalCharacterInfoModule.ProjectAsync(context,command.Target,directory,packet.Sequence,token);
+                    break;
+                case LocalAdventurePackets.SelectChallenge:
+                    command=new(LocalAdventureOperation.SelectChallenge,directory,Target:LocalAdventurePackets.ReadChallengeCategory(packet.Body));
+                    break;
+                case LocalAdventurePackets.Remove:
+                case LocalAdventurePackets.Candidates:
+                    var profession=LocalAdventurePackets.ReadProfession(packet.Body);
+                    command=new(packet.Opcode==LocalAdventurePackets.Remove?LocalAdventureOperation.Remove:LocalAdventureOperation.Candidates,directory,Job:profession.Job,Packed:profession.Packed);
+                    break;
+                default:
+                    var request=LocalAdventurePackets.ReadRegistration(packet.Body);
+                    command=new(LocalAdventureOperation.Register,directory,Job:request.Job,Packed:request.Packed,GroupTag:request.Tag,Token:request.Token);
+                    break;
+            }
         }
-        var effect=await context.Session.SubmitAsync(command,token);
+        catch(ProtocolException ex) when (context.Client110Bridge)
+        {
+            await Send(context,1,packet.Opcode,packet.Sequence,LocalAdventurePackets.Rejected(3),token);
+            return new("LocalAdventureInvalidRequest",ex.Message);
+        }
+        SessionResult effect;
+        try
+        {
+            effect=await context.Session.SubmitAsync(command,token);
+        }
+        catch(LocalEntryLeaseException)
+        {
+            throw new ProtocolException("Adventure owner LeaseLost");
+        }
         var result=(LocalAdventureOutcome)effect.Outcome!;
         var account=result.Account;
         byte[] body;
         if(context.Client110Bridge && command.Operation==LocalAdventureOperation.Profile)
         {
-            if(result.Error==0 && account.Selected!=null)
-                await Send(context,0,LocalAdventurePackets.ProfileNotice,packet.Sequence,
-                    Client110AccountFlagModule.BuildCollection110(account,directory,ack:false),token);
-            body=Client110AccountFlagModule.BuildProfile110(account,ack:true,mode:1);
+            if(result.Error!=0)
+            {
+                body=LocalAdventurePackets.Rejected(result.Error);
+            }
+            else
+            {
+                if(account.Selected!=null)
+                    await Send(context,0,LocalAdventurePackets.ProfileNotice,packet.Sequence,
+                        Client110AccountFlagModule.BuildCollection110(account,directory,ack:false),token);
+                body=Client110AccountFlagModule.BuildProfile110(account,ack:true,mode:1);
+            }
         }
         else if(result.Error!=0)body=!context.Client110Bridge && command.Operation is LocalAdventureOperation.Profile or LocalAdventureOperation.SelectChallenge?[0]:LocalAdventurePackets.Rejected(result.Error);
         else switch(command.Operation)

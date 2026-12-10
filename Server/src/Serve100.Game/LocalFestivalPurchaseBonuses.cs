@@ -21,7 +21,7 @@ public static class LocalFestivalPurchaseBonusRules
         if(offer.FestivalBonus is null)return;
         if(offer.Cera==0||offer.Gold!=0||offer.NativeFreePointOnly||offer.CharacterSlot is not null||offer.BattlePass is not null
             ||offer.Premium is not null||offer.SkillStyle is not null||offer.NameTag is not null||offer.RevivalCoins||offer.PetTemplate is not null
-            ||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetAccountCargoCapacity!=0||offer.TargetAvatarExpansion!=0
+            ||offer.TargetBagExpansion!=0||offer.TargetPersonalCargoCapacity!=0||offer.TargetExtendedPersonalCargoCapacity!=0||offer.TargetAccountCargoCapacity!=0||offer.TargetAvatarExpansion!=0
             ||IsCounter(offer.AccountRestriction))
             throw new InvalidDataException("Festival purchase bonus requires a paid ordinary product");
         Validate(offer.FestivalBonus);

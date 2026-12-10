@@ -70,7 +70,7 @@ internal static class LocalPvfContractResources
     public static int Scan(CommerceResourceTexts texts)
     {
         int registered=LocalContractRegistry.Count;
-        var cached=texts.Cached("contract-registry-v1","all",()=>
+        var cached=texts.Cached("contract-registry-v2","all",()=>
         {
             IReadOnlyDictionary<long,string> index;
             try{index=texts.Index("stackable");}
@@ -84,6 +84,7 @@ internal static class LocalPvfContractResources
                 {
                     string rawText=texts.Text(row.Value);
                     if(!rawText.Contains("契约",StringComparison.Ordinal)
+                        &&!rawText.Contains("黑钻",StringComparison.Ordinal)
                         &&!rawText.Contains("contract",StringComparison.OrdinalIgnoreCase)
                         &&!rawText.Contains("monarch",StringComparison.OrdinalIgnoreCase)
                         &&!rawText.Contains("expert",StringComparison.OrdinalIgnoreCase))

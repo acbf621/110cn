@@ -23,7 +23,7 @@ internal sealed partial class LocalDungeonCinematicBindings(PvfResourceProvider 
     }
     internal static int? DelayedEntryBehavior(string text)
     {
-        var match=All(text,@"\A\s*\[LIMIT\]\s*1\s*\[DELAY DO BEHAVIOR\]\s*\[ME\]\s*(\d+)\s+100\s*\z");
+        var match=All(text,@"\A\s*\[LIMIT\]\s*1\s*\[DELAY DO BEHAVIOR\]\s*(?:`ME`|\[ME\])\s*(\d+)\s+100\s*\z");
         return match.Count==1&&int.TryParse(match[0].Groups[1].Value,out int behavior)?behavior:null;
     }
     public LocalDungeonDefinition Bind(LocalDungeonDefinition definition)
@@ -131,7 +131,7 @@ internal sealed partial class LocalDungeonCinematicBindings(PvfResourceProvider 
         var triggers=All(action,@"^\[TRIGGER\]\s*(.*?)^\[/TRIGGER\]");
         var behaviors=All(action,@"^\[BEHAVIOR\]\s*(.*?)^\[/BEHAVIOR\]");
         if(triggers.Count!=1||behaviors.Count!=1
-            ||!Regex.IsMatch(triggers[0].Groups[1].Value,@"\A\s*\[ON START MAP\]\s*\[DO BEHAVIOR\]\s*\[ME\]\s*0\s*\z")
+            ||!Regex.IsMatch(triggers[0].Groups[1].Value,@"\A\s*\[ON START MAP\]\s*\[DO BEHAVIOR\]\s*(?:`ME`|\[ME\])\s*0\s*\z")
             ||!Regex.IsMatch(behaviors[0].Groups[1].Value,@"\A\s*\[CINEMATIC\]\s*400000064\s*\z"))
             throw new InvalidDataException("Weiyang introduction transition trigger changed");
         string transitionPath=_movies.Entries[400000064],transition=resources.ReadText(transitionPath,Budget);
@@ -182,16 +182,16 @@ internal sealed partial class LocalDungeonCinematicBindings(PvfResourceProvider 
         foreach(Match trigger in All(action,@"^\[TRIGGER\]\s*(.*?)^\[/TRIGGER\]"))
         {
             string text=trigger.Groups[1].Value;
-            var start=All(text,@"\A\s*(?:\[LIMIT\]\s*1\s*)?\[ON START MAP\]\s*\[DO BEHAVIOR\]\s*\[ME\]\s*(\d+)\s*\z");
-            var dead=All(text,@"\A\s*(?:\[LIMIT\]\s*1\s*)?\[WHICH\]\s*\[MONSTER\]\s*\[CHECKUP\]\s*\[IS INDEX\]\s*(\d+)\s*\[/IS INDEX\]\s*\[HP\]\s*\[=\]\s*0\s*\[%\]\s*\[/CHECKUP\]\s*\[DO BEHAVIOR\]\s*\[ME\]\s*(\d+)\s*\z");
+            var start=All(text,@"\A\s*(?:\[LIMIT\]\s*1\s*)?\[ON START MAP\]\s*\[DO BEHAVIOR\]\s*(?:`ME`|\[ME\])\s*(\d+)\s*\z");
+            var dead=All(text,@"\A\s*(?:\[LIMIT\]\s*1\s*)?\[WHICH\]\s*\[MONSTER\]\s*\[CHECKUP\]\s*\[IS INDEX\]\s*(\d+)\s*\[/IS INDEX\]\s*\[HP\]\s*\[=\]\s*0\s*\[%\]\s*\[/CHECKUP\]\s*\[DO BEHAVIOR\]\s*(?:`ME`|\[ME\])\s*(\d+)\s*\z");
             int? characterEntry=FirstAwakeningEntryBehavior(room.MapId,text);
             int? delayedEntry=DelayedEntryBehavior(text);
             // 剧情房开场电影：ON START MAP -> [LIMIT] 1 -> CINEMATIC，电影结尾用
             // GROUP DESTROY 销毁整房对象（如斯卡萨之巢 3327 电影544）。
-            var startCinematic=All(text,@"\A\s*\[ON START MAP\]\s*\[LIMIT\]\s*1\s*\[WHICH\]\s*\[CHARACTER\]\s*\[DO BEHAVIOR\]\s*\[ME\]\s*(\d+)\s*\z");
+            var startCinematic=All(text,@"\A\s*\[ON START MAP\]\s*\[LIMIT\]\s*1\s*\[WHICH\]\s*\[CHARACTER\]\s*\[DO BEHAVIOR\]\s*(?:`ME`|\[ME\])\s*(\d+)\s*\z");
             // HP 阈值触发：某只怪血量降到 N POINT 以下时播电影（如 AT-5T 56021
             // HP<=10 触发电影2211），电影结尾同样是 GROUP DESTROY。
-            var hpCinematic=All(text,@"\A\s*(?:\[LIMIT\]\s*1\s*)?\[WHICH\]\s*\[MONSTER\]\s*\[CHECKUP\]\s*\[IS INDEX\]\s*(\d+)\s*\[/IS INDEX\]\s*\[HP\]\s*\[<=\]\s*(\d+)\s*\[POINT\]\s*\[/CHECKUP\]\s*\[DO BEHAVIOR\]\s*\[ME\]\s*(\d+)\s*\z");
+            var hpCinematic=All(text,@"\A\s*(?:\[LIMIT\]\s*1\s*)?\[WHICH\]\s*\[MONSTER\]\s*\[CHECKUP\]\s*\[IS INDEX\]\s*(\d+)\s*\[/IS INDEX\]\s*\[HP\]\s*\[<=\]\s*(\d+)\s*\[POINT\]\s*\[/CHECKUP\]\s*\[DO BEHAVIOR\]\s*(?:`ME`|\[ME\])\s*(\d+)\s*\z");
             if(start.Count+dead.Count+(characterEntry is null?0:1)+(delayedEntry is null?0:1)+startCinematic.Count+hpCinematic.Count!=1)continue;
             if(startCinematic.Count==1||hpCinematic.Count==1)
             {

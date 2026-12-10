@@ -193,8 +193,13 @@ internal sealed partial class TownRouteCatalog
         bool Cleared(ushort quest)=>character.Gameplay.Quests.Cleared.GetValueOrDefault(quest)!=0
             || (relaxedQuestGates && !character.Gameplay.Quests.Active.ContainsKey(quest));
         bool Qualified(TransportDestination row)=>row.Point==target && character.Level>=row.Level && row.Quests.All(Cleared);
-        bool Maps(Func<Map,bool> predicate)=>EffectiveMaps(snapshot,snapshot.Areas[source],character)
-            .All(path=>snapshot.Maps.TryGetValue(path,out var map) && predicate(map));
+        bool Maps(Func<Map,bool> predicate)
+        {
+            var maps=EffectiveMaps(snapshot,snapshot.Areas[source],character);
+            return relaxedQuestGates
+                ? maps.Any(path=>snapshot.Maps.TryGetValue(path,out var map) && predicate(map))
+                : maps.All(path=>snapshot.Maps.TryGetValue(path,out var map) && predicate(map));
+        }
         var menus=snapshot.Menus;
         if(source==new AreaKey(76,0) && Maps(map=>map.AirshipRoomMenu) && menus.Board.Any(Qualified))return true;
         if(menus.OpenQuest==0 || !Cleared(menus.OpenQuest) || !Maps(map=>map.DockMenu))return false;

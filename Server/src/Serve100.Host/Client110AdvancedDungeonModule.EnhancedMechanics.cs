@@ -535,7 +535,7 @@ public static partial class Client110AdvancedDungeonModule
         {
             var arr = ImmutableArray.CreateBuilder<Client110SolidarisSubSlot>(3);
             for (int i = 0; i < 3; i++)
-                arr.Add(i < slots.Length ? slots[i] : new Client110SolidarisSubSlot());
+                arr.Add(i < slots.Length ? slots[i] : Client110SolidarisSubSlot.Empty);
             return new Client110SolidarisShipNode(nodeType, arr.MoveToImmutable());
         }
 
@@ -860,33 +860,56 @@ public static partial class Client110AdvancedDungeonModule
         CancellationToken token)
     {
         var scope = runtime.ResolveMeisterScope(context, charId);
+        uint targetDungeon=scope.Roster?.Settings.SemiRaidMode==1?UnknownForestEvilDungeonId:UnknownForestNormalDungeonId;
+        if(scope.Roster is {} roster&&roster.Leader!=context.Session.Id)
+        {
+            await SendReplyAsync(context,packet.Opcode,packet.Sequence,Client110AdvancedDungeonPackets.AckUnknownForestStartFailure(4),token);
+            return new("Client110UnknownForestStartRejected","Only the party leader may start");
+        }
+        lock(scope.State.SyncRoot)
+            if(scope.State.Active==ActiveKind.UnknownForest&&scope.State.UnknownForestState is 1 or 2)
+                targetDungeon=0;
+        if(targetDungeon==0)
+        {
+            await SendReplyAsync(context,packet.Opcode,packet.Sequence,Client110AdvancedDungeonPackets.AckUnknownForestStartFailure(4),token);
+            return new("Client110UnknownForestStartRejected","Already starting or active");
+        }
         if (!await CheckStartFameAndWeeklyQuotaAsync(
             scope, context, packet, runtime,
-            UnknownForestNormalDungeonId, "未知之森", UnknownForestNormalMinFame, token))
+            targetDungeon, "未知之森", targetDungeon==UnknownForestEvilDungeonId?UnknownForestEvilMinFame:UnknownForestNormalMinFame, token))
         {
             return new("Client110UnknownForestStartRejected", "Fame or weekly quota unavailable");
         }
 
         var ufState = scope.State;
+        Guid runToken=Guid.NewGuid();
+        bool countdown=runtime.StartCountdownMs>0;
         byte[] startNotice;
         lock (ufState.SyncRoot)
         {
             ufState.Active = ActiveKind.UnknownForest;
+            ufState.ActiveStartToken=runToken;
             ufState.UnknownForestState = 1;
             ufState.UnknownForestSubState = 0;
             ufState.UnknownForestStartedAtUnix = now;
             ufState.UnknownForestCleared = false;
-            ufState.UnknownForestDungeonId = UnknownForestNormalDungeonId;
+            ufState.UnknownForestDungeonId = targetDungeon;
             ufState.LastUnknownForestRewardNotice = null;
             ufState.UnknownForestTownRewardPushedChars.Clear();
-            startNotice = Client110AdvancedDungeonPackets.N2418UnknownForestInfo(1, 0, UnknownForestLimitTimeSec);
+            startNotice = Client110AdvancedDungeonPackets.N2418UnknownForestInfo(1, 0,
+                countdown?(uint)Math.Max(1,(runtime.StartCountdownMs+999)/1000):UnknownForestLimitTimeSec);
         }
 
-        await RecordWeeklyUsageAndRefreshAsync(scope, context, packet.Sequence, runtime, UnknownForestNormalDungeonId, isRewardClear: false, token);
+        await RecordWeeklyUsageAndRefreshAsync(scope, context, packet.Sequence, runtime, targetDungeon, isRewardClear: false, token);
         await SendReplyAsync(context, packet.Opcode, packet.Sequence,
             Client110AdvancedDungeonPackets.AckUnknownForestStartSuccess(), token);
         await BroadcastNoticesAsync(scope, context, packet.Sequence,
             [(Client110AdvancedDungeonPackets.UnknownForestInfoNoticeOpcode, startNotice)], token);
+        if(countdown)
+            ScheduleAdvancedStartCountdown(scope,context,runToken,ActiveKind.UnknownForest,targetDungeon,0,
+                Client110AdvancedDungeonPackets.UnknownForestInfoNoticeOpcode,
+                (s,t)=>Client110AdvancedDungeonPackets.N2418UnknownForestInfo(2,0,UnknownForestLimitTimeSec),
+                (s,t)=>{s.UnknownForestState=2;s.UnknownForestStartedAtUnix=t;},runtime);
         return new("Client110UnknownForestStarted", "Unknown Forest started");
     }
 

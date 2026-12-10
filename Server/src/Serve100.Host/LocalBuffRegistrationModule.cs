@@ -31,6 +31,8 @@ public static class LocalBuffRegistrationModule
             yield return route.Key is {Transport:TransportKind.Game,Direction:PacketDirection.ClientToServer,Class:1}
                 ?new(route.Key,LocalItemActionModule.Wrap(route.Value,handler=>new ProjectionHandler(handler,sent,time))):route;
         yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,1421),new RegistrationHandler(sent,time));
+        yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,LocalBuffRegistrationPackets.OtherUserSwitchInvenListOpcode),
+            new OtherUserSwitchInvenHandler(time));
     }
     private static byte NoList(bool client110)=>client110?LocalBuffRegistrationPackets.Client110NoList:LocalBuffRegistrationPackets.DefaultNoList;
     private static byte[] Equipment(LocalCharacter character,LocalAssetsSnapshot assets,long now,bool client110=false)=>LocalBuffRegistrationPackets.Equipment(
@@ -150,6 +152,91 @@ public static class LocalBuffRegistrationModule
                     // actor/inventory projection, in town and during dungeon entry.
                     actorRebuilt=true;
             }
+        }
+    }
+
+    private sealed class OtherUserSwitchInvenHandler(Func<DateTimeOffset> clock) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
+        {
+            if(!context.Client110Bridge)
+                return new("OtherUserSwitchInvenUnsupported");
+            ushort targetPeerId;
+            try
+            {
+                targetPeerId=LocalBuffRegistrationPackets.ReadOtherUserSwitchInvenRequest(packet.Body);
+            }
+            catch(ProtocolException ex)
+            {
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,
+                    LocalBuffRegistrationPackets.OtherUserSwitchInvenListOpcode,packet.Sequence,
+                    LocalBuffRegistrationPackets.OtherUserSwitchInvenRejected(3)),token);
+                return new("Client110OtherSwitchInvenInvalid",ex.Message);
+            }
+
+            var targetPeer=(context.OnlinePeers?.Invoke()??[])
+                .Append(context)
+                .DistinctBy(p=>p.Session)
+                .FirstOrDefault(p=>p.ChannelId==context.ChannelId
+                    &&p.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id==targetPeerId);
+
+            if(targetPeer is null
+                ||targetPeer.Session.Snapshot.Get<LocalAccountSnapshot>() is not {Selected:{} targetChar} targetAccount
+                ||targetPeer.Session.Snapshot.Get<LocalAssetsSnapshot>() is not {} targetAssets
+                ||!targetAssets.BelongsTo(targetAccount))
+            {
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,
+                    LocalBuffRegistrationPackets.OtherUserSwitchInvenListOpcode,packet.Sequence,
+                    LocalBuffRegistrationPackets.OtherUserSwitchInvenRejected(0)),token);
+                return new("Client110OtherSwitchInvenMissing",$"peer={targetPeerId}");
+            }
+
+            long now=clock().ToUnixTimeSeconds();
+            ushort skillId=targetChar.Gameplay.BuffRegistration?.Skill??0;
+            if(skillId!=0&&!targetChar.Gameplay.Skills.Any(s=>s.Id==skillId&&s.Level>0))
+                skillId=0;
+            var slots=LocalBuffRegistrationRules.Slots(targetChar,targetAssets,now);
+            var entries=new List<Client110OtherBuffSwapEntry>(slots.Length);
+            var specialItems=targetChar.Gameplay.SpecialAssets.Items;
+            var ordinaryItems=LocalItemRules.All(targetAssets);
+            foreach(var s in slots)
+            {
+                if(s.List is 1 or 7)
+                {
+                    var special=specialItems.FirstOrDefault(r=>r.Location==s.List&&r.Slot==s.Slot);
+                    if(special is null)continue;
+                    var view=LocalSpecialAssetsModule.ItemView(special);
+                    bool isAvatar=special.Template.Kind==LocalSpecialItemKind.Avatar;
+                    entries.Add(new(s.Part,s.List,s.Slot,Client110MallGiftPackets.SpecialItemRow188(view),isAvatar,view.Avatar));
+                }
+                else
+                {
+                    var ordinary=ordinaryItems.FirstOrDefault(r=>r.Location==s.List&&r.Slot==s.Slot);
+                    if(ordinary is not null)
+                    {
+                        var view=LocalAssetsModule.ItemView(ordinary);
+                        entries.Add(new(s.Part,s.List,s.Slot,Client110AssetsPackets.ItemRow(view)));
+                        continue;
+                    }
+                    if(s.List==3)
+                    {
+                        var wornSpecial=specialItems.FirstOrDefault(r=>r.Location==3&&r.Slot==s.Slot);
+                        if(wornSpecial is not null)
+                        {
+                            var view=LocalSpecialAssetsModule.ItemView(wornSpecial);
+                            bool isAvatar=wornSpecial.Template.Kind==LocalSpecialItemKind.Avatar;
+                            entries.Add(new(s.Part,s.List,s.Slot,Client110MallGiftPackets.SpecialItemRow188(view),isAvatar,view.Avatar));
+                        }
+                    }
+                }
+            }
+
+            byte[] ack=LocalBuffRegistrationPackets.OtherUserSwitchInvenAccepted(targetPeerId,skillId,entries);
+            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,
+                LocalBuffRegistrationPackets.OtherUserSwitchInvenListOpcode,packet.Sequence,ack),token);
+            string detail=$"peer={targetPeerId}; skill={skillId}; count={entries.Count}";
+            await context.RecordResultAsync("Client110OtherSwitchInvenProjected",detail);
+            return new("Client110OtherSwitchInvenProjected",detail);
         }
     }
 }

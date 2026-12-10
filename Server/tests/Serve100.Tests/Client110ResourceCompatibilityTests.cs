@@ -33,6 +33,8 @@ public static class Client110ResourceCompatibilityTests
             ArcherCashPackage490713193AndNestedPackageOpenContract);
         yield return ("110CN cloud audit fixes: C5 padded create options, 490033768 empty duplicate categories, Danjin box TradePolicy alignment and 490033836 Storm Wrath reset ticket",
             CloudAudit20261207FixesContract);
+        yield return ("110CN raid ticket boxes: duplicate [value] (Siroco/Ozma gold boxes), selection [raid booster item], [upgrade ticket group no] and [variable need material] stay isolated from 100-cap",
+            RaidTicketBoxes110CompatibilityContract);
     }
 
     private static Task NoireAndWhiteNightCinematicAicLayerPropagation()
@@ -1490,6 +1492,172 @@ public static class Client110ResourceCompatibilityTests
         {
             LocalFixedExpirationPolicy.DisableFixedExpirations = prevDisableFixed;
         }
+        return Task.CompletedTask;
+    }
+
+    private static Task RaidTicketBoxes110CompatibilityContract()
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(1800000000);
+        LocalItemTemplate MakeBox(uint id) => new(id, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 10, 0, 1, ushort.MaxValue, SampleHash) { PvfGiftItem = true };
+        LocalItemTemplate MakeTicket(uint id) => new(id, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 100, 0, 1, ushort.MaxValue, SampleHash) { PvfGiftItem = true };
+        LocalGiftBoxReward Resolve(uint id, uint count, string? reason) => new(id, count, MakeTicket(id), reason) { AttachType = 5 };
+
+        var ch = new LocalCharacter(1, 0, "RaidBox", 0, 110, 0, 0, new(ImmutableDictionary<string, long>.Empty), 38, 0, 500, 300, 0, 0, SampleHash)
+        {
+            Gameplay = LocalGameplayProfile.Empty with { Initialized = true }
+        };
+        var account = new LocalAccountSnapshot("local", Guid.NewGuid(), 1, LocalEntryPhase.TownReady, [ch], ch);
+
+        void VerifyOpen(LocalGiftBoxDefinition def, ImmutableArray<LocalGiftBoxSelection> picks, uint expectedTicketId)
+        {
+            var grant = LocalGiftBoxRules.Grant(def.Template, 1, now);
+            var asset = new LocalItemAsset(Guid.NewGuid(), def.Template, 1, 0, 65, grant.Attributes, grant.Raw119, []);
+            var before = new LocalAssetsSnapshot(account.OwnerGuid, 1, ch.Id, ch.Revision, []) { Items = [asset] };
+            var plan = LocalGiftBoxRules.Plan(account, before, 65, picks, def, now, attributes: [], random: _ => 0, runes: []);
+            Check.Equal(expectedTicketId, plan.Rewards.Single().TemplateId);
+            Check.Equal(1u, plan.Rewards.Single().Count);
+        }
+
+        // 1. Siroco / Ozma 110CN gold ticket boxes (10329188~10329191) have duplicate identical [value] 0.
+        const string dupValueBox = """
+[name]
+`净化之圣物礼盒`
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[account]`
+[minimum level]
+1
+[value]
+0
+[stackable type]
+`[booster]` 0
+[stack limit]
+10
+[price]
+150000
+[value]
+0
+[booster info]
+[etc]
+1 10316036 1000 1
+[/etc]
+[/booster info]
+[action usable place]
+`[village]` `[seria room]`
+[/action usable place]
+[raid booster item]
+6
+[weekly delete item]
+6
+""";
+        var sirocoBox110 = LocalPvfGiftBoxCatalog.Parse(MakeBox(10329188u), dupValueBox, Resolve, null, isClient110: true);
+        Check.True(sirocoBox110.RandomUse);
+        VerifyOpen(sirocoBox110, [], 10316036u);
+        Check.Throws<InvalidDataException>(() => LocalPvfGiftBoxCatalog.Parse(MakeBox(10329188u), dupValueBox, Resolve, null, isClient110: false));
+
+        // Conflicting duplicate [value] must still be rejected on Client110.
+        string conflictingValueBox = dupValueBox.Replace("[price]\n150000\n[value]\n0", "[price]\n150000\n[value]\n100", StringComparison.Ordinal);
+        Check.Throws<InvalidDataException>(() => LocalPvfGiftBoxCatalog.Parse(MakeBox(10329188u), conflictingValueBox, Resolve, null, isClient110: true));
+
+        // 2. Selection raid ticket box with [raid booster item] (e.g. 10309961 / 10328270).
+        const string raidSelectionBox = """
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[account]`
+[minimum level]
+1
+[value]
+0
+[stackable type]
+`[booster selection]` 0
+[booster category num]
+0
+[booster selection num]
+1
+[booster select category]
+0 0
+[etc]
+490021188 1 490021190 1
+[/etc]
+[/booster select category]
+[action usable place]
+`[village]` `[seria room]`
+[/action usable place]
+[raid booster item]
+7
+[weekly delete item]
+4
+""";
+        var ozmaSelect110 = LocalPvfGiftBoxCatalog.Parse(MakeBox(10328270u), raidSelectionBox, Resolve, null, isClient110: true);
+        Check.Equal(1, ozmaSelect110.SelectionCount);
+        VerifyOpen(ozmaSelect110, [new(490021188u, 0)], 490021188u);
+        Check.Throws<InvalidDataException>(() => LocalPvfGiftBoxCatalog.Parse(MakeBox(10328270u), raidSelectionBox, Resolve, null, isClient110: false));
+
+        // 3. Noblesse Dusk ticket box with [upgrade ticket group no] (10339658~10339660).
+        const string upgradeTicketBox = """
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[trade]`
+[minimum level]
+1
+[stackable type]
+`[booster]` 0
+[booster info]
+[etc]
+1 10339646 1000 1
+[/etc]
+[/booster info]
+[need material]
+10327283 90
+[/need material]
+[stack limit]
+10
+[action usable place]
+`[village]`
+[/action usable place]
+[upgrade ticket group no]
+10 0 0 0 0
+""";
+        var noblesseDusk110 = LocalPvfGiftBoxCatalog.Parse(MakeBox(10339658u), upgradeTicketBox, Resolve, null, isClient110: true);
+        VerifyOpen(noblesseDusk110, [], 10339646u);
+        Check.Throws<InvalidDataException>(() => LocalPvfGiftBoxCatalog.Parse(MakeBox(10339658u), upgradeTicketBox, Resolve, null, isClient110: false));
+
+        // 4. Anton Reboot ticket box with [variable need material] (490014757).
+        const string variableMaterialBox = """
+[usable job]
+`[all]`
+[/usable job]
+[attach type]
+`[account]`
+[minimum level]
+1
+[stackable type]
+`[booster]` 0
+[booster info]
+[etc]
+1 490014758 5000 1
+[/etc]
+[/booster info]
+[weekly delete item]
+4
+[variable need material]
+[material count]
+1
+[materials]
+10158964 3 10312876 30
+[/materials]
+[/variable need material]
+""";
+        var antonBox110 = LocalPvfGiftBoxCatalog.Parse(MakeBox(490014757u), variableMaterialBox, Resolve, null, isClient110: true);
+        VerifyOpen(antonBox110, [], 490014758u);
+        Check.Throws<InvalidDataException>(() => LocalPvfGiftBoxCatalog.Parse(MakeBox(490014757u), variableMaterialBox, Resolve, null, isClient110: false));
+
         return Task.CompletedTask;
     }
 }

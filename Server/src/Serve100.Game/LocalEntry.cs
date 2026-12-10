@@ -652,7 +652,8 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     if(towns==null)return Result(LocalEntryStatus.TownRouteUnavailable);
                     var origin=LocalTownRules.Point(before.Selected!);
                     var target=new LocalTownPoint((ushort)change.Town,change.Area,change.X,change.Y,change.Direction);
-                    var declared=new LocalTownPoint((ushort)change.PreviousTown,change.PreviousArea,0,0,0);
+                    bool unsetPrevious=change.PreviousTown==uint.MaxValue||change.PreviousArea==byte.MaxValue;
+                    var declared=unsetPrevious?origin:new LocalTownPoint((ushort)change.PreviousTown,change.PreviousArea,0,0,0);
                     if(LocalTownRules.Replay(before,target,declared,false,change.TransitionKind,change.TargetNpcId,change.NativeNpc))
                         return !change.NativeNpc || towns.AllowsNpcTransition(before.LastSceneTransition!.From,target,before.Selected!,change.TargetNpcId)
                             ?Result(LocalEntryStatus.TownAreaReplay):Result(LocalEntryStatus.Invalid);

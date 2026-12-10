@@ -10,13 +10,27 @@ public sealed record LocalValorTraceTrade(uint NotificationNpc,ImmutableHashSet<
     public const uint GoldQuotaProduct = int.MaxValue - 1;
     public const DayOfWeek WeeklyResetDay = DayOfWeek.Thursday;
 
+    public bool IsGoldExchange(LocalAssetsSnapshot before,LocalSellCommand sale)
+    {
+        if (!Merchants.Contains(sale.Npc))
+            return false;
+        if (sale.Shop == uint.MaxValue)
+            return true;
+        if (sale.Rows is not [{ List: 0 } input])
+            return false;
+        var row = LocalItemRules.All(before).SingleOrDefault(item => item.Location == 0 && item.Slot == input.Slot);
+        return row is { Template.Kind: LocalItemKind.Stackable } && GoldPrices.ContainsKey(row.Template.TemplateId);
+    }
+
     public static LocalNpcPurchasePlan PlanGold(LocalAccountSnapshot account,LocalAssetsSnapshot before,
         LocalValorTraceGoldProof proof,ILocalCommerceCatalog catalog)
     {
         LocalAssetsRules.Validate(before,account);
         var trade = catalog.ValorTraceTrade ?? throw new InvalidDataException("110CN valor trace trader is unavailable");
         var sale = proof.Sale;
-        if (sale.Shop != uint.MaxValue || !trade.Merchants.Contains(sale.Npc)
+        // 110CN DNF.exe 0xd2cf70 -> 0x53a6a20 calls GetUI(0x18e) without checking visibility:
+        // once any NPC shop has been opened in this session, C22 carries that residual ShopId instead of uint.MaxValue.
+        if (!trade.Merchants.Contains(sale.Npc)
             || !LocalChannelTownScene.ReadyTown(account,proof.TownScene) || sale.Rows is not {Length:1})
             throw new InvalidDataException("110CN valor trace gold exchange requires its native merchant and one source stack");
 
@@ -24,8 +38,9 @@ public sealed record LocalValorTraceTrade(uint NotificationNpc,ImmutableHashSet<
         var input = sale.Rows[0];
         var row = LocalItemRules.All(before).SingleOrDefault(item => item.Location == 0 && item.Slot == input.Slot);
         uint count = input.Count;
+        long? expiry = row?.Attributes.ExpiresAt;
         if (input.List != 0 || row is not {Template.Kind:LocalItemKind.Stackable} || count == 0 || count > row.Count
-            || row.Attributes.Locked || row.Attributes.ExpiresAt is not { } expiry || expiry <= proof.PurchasedAt.ToUnixTimeSeconds()
+            || row.Attributes.Locked || (expiry is { } end && end <= proof.PurchasedAt.ToUnixTimeSeconds())
             || !trade.GoldPrices.TryGetValue(row.Template.TemplateId,out var price))
             throw new InvalidDataException("110CN valor trace gold exchange has no eligible source");
 
@@ -35,7 +50,7 @@ public sealed record LocalValorTraceTrade(uint NotificationNpc,ImmutableHashSet<
         var plan = LocalAssetMutations.PlanChange(account,before,[new(row.InstanceId,count,row)],[],new(Gold:checked((long)count*price)));
         plan = plan with { CashPurchases = plan.CashPurchases.SetItem(LocalNpcPurchaseRules.Counter(GoldQuotaProduct),
             new(window.Start,checked(window.Used+count))) };
-        return new(account.Selected!,plan){QuotaDeadline=Math.Min(window.Reset,expiry)};
+        return new(account.Selected!,plan){QuotaDeadline=expiry is { } exp ? Math.Min(window.Reset,exp) : window.Reset};
     }
 
     public static LocalCashPurchaseWindow Window(LocalAssetsSnapshot assets,uint quotaProduct,DateTimeOffset now)

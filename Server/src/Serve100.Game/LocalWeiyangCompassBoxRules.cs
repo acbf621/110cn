@@ -102,7 +102,7 @@ public static class LocalWeiyangCompassBoxRules
             ??throw Bad("Compass box source slot is empty");
         var definition=Definition(boxes,source.Template.TemplateId);var character=account.Selected!;
         if(!boxes.Owns(source.Template.TemplateId)||source.InstanceId==Guid.Empty||source.Count<command.OpenCount||source.Attributes.Locked
-            ||LocalFixedExpirationPolicy.EffectiveExpiry(source) is {} expiry&&expiry<=at.ToUnixTimeSeconds()||!LocalItemRules.OrdinaryNew(source)
+            ||LocalFixedExpirationPolicy.EffectiveExpiry(source) is {} expiry&&expiry<=at.ToUnixTimeSeconds()||!LocalItemRules.OrdinaryUsable(source)
             ||!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Gift.Template)||!LocalItemQuickSlots.OpenInventory(source,before)
             ||character.Level<source.Template.MinimumLevel
             ||(source.Template.UsableJobs!=ushort.MaxValue&&(character.Job>=16||(source.Template.UsableJobs&(1<<character.Job))==0)))

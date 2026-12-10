@@ -10,6 +10,8 @@ public sealed record LocalScriptTerminalProof(ushort QuestId,string QuestHash,Im
     public bool Watcher {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public LocalDungeonCinematicDestroyRule? Cinematic {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Client110WeiyangKill {get;init;}
 }
 
 // Narrow local delegation policy for resource-bound cinematic/ACT DESTROY actions.

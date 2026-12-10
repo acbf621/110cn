@@ -204,8 +204,9 @@ public sealed class LocalAvatarDyeCatalog : ILocalAvatarDyeCatalog
             uint Number(int group)=>uint.Parse(row.Groups[group].Value,NumberStyles.None,CultureInfo.InvariantCulture);
             uint commodity=Number(1),id=Number(2),price=Number(6);
             if(commodity is 0 or uint.MaxValue||!seen.Add(commodity))throw new InvalidDataException("Cash dye SKU is invalid or duplicated");
+            bool validFlag1=resources.BudgetPolicy.IsClient110?Number(7) is 0 or 1:Number(7)==1;
             if(id is 0 or uint.MaxValue||Number(3)!=1||Number(4)!=0||Number(5)!=0||price is 0 or >int.MaxValue
-                ||Number(7)!=1||Number(8)!=0||points.Contains(id)||bonuses.Contains(commodity)
+                ||!validFlag1||Number(8)!=0||points.Contains(id)||bonuses.Contains(commodity)
                 ||Enumerable.Range(0,restrictions.Length/5).Any(i=>restrictions[i*5+1]==commodity)
                 ||Enumerable.Range(0,discounts.Length/2).Any(i=>discounts[i*2]==commodity)
                 ||Enumerable.Range(0,coupons.Length/3).Any(i=>coupons[i*3+2]==commodity))continue;

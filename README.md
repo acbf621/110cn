@@ -26,7 +26,43 @@
 
 ## 启动
 
-需要 Windows x64、Git、.NET 10 SDK、Windows PowerShell 5.1，以及匹配的 **DNF 110 级幽暗岛完整客户端**。启动器和资源兼容工具可从本仓库编译，首次编译需要访问 NuGet。
+> **重要：110CN（幽暗岛）与 100 级历史入口区分**
+>
+> 本仓库同时保留了早期 100 级基线配置与 110CN 桥接套件，拉取源码自行构建 110CN 时请注意以下两点，避免误用 100 级密钥或 100 级注入启动器：
+>
+> 1. **110CN PVF 密钥与桥接开关**：仓库默认 [Server/config/server.json](Server/config/server.json) 为保持 100 级基线测试兼容，仍指向 100 级密钥 `Data/Pvf/Client100Profile.json`（仅解约 302 MB 的 100 级 `Script.pvf`）。使用 **110CN 幽暗岛 `Script.pvf`（约 472 MB）** 时，必须在 `Server/config/local.json`（或由构建脚本生成）中将 `Resources.ClientProfile` 指定为 **`Data/Client110Profile.json`**，并开启 **`Server.Client110BridgeEnabled: true`**（否则解第 0 段无法得到 `nkpi`）。
+> 2. **110CN 启动器（零注入直连）**：110CN 客户端不需要 DLL 注入，请使用 **`CloudLauncher/UI110`（`DNF110CloudLauncher`）** 与构建脚本 [CloudLauncher/Build-110CN.ps1](CloudLauncher/Build-110CN.ps1)（完整步骤见 [110CN 部署与启动指南](CloudLauncher/Deployment110/README-110CN.md)），匹配 110CN 重建版 `DNF.exe`（SHA256 `E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B`）。
+> 3. **100 级历史工具边界**：下方根目录的 `一键启动.bat`、`BUILD_CLIENT_TOOLS.bat`、`ClientTools/Launcher`（`DNF100Launcher`）与 `InputPreflight` 均面向早期 **100 级客户端**（强校验 `DNF.exe = C1B772AC...` / `DNFBase.dll = 5A5CA2ED...`），**不用于启动或注入 110CN 客户端**。
+
+### 110CN 快速构建（服务端 + 零注入登录器）
+
+需要 Windows x64（构建登录器）、.NET 10 SDK、PowerShell 5.1+、MySQL 8.4，以及匹配的 **DNF 110 级幽暗岛完整客户端**与 `Script.pvf`（Git 仓库不提供 `Script.pvf`）：
+
+```powershell
+# 同时发布 110CN 登录器 (Launcher110) 与 Linux x64 服务端/网关 (CloudServer110)
+.\CloudLauncher\Build-110CN.ps1 -PvfPath "D:\DNF\110CN\Script.pvf"
+
+# 如仅构建 Windows x64 110CN 登录器：
+.\CloudLauncher\Build-110CN.ps1 -LauncherOnly
+```
+
+若在本机直接运行 `Serve100.Host` 调试 110CN，请在 `Server/config/local.json` 中合并以下配置：
+
+```json
+{
+  "Server": {
+    "Client110BridgeEnabled": true
+  },
+  "Resources": {
+    "Pvf": "Data/Pvf/Script.pvf",
+    "ClientProfile": "Data/Client110Profile.json"
+  }
+}
+```
+
+### 100 级历史单机启动入口（仅限 100 级客户端）
+
+需要 Windows x64、Git、.NET 10 SDK、Windows PowerShell 5.1，以及匹配的 100 级客户端。启动器和资源兼容工具可从本仓库编译，首次编译需要访问 NuGet。
 
 Git 仓库不提供 `Script.pvf`，需自行提供与客户端一致的 PVF 文件（支持自行修改）。一键启动可从客户端准备服务端副本，也可手动放到 `Server/Data/Pvf/Script.pvf` 后按[Setup](Docs/Setup.md)检查资源；服务端将其作为本地只读输入。
 

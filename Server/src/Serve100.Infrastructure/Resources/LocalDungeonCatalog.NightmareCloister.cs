@@ -5,7 +5,7 @@ namespace Serve100.Infrastructure.Resources;
 
 public sealed partial class LocalDungeonCatalog
 {
-    internal const int NightmareCloisterGate = 358;
+    internal const int NightmareCloisterGate = 398;
 
     private static readonly uint[] Client110NightmareCloisterDungeonIds =
     [

@@ -47,6 +47,8 @@ public static class Client110HostWeiyangTests
             RealClient110PvfWeiyangCatalogsWorkEndToEnd);
         yield return ("110CN Weiyang settlement C69/C70/N261 closure, N31 dedup, Buff 145 N1584(0)/potion block, party funding & shared combat routes",
             SettlementClosureBuff145PartyFundingAndSharedCombatWorkEndToEnd);
+        yield return ("110CN Weiyang story 8720 (400000186/400000708) accepts player Thunder Cloud kill & unattributed cinematic destroy while keeping 100-cap strict",
+            WeiyangStory8720BacktickMeBindingAndThunderCloudKillSettle);
     }
 
     public static async Task RunAsync()
@@ -852,10 +854,10 @@ public static class Client110HostWeiyangTests
 
     private static async Task GatesCodecC1823AndC1891FundingWorkEndToEnd()
     {
-        // 1) Channel 69 & Weiyang UI gates
+        // 1) Channel 69 & Weiyang UI gates: event 2535/2548 remain open; 8721 is real quest progression (never forged in N342)
         Check.True(Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds.Contains((ushort)2535), "N108 must include Weiyang event 2535 (0x9e7)");
         Check.True(Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds.Contains((ushort)2548), "N108 must include Weiyang auxiliary event 2548 (0x9f4)");
-        Check.True(Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(8721u), "N342 unlock list must include Weiyang quest 8721");
+        Check.True(!Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(8721u), "N342 unlock list must not forge Weiyang quest 8721");
 
         // 2) Client110PacketCodec block-padding trim for 29B C1823 (both inv=47 and inv=0) and 17B C1891
         byte[] c1823Inv47 = BuildCompassFusion110Body(compassSlot: 3, materialSlot: 105, inventoryType: 47);
@@ -1157,9 +1159,9 @@ public static class Client110HostWeiyangTests
 
     private static async Task FullLifecycleRulesAndScenesWorkForClient110()
     {
-        // 1) N342 特殊频道解锁任务清单必须包含 8718 与 8721
-        Check.True(Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(8718u), "8718 must be in SpecialChannelUnlockQuestIds");
-        Check.True(Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(8721u), "8721 must be in SpecialChannelUnlockQuestIds");
+        // 1) N342 不得伪造未央真实前置任务 8718 与 8721（否则客户端 0x3c5d405 会拦截 C31 导致 2/5 与 5/5 无法接受）
+        Check.True(!Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(8718u), "8718 must not be forged in SpecialChannelUnlockQuestIds");
+        Check.True(!Client110QuestPackets.SpecialChannelUnlockQuestIds.Contains(8721u), "8721 must not be forged in SpecialChannelUnlockQuestIds");
 
         // 2) C160 110CN 8B 司南礼盒请求（单开 + 批量多开 OpenCount=2 + 历史固定过期日期礼盒放行）
         var boxCatalog = new SyntheticLifecycleCatalog();
@@ -1252,8 +1254,18 @@ public static class Client110HostWeiyangTests
             Check.True(h.Sent.Any(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 48), "C1823 must emit 188B N14(list=48)");
         }
 
-        // 4) 司南进图 8718 任务门禁：无 8718 时 100 级严格模式拒绝，110CN 放行模式在频道 69 126/2 允许进图
+        // 4) 司南进图 8718 任务门禁：无 8718 时 100 级与 110CN 均拒绝；真实完成 8718 后在频道 69 126/2 允许进图
         var ch69Acc = townAcc with { Phase = LocalEntryPhase.Selected };
+        var ch69AccCleared8718 = ch69Acc with
+        {
+            Selected = ch110 with
+            {
+                Gameplay = gameplayNo8718 with
+                {
+                    Quests = gameplayNo8718.Quests with { Cleared = gameplayNo8718.Quests.Cleared.SetItem(8718, 1) }
+                }
+            }
+        };
         var entrance = new LocalTownPoint(126, 2, 500, 330, 5);
         byte[] enterBody = BuildDungeonBody(op: 2, slot: 0);
         var enterAssets = new LocalAssetsSnapshot(owner, 1, 1, 0, []) { Items = [openedCompass], Gold = 500_000 };
@@ -1261,10 +1273,13 @@ public static class Client110HostWeiyangTests
         Check.Throws<InvalidDataException>(() => LocalWeiyangEntryRules.Plan(
             ch69Acc, enterAssets, 0, ImmutableArray.Create(enterBody), boxCatalog, boxCatalog, boxCatalog, boxCatalog,
             runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: false));
-        var entryPlan = LocalWeiyangEntryRules.Plan(
+        Check.Throws<InvalidDataException>(() => LocalWeiyangEntryRules.Plan(
             ch69Acc, enterAssets, 0, ImmutableArray.Create(enterBody), boxCatalog, boxCatalog, boxCatalog, boxCatalog,
+            runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: true));
+        var entryPlan = LocalWeiyangEntryRules.Plan(
+            ch69AccCleared8718, enterAssets, 0, ImmutableArray.Create(enterBody), boxCatalog, boxCatalog, boxCatalog, boxCatalog,
             runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: true);
-        LocalWeiyangEntryRules.Validate(ch69Acc, enterAssets, entryPlan, boxCatalog, boxCatalog, boxCatalog, boxCatalog);
+        LocalWeiyangEntryRules.Validate(ch69AccCleared8718, enterAssets, entryPlan, boxCatalog, boxCatalog, boxCatalog, boxCatalog);
         Check.True(entryPlan.Entry.RelaxedClient110Admission, "Entry must record RelaxedClient110Admission");
         Check.True(!entryPlan.Assets.Items.Any(r => r.Location == 48), "Compass must be debited on entry");
 
@@ -1692,5 +1707,147 @@ public static class Client110HostWeiyangTests
             Check.True((await partyWorld.LeaveAsync(memberId)).Accepted);
             Check.Equal(0, partyWorld.SnapshotWeiyangFunding(roster.Generation).Count);
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 11: 110CN 未央 4/5 任务 8720 (400000186 / 400000708) 过场销毁 & 雷云秒杀结算
+    // -------------------------------------------------------------------------
+
+    private static Task WeiyangStory8720BacktickMeBindingAndThunderCloudKillSettle()
+    {
+        const ushort actor = 402;
+        const ushort playerId = 49;
+        var rule = new LocalDungeonCinematicDestroyRule(0, 400000065u, null, HashA);
+        var qiongqi = new LocalDungeonMonster(407000676u, 95, 3, true);
+        var layer = new LocalDungeonRoom(6, 1, 400000708u, [qiongqi], 0) { CinematicDestroys = [rule] };
+        var boss = new LocalDungeonRoom(6, 1, 400000709u, [], 0) { CinematicLayer = layer };
+
+        LocalDungeonDefinition MakeDef(bool relaxed110) => new(400000186u, 95, 0, 6, 1, boss)
+        {
+            Difficulty = 1,
+            Rooms = [boss],
+            QuestConnections = ImmutableHashSet.Create((ushort)8720),
+            ResourceHash = HashA,
+            Client110RelaxedStory = relaxed110
+        };
+
+        var def100 = MakeDef(relaxed110: false);
+        var def110 = MakeDef(relaxed110: true);
+
+        byte[] BuildC39(ushort owner, byte rows, byte reason, ushort rowActor = 0, ulong dmg = 0, ushort hits = 0)
+        {
+            byte[] b = new byte[74 + 14 * rows];
+            BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(0, 4), actor);
+            BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(4, 2), owner);
+            b[30] = rows;
+            if (rows > 0)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(31, 2), 0x0111);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(33, 2), rowActor);
+                BinaryPrimitives.WriteUInt64LittleEndian(b.AsSpan(35, 8), dmg);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(43, 2), hits);
+            }
+            b[68 + 14 * rows] = reason;
+            return b;
+        }
+
+        // 1) 雷云直接秒杀穷奇：owner=player, 1 条伤害行, reason=0 (88B)
+        var thunderKill = new LocalDungeonDeathCommand(actor, playerId, BuildC39(playerId, 1, 0, playerId, 9999999, 3).ToImmutableArray());
+        Check.True(!LocalDungeonCinematicDestroy.Matches(thunderKill, def100, layer, 0, playerId),
+            "100-cap strict mode must keep rejecting reason=0 player kill on Weiyang story Qiongqi");
+        Check.True(LocalDungeonCinematicDestroy.Matches(thunderKill, def110, layer, 0, playerId),
+            "110CN mode must accept player Thunder Cloud kill (reason=0) on Weiyang story Qiongqi");
+
+        // 2) 无归属剧情销毁 / 脱手秒杀：owner=0xFFFF, 0 条伤害行, reason=7 (正常过场) & reason=0
+        var movieDestroy7 = new LocalDungeonDeathCommand(actor, ushort.MaxValue, BuildC39(ushort.MaxValue, 0, 7).ToImmutableArray());
+        var movieDestroy0 = new LocalDungeonDeathCommand(actor, ushort.MaxValue, BuildC39(ushort.MaxValue, 0, 0).ToImmutableArray());
+        Check.True(LocalDungeonCinematicDestroy.Matches(movieDestroy7, def100, layer, 0, playerId));
+        Check.True(LocalDungeonCinematicDestroy.Matches(movieDestroy7, def110, layer, 0, playerId));
+        Check.True(!LocalDungeonCinematicDestroy.Matches(movieDestroy0, def100, layer, 0, playerId));
+        Check.True(LocalDungeonCinematicDestroy.Matches(movieDestroy0, def110, layer, 0, playerId));
+
+        // 3) Prepare + ValidateCommitted 收据闭环（带 Client110WeiyangKill=true 标记）
+        var q8720 = new LocalQuestDefinition(8720, LocalQuestKind.ClearMap, -1, [400000708], HashA, 100, 255, -1, -1, -1,
+            "side", 0, [[8719]], [], [], [], [], [], [], [], null)
+        {
+            Client110Verified = true,
+            DestinationDungeons = [400000186]
+        };
+        var questCatalog = new LocalGameplayRulesTests.QuestCatalog(q8720);
+        var ownerGuid = Guid.NewGuid();
+        var ch = new LocalCharacter(playerId, 0, "不锈钢", 0, 110, 0, 0, new(ImmutableDictionary<string, long>.Empty), 125, 1, 500, 230, 5, 0, HashA)
+        {
+            Gameplay = LocalGameplayProfile.Empty with
+            {
+                Initialized = true,
+                Progression = LocalProgressionState.Empty with { Hp = 10000, Mp = 10000, Fatigue = 156 },
+                Quests = LocalQuestState.Empty with
+                {
+                    Cleared = ImmutableDictionary<ushort, byte>.Empty.Add(8719, 1),
+                    Active = ImmutableDictionary<ushort, LocalActiveQuest>.Empty.Add(8720, new(HashA, [1], []))
+                }
+            }
+        };
+        var acc = new LocalAccountSnapshot("local", ownerGuid, 1, LocalEntryPhase.TownReady, [ch], ch);
+        var assets = new LocalAssetsSnapshot(ownerGuid, 1, playerId, 0, []);
+        var run = new LocalDungeonState(ownerGuid, 1, playerId, LocalDungeonPhase.Ready, 246, [400000186u], def110)
+        {
+            RunId = Guid.NewGuid(),
+            Room = boss,
+            InCinematicLayer = true,
+            InitializedRooms = [(6, 1)],
+            InitializedLayers = [(6, 1)]
+        };
+        ushort layerActor = LocalDungeonNavigation.ActorBase(run with { Room = layer });
+        byte[] rawKill = BuildC39(playerId, 1, 0, playerId, 9999999, 3);
+        BinaryPrimitives.WriteUInt32LittleEndian(rawKill.AsSpan(0, 4), layerActor);
+        var thunderKillAtActor = new LocalDungeonDeathCommand(layerActor, playerId, rawKill.ToImmutableArray());
+
+        var proof = LocalDungeonCinematicDestroy.Prepare(acc, assets, run, layer, layerActor, thunderKillAtActor, questCatalog);
+        Check.True(proof.Client110WeiyangKill, "110CN Thunder Cloud kill proof must record Client110WeiyangKill=true");
+        Check.Equal((ushort)8720, proof.QuestId);
+        var receiptInput = new LocalDungeonDeathReceiptInput(
+            LocalDungeonCombatRules.Source, LocalDungeonCinematicDestroy.Version, "local", ownerGuid, 1,
+            playerId, run.RunId, 400000186u, 0, 6, 1, 400000708u, [400000708u],
+            layerActor, 407000676u, 95, 3, true, HashA, 0m, 100, "", 0u, 1, 39,
+            Convert.ToBase64String(thunderKillAtActor.CompleteBody.AsSpan()))
+        {
+            ScriptTerminal = proof
+        };
+        var receiptResult = new LocalDungeonDeathReceiptResult(layerActor, 0, true, true, [400000708u], 0, []);
+        var receipt = new LocalRewardReceipt("k", "{}", "{}", 1);
+        LocalDungeonCinematicDestroy.ValidateCommitted(receiptInput, receiptResult, receipt, _ => throw new InvalidOperationException());
+
+        // 4) 110CN 真实 Script.pvf 绑定回归（验证 `ME` 语法让 400000708 的 movie400000065 与 400000714 逃跑房全部成功绑定）
+        string pvfPath = Environment.GetEnvironmentVariable("DNF110_PVF_PATH") ?? @"C:\Games\110CN\110CN\Script.pvf";
+        string profilePath = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH")
+            ?? @"C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json";
+        if (File.Exists(pvfPath) && File.Exists(profilePath))
+        {
+            using var provider = new PvfResourceProvider(pvfPath, profilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
+            var realQuests = new LocalQuestCatalog(provider);
+            realQuests.Prepare();
+            var realDungeons = new LocalDungeonCatalog(provider, realQuests);
+            var realQ8720 = realQuests.Get(8720)!;
+            var realCh = ch with
+            {
+                Gameplay = ch.Gameplay with
+                {
+                    Quests = LocalQuestState.Empty with
+                    {
+                        Cleared = ImmutableDictionary<ushort, byte>.Empty.Add(8719, 1),
+                        Active = ImmutableDictionary<ushort, LocalActiveQuest>.Empty.Add(8720, new(realQ8720.Hash, [1], []))
+                    }
+                }
+            };
+            var realDef = realDungeons.GetForCharacter(246, 400000186u, realCh, 8720, [8720], 1)!;
+            var realBoss = realDef.Rooms.Single(r => r.X == 6 && r.Y == 1);
+            Check.Equal(1, realBoss.CinematicLayer!.CinematicDestroys.Length);
+            Check.True(realBoss.CinematicLayer.CinematicDestroys[0] is { Index: 0, Movie: 400000065u, TriggerIndex: null });
+            var realFleeing = realDef.Rooms.Single(r => r.MapId == 400000714u);
+            Check.Equal(12, realFleeing.CinematicDestroys.Length);
+        }
+
+        return Task.CompletedTask;
     }
 }

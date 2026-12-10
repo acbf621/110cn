@@ -260,7 +260,7 @@ public sealed class LocalPetCareExecutor(ILocalAssetsStore store,ILocalPetCareCa
                     return new("LocalPetClock",new LocalPetCareOutcome(account,assets));
                 }
             }
-            if(feed is not null&&!LocalPotionRules.CanUse(account,run,context.Snapshot.Get<LocalTownRecovery>(),context.Snapshot.Get<LocalDungeonSettlementState>(),townScene))
+            if(feed is not null&&!LocalPotionRules.CanFeedPet(account,run,context.Snapshot.Get<LocalTownRecovery>(),townScene))
                 return Failure(LocalPotionStatus.Rejected,"Feeding requires a living town or loaded dungeon character");
             assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(assets,account);
             if(feed is {NativeRequestIsNew:false})

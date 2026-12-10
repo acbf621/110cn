@@ -37,6 +37,8 @@ public sealed record LocalDungeonPaidCardRewardPlan(string Policy,string Resourc
 {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool Surprise { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BlackDiamondFree { get; init; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public LocalDungeonCardLuckSnapshot? Luck {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]

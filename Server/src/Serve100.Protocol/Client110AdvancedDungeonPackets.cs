@@ -46,7 +46,14 @@ public readonly record struct Client110SolidarisSubSlot(
     int GridX = -1,
     int GridY = -1,
     byte StateA = 0,
-    byte Cleared = 0);
+    byte Cleared = 0)
+{
+    // C# struct 无参 new() 默认将所有字段清零 (GridX=0, GridY=0)，不会调用主构造默认参数；
+    // 110CN DNF.exe 0xe718d1/0xe708b0 将 GridX=-1, GridY=-1 视为空槽，若为 (0,0) 会把起始房 (0,0)
+    // 误判覆盖为最终节点 index=10，导致进图即卡死发 C45 (0,0)。
+    public Client110SolidarisSubSlot() : this(0, -1, -1, 0, 0) { }
+    public static Client110SolidarisSubSlot Empty => new(0, -1, -1, 0, 0);
+}
 
 public sealed record Client110SolidarisShipNode(
     uint NodeType,
@@ -54,7 +61,7 @@ public sealed record Client110SolidarisShipNode(
 {
     public static Client110SolidarisShipNode Empty { get; } = new(
         0,
-        [new(), new(), new()]);
+        [Client110SolidarisSubSlot.Empty, Client110SolidarisSubSlot.Empty, Client110SolidarisSubSlot.Empty]);
 }
 
 public sealed record Client110GaeBolgRewardItem(
@@ -546,7 +553,7 @@ public static class Client110AdvancedDungeonPackets
             w.U32(node.NodeType);
             for (int j = 0; j < 3; j++)
             {
-                var sub = !node.SubSlots.IsDefault && j < node.SubSlots.Length ? node.SubSlots[j] : new Client110SolidarisSubSlot();
+                var sub = !node.SubSlots.IsDefault && j < node.SubSlots.Length ? node.SubSlots[j] : Client110SolidarisSubSlot.Empty;
                 w.U8(sub.Flag).I32(sub.GridX).I32(sub.GridY).U8(sub.StateA).U8(sub.Cleared);
             }
         }

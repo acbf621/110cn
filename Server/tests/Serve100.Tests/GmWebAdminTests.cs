@@ -194,9 +194,10 @@ internal static class GmWebAdminTests
         LocalAssetsRules.ValidateGameplayPlan(cAccount, cCommitted, cleared.Character, cleared.Assets);
         var (clearedAccount, clearedCommitted) = CommitPlan(cAccount, cleared);
 
-        // 95 版黑钻 56 号非法
+        // 110CN 黑钻 56 号合法，未知类型 99 号仍非法
+        LocalGmMaintenanceRules.ValidateIntent(cCmd with { ContractType = LocalPremiumRules.BlackDiamond });
         Check.Throws<InvalidDataException>(() =>
-            LocalGmMaintenanceRules.ValidateIntent(cCmd with { ContractType = 56 }));
+            LocalGmMaintenanceRules.ValidateIntent(cCmd with { ContractType = 99 }));
 
         // 4. 邮箱安全删除 vs 强制删除
         var goldMailCmd = new LocalGmMailGrantCommand("cloud:1001", 1, 0, 0, Guid.NewGuid(), "unclaimed gold") { Gold = 100 };

@@ -24,6 +24,8 @@ public static class Client110AllQuestsAndMazesGateTests
             GatewayProtocolGuardTownSpeedPotionAndMixedArcherCashRules);
         yield return ("110CN quest chain fixes: C467 image comm, ExtraCinematicLayers, HuntEnemy(kind=1), dynamic ReachRange, retired prereqs/rewards & dynamic scenery",
             QuestChainMultilayerImageCommAndReachRangeFixes);
+        yield return ("110CN growth guide auto-accept, N561 group3, N2437 scan, Q22484 fusion, capacity isolation & C33/C34 claim loop",
+            GrowthGuideAutoAcceptN561Group3N2437AndClaimLoop);
         yield return ("110CN actual PVF gate: 3459/3459 quests supported, 0 unavailable mazes & 2076/2076 BFS boss clearability",
             ActualPvfAll3459QuestsAnd2076MazesFullReachabilityAndClearabilityGate);
     }
@@ -1023,6 +1025,197 @@ public static class Client110AllQuestsAndMazesGateTests
         var sceneryOutcome = (LocalDungeonCombatOutcome)sceneryRes.Outcome!;
         Check.Equal(LocalDungeonCombatStatus.Replay, sceneryOutcome.Result);
         Check.True(!sceneryOutcome.Apply);
+    }
+
+    private static async Task GrowthGuideAutoAcceptN561Group3N2437AndClaimLoop()
+    {
+        // 1. N2437 线格式 (U32 count + sorted U16 questId + U32 remaining) 与 N561 第 3 组
+        byte[] n2437 = Client110QuestPackets.GrowthGuideAccepted([(21331, 1u), (21328, 0u)]);
+        Check.Equal(4 + 2 * 6, n2437.Length);
+        Check.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(n2437.AsSpan(0, 4)));
+        Check.Equal((ushort)21328, BinaryPrimitives.ReadUInt16LittleEndian(n2437.AsSpan(4, 2)));
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(n2437.AsSpan(6, 4)));
+        Check.Equal((ushort)21331, BinaryPrimitives.ReadUInt16LittleEndian(n2437.AsSpan(10, 2)));
+        Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(n2437.AsSpan(12, 4)));
+
+        byte[] n561 = Client110QuestPackets.ActiveQuests([(1001, 2u)], [], [(21328, 0u), (21331, 1u)]);
+        Check.Equal(12 + 3 * 6, n561.Length);
+        Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(n561.AsSpan(0, 4)));
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(n561.AsSpan(10, 4)));
+        Check.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(n561.AsSpan(14, 4)));
+
+        // 2. 构造测试成长指南任务：前置已清(Q21328)、装备系统C33(Q21331)、Q22484融合(Sub=7, data[0]==-1)、他职业任务(Q21999) + 25 个额外成长指南 + 21 个普通任务
+        var rewardTemplate = new LocalItemTemplate(10349249u, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 100, 0, 1, 0xFFFF, new('A', 64));
+        var qClearTarget = new LocalQuestDefinition(9149, LocalQuestKind.MeetNpc, -1, [1], new('1', 64),
+            1, 110, -1, -1, -1, "guide", 0, [], [], [], [], [], [], [], [], null) { Client110Verified = true };
+        var q21328 = new LocalQuestDefinition(21328, LocalQuestKind.ClientAction, -1, [9149], new('2', 64),
+            110, 255, -1, -1, -1, "110lv growth guide", 0, [], [], [], [], [], [], [], [new(rewardTemplate.TemplateId, 1)], null)
+        { Client110Verified = true, ObjectiveType = "new clear quest" };
+        var q21331 = new LocalQuestDefinition(21331, LocalQuestKind.ClientAction, 17, [1], new('3', 64),
+            110, 255, -1, -1, -1, "110lv growth guide", 0, [], [], [], [], [], [], [], [new(rewardTemplate.TemplateId, 1)], null)
+        { Client110Verified = true, ObjectiveType = "equipment system" };
+        var q22484 = new LocalQuestDefinition(22484, LocalQuestKind.ClientAction, 7, [-1, 20, 100313468], new('4', 64),
+            110, 255, -1, -1, -1, "110lv growth guide", 0, [], [], [], [], [], [], [], [new(rewardTemplate.TemplateId, 1)], null)
+        { Client110Verified = true, ObjectiveType = "new equipped item" };
+        var qOtherJob = new LocalQuestDefinition(21999, LocalQuestKind.ClientAction, 17, [1], new('5', 64),
+            110, 255, -1, -1, -1, "110lv growth guide", 0, [], [], [], [new(5, -1, -1)], [], [], [], [], null)
+        { Client110Verified = true, ObjectiveType = "equipment system" };
+
+        var allDefs = new List<LocalQuestDefinition> { qClearTarget, q21328, q21331, q22484, qOtherJob };
+        for (ushort i = 0; i < 25; i++)
+        {
+            allDefs.Add(new LocalQuestDefinition((ushort)(22000 + i), LocalQuestKind.ClientAction, 17, [1], new('6', 64),
+                110, 255, -1, -1, -1, "110lv growth guide", 0, [], [], [], [], [], [], [], [], null)
+            { Client110Verified = true, ObjectiveType = "equipment system" });
+        }
+        for (ushort i = 0; i < 21; i++)
+        {
+            allDefs.Add(new LocalQuestDefinition((ushort)(1000 + i), LocalQuestKind.MeetNpc, -1, [1], new('7', 64),
+                1, 110, -1, -1, -1, "side", 0, [], [], [], [], [], [], [], [], null)
+            { Client110Verified = true });
+        }
+        var catalog = new TestQuestCatalog(tolerateCrossVersion: true, allDefs.ToArray());
+
+        // 3. 109 级不触发，110 级自动同步并跳过他职业任务，且幂等
+        var ch109 = CreateTestCharacter(109);
+        Check.True(!LocalQuestsRules.NeedsGrowthGuideSync(ch109, catalog));
+
+        var ch110 = CreateTestCharacter(110) with
+        {
+            Gameplay = CreateTestCharacter(110).Gameplay with
+            {
+                Quests = new(ImmutableDictionary<ushort, LocalActiveQuest>.Empty,
+                    ImmutableDictionary<ushort, byte>.Empty.Add(9149, 1))
+            }
+        };
+        Check.True(LocalQuestsRules.NeedsGrowthGuideSync(ch110, catalog));
+        var synced = LocalQuestsRules.SyncGrowthGuideActive(ch110, catalog);
+        Check.True(!LocalQuestsRules.NeedsGrowthGuideSync(synced, catalog));
+        Check.True(ReferenceEquals(synced, LocalQuestsRules.SyncGrowthGuideActive(synced, catalog)));
+        Check.Equal(28, synced.Gameplay.Quests.Active.Count);
+        Check.True(synced.Gameplay.Quests.Active.ContainsKey(21328));
+        Check.True(synced.Gameplay.Quests.Active.ContainsKey(21331));
+        Check.True(synced.Gameplay.Quests.Active.ContainsKey(22484));
+        Check.True(!synced.Gameplay.Quests.Active.ContainsKey(21999), "Other-job growth guide quest must not be accepted");
+
+        // 4. 容量隔离：已有 28 个成长指南任务时仍可接满 20 个普通任务，第 21 个普通任务被拒
+        var emptyAssets = new LocalAssetsSnapshot(Guid.NewGuid(), 1, synced.Id, synced.Revision, []);
+        var withOrd = synced;
+        for (ushort i = 0; i < 20; i++)
+            withOrd = LocalQuestsRules.Accept(withOrd, emptyAssets, catalog.Get((ushort)(1000 + i))!, catalog);
+        Check.Equal(20, LocalQuestsRules.CountOrdinaryActive(withOrd, catalog));
+        Check.Throws<InvalidDataException>(() => LocalQuestsRules.Accept(withOrd, emptyAssets, catalog.Get(1020)!, catalog));
+
+        // 5. 放弃与 CompleteActiveQuests 保护成长指南任务
+        Check.Throws<InvalidDataException>(() => LocalQuestsRules.Abandon(withOrd, 21328, catalog));
+        var cleaned = LocalPastQuestsRules.CompleteActiveQuests(withOrd, catalog);
+        Check.Equal(0, LocalQuestsRules.CountOrdinaryActive(cleaned, catalog));
+        Check.Equal(28, cleaned.Gameplay.Quests.Active.Count);
+        Check.True(cleaned.Gameplay.Quests.Active.ContainsKey(21328));
+        Check.Equal((byte)0, cleaned.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)21328));
+
+        // 6. Q22484 (Sub=7, data[0]==-1) 融合装备实时判定
+        var necklaceTemplate = new LocalItemTemplate(100313400u, LocalItemKind.Equipment, 9, 64, 20, 1, 35, 105, 0xFFFF, new('B', 64))
+        { WornSlotIsNative = true };
+        var rawWorn = new byte[119];
+        BinaryPrimitives.WriteUInt32LittleEndian(rawWorn.AsSpan(2), necklaceTemplate.TemplateId);
+        var wornWithFusion = new LocalAssetsSnapshot(Guid.NewGuid(), 1, synced.Id, synced.Revision, [])
+        {
+            Items =
+            [
+                new LocalItemAsset(Guid.NewGuid(), necklaceTemplate, 1, 3, 20,
+                    new LocalItemAttributes(1, 35) { Amalgamation = new LocalAmalgamationState(100313468u) },
+                    [.. rawWorn], [])
+            ]
+        };
+        Check.Equal(0u, LocalQuestsRules.Remaining(synced, wornWithFusion, q22484, catalog));
+        Check.Equal(1u, LocalQuestsRules.Remaining(synced, emptyAssets, q22484, catalog));
+
+        // 7. 完整 Host 闭环：老角色进城自动补齐 -> N561 Group3 + N2437 -> C33(仅ACK33) -> C34领奖入包
+        await using var fixture = await QuestCinematicTests.Fixture.Create("110cn-growth-guide-claim");
+        var baseChar = fixture.Account.Selected! with
+        {
+            Level = 110,
+            Gameplay = fixture.Account.Selected!.Gameplay with
+            {
+                Quests = new(ImmutableDictionary<ushort, LocalActiveQuest>.Empty,
+                    ImmutableDictionary<ushort, byte>.Empty.Add(9149, 1))
+            }
+        };
+        await fixture.Save(baseChar);
+
+        var questExec = new LocalQuestsExecutor(fixture.AssetsStore, catalog, new FakeProgression(),
+            id => id == rewardTemplate.TemplateId ? rewardTemplate : null, new SeedGrowthGuideExecutor(fixture));
+        await using var session = new GameSession(16, questExec);
+        await fixture.Reconnect(session.Id);
+        await session.SubmitAsync(new SeedGrowthGuideCommand(), default);
+
+        var sentFrames = new List<WirePacket>();
+        var routeCtx = new RouteContext(session, (raw, _) =>
+        {
+            sentFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+
+        var entryPkt = new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 143, 1, false, [], []);
+        await Client110QuestsCommerceModule.ProjectEntryAsync(entryPkt, routeCtx, new RouteResult("LocalEntryTownReady"), catalog, default);
+
+        var activeFrame = sentFrames.LastOrDefault(p => p.Class == 0 && p.Opcode == Client110QuestPackets.ActiveQuestsOpcode);
+        var acceptFrame = sentFrames.LastOrDefault(p => p.Class == 0 && p.Opcode == Client110QuestPackets.GrowthGuideAcceptNoticeOpcode);
+        var availFrame = sentFrames.LastOrDefault(p => p.Class == 0 && p.Opcode == Client110QuestPackets.AvailableQuestsOpcode);
+        Check.True(activeFrame is not null, "TownReady entry must send N561");
+        Check.True(acceptFrame is not null, "TownReady entry must send N2437 for active growth guide quests");
+        Check.True(availFrame is not null, "TownReady entry must send N21");
+        var availIds = Client110QuestsCommerceModule.BuildAvailableQuestIds(session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!, catalog);
+        Check.True(!availIds.Any(id => LocalQuestsRules.IsGrowthGuide(catalog.Get(id))),
+            "N21 BuildAvailableQuestIds must exclude all 110lv growth guide quests so F1 QuestBook never lists them");
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(activeFrame!.Body.AsSpan(0, 4)));
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(activeFrame.Body.AsSpan(4, 4)));
+        Check.Equal(28u, BinaryPrimitives.ReadUInt32LittleEndian(activeFrame.Body.AsSpan(8, 4)));
+        Check.Equal(28u, BinaryPrimitives.ReadUInt32LittleEndian(acceptFrame!.Body.AsSpan(0, 4)));
+
+        // C33 推进 Q21331：仅回 ACK33，不重发全量 N561
+        var handlers = Client110QuestsCommerceModule.BuildCommandHandlers(catalog);
+        sentFrames.Clear();
+        byte[] c33Body = new PacketWriter(9).U16(33).U16(21331).U32(0).U8(0).Bytes();
+        var r33 = await handlers[33].HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 33, 2, false, c33Body, []), routeCtx, default);
+        Check.Equal("Client110QuestsProgressed", r33.Outcome);
+        Check.True(sentFrames.Any(p => p.Class == 1 && p.Opcode == 33), "C33 must reply ACK33");
+        Check.True(!sentFrames.Any(p => p.Class == 0 && p.Opcode == 561), "Growth guide C33 must not spam full N561");
+
+        // C34 领取 Q21328 与 Q21331 奖励：成功入包并移出 Active
+        foreach (ushort claimId in new ushort[] { 21328, 21331 })
+        {
+            sentFrames.Clear();
+            byte[] c34Body = new PacketWriter(10).U16(34).U16(claimId).U16(ushort.MaxValue).U16(1).U16(ushort.MaxValue).Bytes();
+            var r34 = await handlers[34].HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 34, 3, false, c34Body, []), routeCtx, default);
+            Check.True(r34.Outcome == "Client110QuestsCompleted", $"Q{claimId} expected Client110QuestsCompleted, got {r34.Outcome}: {r34.Detail}");
+            Check.True(sentFrames.Any(p => p.Class == 1 && p.Opcode == 34), $"C34 for Q{claimId} must reply ACK34");
+        }
+        var finalAccount = session.Snapshot.Get<LocalAccountSnapshot>()!;
+        var finalAssets = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+        Check.Equal((byte)1, finalAccount.Selected!.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)21328));
+        Check.Equal((byte)1, finalAccount.Selected!.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)21331));
+        Check.True(!finalAccount.Selected!.Gameplay.Quests.Active.ContainsKey(21328));
+        Check.True(!finalAccount.Selected!.Gameplay.Quests.Active.ContainsKey(21331));
+        Check.Equal(2u, LocalItemRules.All(finalAssets).Where(i => i.Template.TemplateId == rewardTemplate.TemplateId).Sum(i => i.Count));
+    }
+
+    private sealed record SeedGrowthGuideCommand : SessionCommand;
+    private sealed record SeedGrowthGuideOutcome(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) : IModuleOutcome
+    {
+        public string Status => "Seeded";
+        public ImmutableArray<IModuleState> StateChanges => [Account, Assets];
+    }
+    private sealed class SeedGrowthGuideExecutor(QuestCinematicTests.Fixture fixture) : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+            => command is SeedGrowthGuideCommand
+                ? ValueTask.FromResult(new CommandEffect("Seed", new SeedGrowthGuideOutcome(fixture.Account, fixture.Assets)))
+                : ValueTask.FromResult(new CommandEffect("Unknown"));
     }
 
     private sealed class FakeDungeonExperience : ILocalDungeonExperienceCatalog

@@ -14,7 +14,8 @@ internal static class LocalCharacterSlotCatalog
         if(rows.Count==0)return [];
         if(rows.Count!=1)throw new InvalidDataException("Duplicate character slot product");
         string path=resources.Resolve("stackable",LocalCharacterSlots.TemplateId);
-        if(path!="stackable/cash/character_slotkit.stk"||resources.Hash(path)!=LocalCharacterSlots.SourceHash)
+        string sourceHash=resources.BudgetPolicy.IsClient110?LocalCharacterSlots.Client110SourceHash:LocalCharacterSlots.SourceHash;
+        if(path!="stackable/cash/character_slotkit.stk"||resources.Hash(path)!=sourceHash)
             throw new InvalidDataException("Character slot source differs from the matched native service");
         foreach(string tag in new[]{"buy restrict item","discount list","specific product mileage","return user buy restrict code"})
             if(CommerceResourceTexts.Numbers(CommerceResourceTexts.Block(shop,tag)).Contains(LocalCharacterSlots.Commodity))
@@ -24,6 +25,6 @@ internal static class LocalCharacterSlotCatalog
             ||CommerceResourceTexts.Numbers(CommerceResourceTexts.Block(resources.Text("etc/chn_coupon.etc"),"coupon")).Contains(LocalCharacterSlots.Commodity))
             throw new InvalidDataException("Character slot coupon bonus or alternate payment is unsupported");
         return [new(LocalCharacterSlots.Commodity,LocalCharacterSlots.TemplateId,1,LocalCharacterSlots.Cera)
-            {CharacterSlot=new(LocalCharacterSlots.SourceHash)}];
+            {CharacterSlot=new(sourceHash)}];
     }
 }

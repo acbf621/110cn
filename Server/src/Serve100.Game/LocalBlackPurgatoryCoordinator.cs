@@ -130,8 +130,13 @@ public sealed partial class LocalBlackPurgatoryCoordinator(LocalPartyWorld world
                 &&(previous.Phase!=LocalBlackPurgatoryPhase.Running||expiry.Run!=actor.Run.RunId
                     ||expiry.Cycle!=actor.Run.DeathCycle||actor.Run.Death is null))
                 return Result(previous,"ExpiryIgnored",[]);
-            if(command is LocalDungeonSettlementExitCommand exit&&(exit.Action!=1||exit.Option!=2||!exit.CompleteBody.AsSpan().SequenceEqual(new byte[]{1,2,1})))
-                return Reject(roster,"Black Purgatory retreat requires the exact native action1 option2 request");
+            if(command is LocalDungeonSettlementExitCommand exit)
+            {
+                if(exit.Action==2&&exit.Option==2&&exit.CompleteBody.Length==3&&exit.CompleteBody[0]==2&&exit.CompleteBody[1]==2&&exit.CompleteBody[2]<=1)
+                    return Result(previous,"ChoicePreview",[]);
+                if(exit.Action!=1||exit.Option!=2||!exit.CompleteBody.AsSpan().SequenceEqual(new byte[]{1,2,1}))
+                    return Reject(roster,"Black Purgatory retreat requires the exact native action1 option2 request");
+            }
             if(command is LocalDungeonBossConfirmationCommand confirmation)
             {
                 if(previous.Phase is not (LocalBlackPurgatoryPhase.Running or LocalBlackPurgatoryPhase.Cleared))return Reject(roster,"Black Purgatory confirmation has no active canonical scene");

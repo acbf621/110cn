@@ -212,13 +212,15 @@ public static partial class Client110DungeonModule
         }
     }
 
-    // Script.pvf 实证：巴卡尔攻坚战 15 张非终结战斗/走廊图（100003150..100003164，含三巨龙、三龙女、四守门将与五走廊）
-    // 均声明 [ignore default dungeon clear]，击破领主后玩家继续在图内换房或过跨图门。
-    // DNF.exe 0x3fb7080 (N31) -> 0x4a02f90 -> CTimer::Pause(0x5a14dc0, Dungeon+0x148) 会在收到 N31 时立刻冻结副本时钟
-    // 并置已通关态(0x46dd310)，导致 100003159 雷之埃克莱尔死后 109014475 电光龙托内尔的 [CHECK TIME EX] [TIME FLOW] DUNGEON
-    // 自杀触发器停表失效、永久 [hp destroy] 0 锁门。100003149(正殿) 与 100003165(最后一击) 保留既有 N31 行为不变。
+    // Script.pvf 实证：
+    // 1) 巴卡尔攻坚战 15 张非终结战斗/走廊图（100003150..100003164，含三巨龙、三龙女、四守门将与五走廊）均声明 [ignore default dungeon clear]；
+    // 2) 代号：盖波加 F4（100003325，gaebolg_hangar_f4.dgn）同样声明 [ignore default dungeon clear]，通关动画与退图由 N2361(state=3,subState=1) -> C1645 驱动。
+    // DNF.exe 0x3fb7080 (N31) -> 0x4a02f90 -> CTimer::Pause(0x5a14dc0, Dungeon+0x148) 会在收到 N31 时立刻冻结副本时钟并置已通关态，
+    // 导致依赖 DUNGEON 计时器的 ACT（如巴卡尔雷龙托内尔或盖波加 Final_ClearDummy proc.act）停表失效。
     internal static bool SuppressDungeonClearNoticeN31(uint? dungeonId)
-        => dungeonId is >= 100003150u and <= 100003164u;
+        => dungeonId is (>= 100003150u and <= 100003164u)
+            or LocalDungeonCombatRules.GaeBolgF4DungeonId
+            or Client110AdvancedClearCards.MeisterPhase1DungeonId;
 
     internal static async ValueTask ProjectCombatAsync(
         LocalDungeonCombatOutcome outcome,
@@ -833,10 +835,21 @@ public static partial class Client110DungeonModule
             {
                 destination = LocalItemRules.BagFirstSlot(stackTemplate);
             }
+            byte pickerSlot = 0;
+            int pickerIdx = outcome.Run.PartyCombatMembers.IsDefaultOrEmpty
+                ? -1
+                : outcome.Run.PartyCombatMembers.IndexOf(outcome.Account.Selected!.Id);
+            if (pickerIdx >= 0 && !outcome.Run.PartyCombatSlots.IsDefaultOrEmpty
+                && pickerIdx < outcome.Run.PartyCombatSlots.Length
+                && outcome.Run.PartyCombatSlots[pickerIdx] < 8)
+            {
+                pickerSlot = outcome.Run.PartyCombatSlots[pickerIdx];
+            }
             outbound.Add((0, 39, LocalDungeonDropPackets.PickupResult(
                 WireDrop110(drop),
                 outcome.Account.Selected!.Id,
-                destination)));
+                destination,
+                pickerSlot)));
         }
 
         bool isWeiyangDrop = drop.Reward.Weiyang is not null
@@ -937,6 +950,8 @@ public static partial class Client110DungeonModule
                     break;
                 case 42:
                     LocalEntryPackets.ReadEmptyRequest(packet.Body);
+                    if (context.Session.Snapshot.Get<LocalDungeonState>() is { Phase: LocalDungeonPhase.Loading })
+                        await context.Session.SubmitAsync(new LocalDungeonLoadedCommand { NativeRequestIsNew = context.NativeRequestIsNew }, token);
                     command = new LocalDungeonReturnCommand();
                     break;
                 case 132:
@@ -976,6 +991,8 @@ public static partial class Client110DungeonModule
                 await SendReplyAsync(context, 41, sequence, Client110DungeonPackets.ReviveRejected(), token);
                 return;
             }
+            if (opcode is 40 or 42 or 132)
+                return;
             throw new ProtocolException(outcome.Reason ?? "110CN dungeon revival action rejected");
         }
 
@@ -999,11 +1016,17 @@ public static partial class Client110DungeonModule
 
             case LocalRevivalStatus.Revived:
                 if (opcode == 41)
-                    await SendReplyAsync(context, 41, sequence, Client110DungeonPackets.ReviveAccepted(character.Id), token);
-                byte[] stateBody = outcome.BlessedRevival
-                    ? LocalRevivalPackets.BlessingRevived(character.Id)
-                    : LocalRevivalPackets.State(character.Id, alive: true);
-                await SendNoticeAsync(context, 32, sequence, stateBody, token);
+                {
+                    ushort ackTarget = outcome.SponsorTargetActor != 0 ? outcome.SponsorTargetActor : character.Id;
+                    await SendReplyAsync(context, 41, sequence, Client110DungeonPackets.ReviveAccepted(ackTarget), token);
+                }
+                if (outcome.SponsorTargetActor == 0)
+                {
+                    byte[] stateBody = outcome.BlessedRevival
+                        ? LocalRevivalPackets.BlessingRevived(character.Id)
+                        : LocalRevivalPackets.State(character.Id, alive: true);
+                    await SendNoticeAsync(context, 32, sequence, stateBody, token);
+                }
                 if (outcome.Assets is { } revivedAssets)
                 {
                     await SendNoticeAsync(context, 14, sequence,

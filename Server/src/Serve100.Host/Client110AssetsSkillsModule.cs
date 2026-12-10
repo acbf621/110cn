@@ -180,8 +180,15 @@ public static class Client110AssetsSkillsModule
                 await ProjectSkillsAsync(context, packet.Sequence, character, token);
 
             var projection = await context.Session.SubmitAsync(new LocalAssetsReadCommand(), token);
-            if (projection.Outcome is not LocalAssetsOutcome { Result: LocalAssetsStatus.Projected, Assets: { } assets })
-                throw new ProtocolException("110CN asset projection could not prove the current character lease");
+            if (projection.Outcome is not LocalAssetsOutcome { Result: LocalAssetsStatus.Projected, Assets: { } assets } assetsOutcome)
+            {
+                var failedOutcome = projection.Outcome as LocalAssetsOutcome;
+                await context.RecordResultAsync("Client110AssetsProjectionFailed",
+                    $"result={failedOutcome?.Result}; reason={failedOutcome?.Reason}; entry={result.Outcome}");
+                if (failedOutcome?.Result == LocalAssetsStatus.LeaseLost)
+                    throw new ProtocolException($"110CN asset projection LeaseLost: {failedOutcome.Reason ?? "character lease retired"}");
+                throw new ProtocolException($"110CN asset projection failed ({failedOutcome?.Result}): {failedOutcome?.Reason ?? "unexpected outcome"}");
+            }
             if (account.Phase is LocalEntryPhase.TownLoading or LocalEntryPhase.TownReady
                 && LocalInventoryExpiryRules.HasRetirableExpired(assets, DateTimeOffset.UtcNow))
             {
@@ -2044,7 +2051,8 @@ public static class Client110AssetsSkillsModule
             if (before is not null && before.Owner == after.Owner && before.Epoch == after.Epoch
                 && before.CharacterId == after.CharacterId)
             {
-                bool sameCap = list != 2 || before.PersonalCargoCapacity == after.PersonalCargoCapacity;
+                bool sameCap = (list != 2 || before.PersonalCargoCapacity == after.PersonalCargoCapacity)
+                    && (list != LocalItemRules.ExtendedPersonalCargoLocation || before.ExtendedPersonalCargoCapacity == after.ExtendedPersonalCargoCapacity);
                 if (sameCap)
                 {
                     var beforeRows = LocalItemRules.All(before)
@@ -2302,7 +2310,7 @@ public static class Client110AssetsSkillsModule
         ushort capacity = list switch
         {
             2 => assets.PersonalCargoCapacity > 0 ? assets.PersonalCargoCapacity : (ushort)8,
-            0x31 => items.Length > 0 ? checked((ushort)Math.Max(8, items[^1].Slot + 1)) : (ushort)8,
+            0x31 => checked((ushort)Math.Max(assets.ExtendedPersonalCargoCapacity, items.Length > 0 ? items[^1].Slot + 1 : 8)),
             12 => assets.AccountCargoCapacity,
             _ => throw new ProtocolException("Unsupported 110CN cargo list")
         };

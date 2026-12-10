@@ -116,7 +116,7 @@ public static partial class Client110AdvancedDungeonModule
 
     private static readonly ushort[] WrappedOpcodes =
     [
-        4, 12, 13, 15, 16, 35, 36, 39, 42, 45, 46, 72, 117, 120, 143,
+        4, 12, 13, 14, 15, 16, 35, 36, 39, 42, 45, 46, 72, 117, 120, 143,
         Client110LegionPreBakalPackets.PartyMovieSkipOpcode,        // 1645 (盖波加 F4 胜利演出收尾)
         Client110AdvancedDungeonPackets.SemiRaidFailOpcode,         // 1735 (共用放弃半团本)
         Client110BakalRaidPackets.DungeonDirectMoveOpcode           // 2061 (盖波加 F1~F3 电梯跨区推进)
@@ -156,6 +156,7 @@ public static partial class Client110AdvancedDungeonModule
         public uint MeisterSecurityLevel;
         public int MeisterRidableHp = 100;
         public bool MeisterPhase1Completed;
+        public bool MeisterPhase1Exited;
         public bool MeisterPhase2RewardGranted;
         public uint MeisterStartedAtUnix;
         public ulong MeisterRound;
@@ -384,26 +385,37 @@ public static partial class Client110AdvancedDungeonModule
             => Characters.GetOrAdd(characterId, static _ => new CharacterState());
 
         public CharacterState GetOrCreatePartyState(Guid generation)
-            => PartyStates.GetOrAdd(generation, static _ => new CharacterState());
+        {
+            if (Parties is { } parties && PartyStates.Count > 16)
+            {
+                foreach (var key in PartyStates.Keys)
+                {
+                    if (key != generation && !parties.ContainsGeneration(key))
+                        PartyStates.TryRemove(key, out _);
+                }
+            }
+            return PartyStates.GetOrAdd(generation, static _ => new CharacterState());
+        }
 
         public uint NowUnix() => checked((uint)Math.Max(0, Clock().ToUnixTimeSeconds()));
 
-        public Client110AdvancedClearCardContext ResolveClearCardContextForChar(uint charId, uint dungeonId)
+        public Client110AdvancedClearCardContext ResolveClearCardContextForChar(uint charId, uint dungeonId, Guid partyGeneration = default)
         {
             CharacterState? found = null;
-            foreach (var partyState in PartyStates.Values)
+            if (partyGeneration != Guid.Empty && PartyStates.TryGetValue(partyGeneration, out var byRunParty))
             {
-                lock (partyState.SyncRoot)
-                {
-                    if (MatchesDungeonStateLocked(partyState, dungeonId))
-                    {
-                        found = partyState;
-                        break;
-                    }
-                }
+                found = byRunParty;
             }
-            if (found is null && Characters.TryGetValue(charId, out var own))
+            else if (Parties?.ForCharacter(charId) is { } activeRoster
+                && PartyStates.TryGetValue(activeRoster.Generation, out var byRoster))
+            {
+                found = byRoster;
+            }
+            else if (Characters.TryGetValue(charId, out var own))
+            {
                 found = own;
+            }
+
             if (found is null)
                 return default;
 
@@ -445,7 +457,10 @@ public static partial class Client110AdvancedDungeonModule
                 && LocalPartyModule.CaptureScope(context.Session, context.ChannelId, ready: false) is { } identity)
             {
                 soloOrPartyRoster = parties.For(identity);
-                if (soloOrPartyRoster is { Members.Length: >= 2 } roster)
+                // 2 人组队开局后若 1 人中途掉线/退队/被踢，roster 仍保留 1 人且 Generation 不变：
+                // 只要 PartyStates 已持有该 Generation 的进度，必须继续绑定，防止幸存者状态机切空导致 P1->P2、盖波加电梯与 C1735 放弃全部锁死！
+                if (soloOrPartyRoster is { } roster
+                    && (roster.Members.Length >= 2 || PartyStates.ContainsKey(roster.Generation)))
                 {
                     var leaderMember = roster.Members.FirstOrDefault(m => m.Identity.Session.Id == roster.Leader);
                     uint stateKey = leaderMember is not null
@@ -457,7 +472,7 @@ public static partial class Client110AdvancedDungeonModule
                     var members = new List<MeisterScopeMember>(roster.Members.Length);
                     foreach (var member in roster.Members.OrderBy(m => m.Slot))
                     {
-                        int slot = Math.Clamp((int)member.Slot, 0, 3);
+                        int slot = Math.Clamp((int)member.Slot, 0, roster.Settings.Client110UnknownForest ? 5 : 3);
                         if (member.Identity.Session == context.Session)
                         {
                             senderSlot = slot;
@@ -481,7 +496,7 @@ public static partial class Client110AdvancedDungeonModule
                         stateKey,
                         GetOrCreatePartyState(roster.Generation),
                         senderSlot,
-                        IsMultiMemberParty: true,
+                        IsMultiMemberParty: roster.Members.Length >= 2,
                         members,
                         Roster: roster,
                         LeaderSlot: leaderSlot);
@@ -514,6 +529,7 @@ public static partial class Client110AdvancedDungeonModule
         ArgumentNullException.ThrowIfNull(inner);
         var runtime = new RuntimeState(clock ?? (() => DateTimeOffset.UtcNow), itemTemplates, prepareItems, parties, equipmentPool, partyDungeons, advancedStore, startCountdownMs);
         _activeClearCardContextResolver = runtime.ResolveClearCardContextForChar;
+        _activeRuntime = runtime;
         var owned = new HashSet<ushort>(OwnedOpcodes);
         var wrapped = new HashSet<ushort>(WrappedOpcodes);
         bool sawSemiRaidFail = false;
@@ -751,6 +767,7 @@ public static partial class Client110AdvancedDungeonModule
                         meisterState.MeisterSecurityLevel = 0;
                         meisterState.MeisterRidableHp = 100;
                         meisterState.MeisterPhase1Completed = false;
+                        meisterState.MeisterPhase1Exited = false;
                         meisterState.MeisterPhase2RewardGranted = false;
                         meisterState.MeisterStartedAtUnix = now;
                         meisterState.MeisterRound++;
@@ -844,7 +861,8 @@ public static partial class Client110AdvancedDungeonModule
                             && meisterState.MeisterPhase == 0)
                         {
                             meisterState.MeisterPhase1Completed = true;
-                            info = BuildMeisterInfo(meisterState, null, now);
+                            meisterState.MeisterState = 3;
+                            info = BuildMeisterInfo(meisterState, stateOverride: 3, now, phaseOverride: 0);
                         }
                     }
                     if (info is not null)
@@ -925,6 +943,11 @@ public static partial class Client110AdvancedDungeonModule
                         }
                         info = BuildMeisterInfo(meisterState, stateOverride: 2, now);
                     }
+                    // 严禁在此处调用 sharedMeister.CloseAsync(sessionId)：
+                    // 1) CloseAsync 走 playerReturn=false -> DepartOrdinaryAsync，会把队长单人踢出队伍与共享副本，
+                    //    绕过 ProjectAsync 不下发回城包，并把队友留在 400001561 中；
+                    // 2) 客户端收到 N2181(0,3) 后会拉起过场动画 0x642，约 3 秒后（播完/按 ESC）发 C1645(1)，
+                    //    届时保持完整的 400001561 共享副本上下文由 C1645 统一走 sharedReturn(C42) 全队不拆队回城并推送 N2181(1,2)。
                     // Cleanup is synchronous in N2181. Neither C1989 nor C72 is guaranteed;
                     // publish the phase-2 entrance immediately after the cleanup notification.
                     // A retry repairs only its requester, never rewinds a teammate already in P2.
@@ -1676,12 +1699,14 @@ public static partial class Client110AdvancedDungeonModule
                     lock (meisterState.SyncRoot)
                     {
                         shouldExitPhase1 = meisterState.Active == ActiveKind.Meister
+                            && !meisterState.MeisterPhase1Exited
                             && (meisterState.MeisterPhase == 1 || meisterState.MeisterPhase1Completed || wasCleared);
                         if (shouldExitPhase1)
                         {
                             meisterState.MeisterPhase = 1;
                             meisterState.MeisterState = 2;
                             meisterState.MeisterPhase1Completed = true;
+                            meisterState.MeisterPhase1Exited = true;
                         }
                         phase2Info = BuildMeisterInfo(meisterState, stateOverride: 2, skipNow);
                     }
@@ -1691,13 +1716,15 @@ public static partial class Client110AdvancedDungeonModule
                         await BroadcastNoticesAsync(meisterScope, context, packet.Sequence,
                             [(Client110LegionPreBakalPackets.PartyMovieSkipNoticeOpcode, [])], token);
 
+                        bool sharedReturned = false;
                         if (beforeRun is { SharedPartyGeneration: var gen } && gen != Guid.Empty
                             && context.SharedDungeonHandler is { } sharedReturn)
                         {
                             var returnPacket = packet with { Opcode = 42, Body = [] };
-                            await sharedReturn(returnPacket, context, token);
+                            var returned = await sharedReturn(returnPacket, context, token);
+                            sharedReturned = returned?.Outcome is "LocalPartyDungeonClosed" or "LocalPartyDungeonCloseReplay";
                         }
-                        else
+                        if (!sharedReturned)
                         {
                             await ReturnMeisterPhase1MembersToTownAsync(meisterScope, context, packet.Sequence, token);
                         }
@@ -1731,13 +1758,16 @@ public static partial class Client110AdvancedDungeonModule
                             // C1645 and C42 both have no ACK. Reuse C42's shared return and town projection.
                             var returnPacket = packet with { Opcode = 42, Body = [] };
                             var returned = await sharedReturn(returnPacket, context, token);
-                            if (returned?.Outcome != "LocalPartyDungeonClosed")
-                                return returned ?? new("Client110GaeBolgMovieSkipDeferred", "The shared F4 is still active");
-
-                            await HandleGaeBolgExitAsync(gbScope, context, packet.Sequence, beforeDungeonId,
-                                wasCleared, runtime, runtime.NowUnix(), token);
-                            await FlushPendingGaeBolgRewardsAsync(context, packet.Sequence, runtime.GetOrCreate(charId), runtime, token);
-                            return new("Client110GaeBolgMovieSkipped", "Returned shared F4 to the waiting area with state=5");
+                            if (returned?.Outcome is "LocalPartyDungeonClosed" or "LocalPartyDungeonCloseReplay")
+                            {
+                                await HandleGaeBolgExitAsync(gbScope, context, packet.Sequence, beforeDungeonId,
+                                    wasCleared, runtime, runtime.NowUnix(), token);
+                                await FlushPendingGaeBolgRewardsAsync(context, packet.Sequence, runtime.GetOrCreate(charId), runtime, token);
+                                return new("Client110GaeBolgMovieSkipped", "Returned shared F4 to the waiting area with state=5");
+                            }
+                            if (returned is not null)
+                                return returned;
+                            // 若共享队伍已解散导致 sharedReturn 返回 null，则安全回退到单人/等候区收尾，防止永久滞留 F4。
                         }
                         await ReturnPartyToGaeBolgWaitingAreaAsync(gbScope, context, packet.Sequence, runtime, runtime.NowUnix(), token);
                         return new("Client110GaeBolgMovieSkipped", "Returned to GaeBolg waiting area with state=5");
@@ -1805,8 +1835,12 @@ public static partial class Client110AdvancedDungeonModule
                 return c16Rejection!;
             effectivePacket = guardedPacket;
 
+            var beforePartyRoster = effectivePacket.Opcode is 13 or 14 && charId != 0
+                ? runtime.Parties?.ForCharacter(charId)
+                : null;
+
             RouteResult? sharedResult = context.SharedDungeonHandler is { } shared
-                && effectivePacket.Opcode is 15 or 16 or 42 or 45
+                && effectivePacket.Opcode is 15 or 16 or 42 or 45 or 72
                 ? await shared(effectivePacket, context, token)
                 : null;
             RouteResult result = sharedResult ?? await inner.HandleAsync(effectivePacket, context, token);
@@ -1922,10 +1956,17 @@ public static partial class Client110AdvancedDungeonModule
                 return result;
             }
 
-            // 0b. 频道 88 建队 (C12) / 离队 (C13)：若角色尚停留在 F4 通关结算态 (state=5)，立即复位为 state=7 允许无限制重开下一轮
-            if (packet.Opcode is 12 or 13)
+            // 0b. 频道 88 建队 (C12) / 离队 (C13) / 踢人 (C14)：
+            // - 若角色尚停留在 F4 通关结算态 (state=5)，立即复位为 state=7 允许无限制重开下一轮；
+            // - 若活跃半团本队伍减员或最后 1 人离队解散，为离队者解锁客户端半团本 UI，并为幸存者自动重算未决 C1991 投票。
+            if (packet.Opcode is 12 or 13 or 14)
             {
-                if (ResolveSpecialChannelId(context) == CodeNameGaeBolgChannelId)
+                if (packet.Opcode is 13 or 14 && beforePartyRoster is not null)
+                {
+                    await ReconcilePartyDepartureCoreAsync(runtime, beforePartyRoster, context, packet.Sequence, now, token);
+                }
+
+                if (packet.Opcode is 12 or 13 && ResolveSpecialChannelId(context) == CodeNameGaeBolgChannelId)
                 {
                     var gbScope = runtime.ResolveMeisterScope(context, charId);
                     var gbState = gbScope.State;
@@ -2055,10 +2096,34 @@ public static partial class Client110AdvancedDungeonModule
                 return result;
             }
 
-            // 2. 机械七战神 2 阶段清房与代号：盖波加 F1~F3 电梯计分 / F4 通关结算
+            // 2. 机械七战神 1/2 阶段清房与代号：盖波加 F1~F3 电梯计分 / F4 通关结算
             if (packet.Opcode is 39 or 45 or 46 or 117)
             {
                 var afterRun = context.Session.Snapshot.Get<LocalDungeonState>();
+                // 机械七战神 1 阶段 (400001561)：DNF.exe 0x15e5955 实证，击败 Boss 通关瞬间必须广播 N2181(phase=0, state=3)，
+                // 触发客户端关闭战车 UI(0xb2)、销毁载具并拉起过场动画窗 0x642，播完或 ESC 跳过后发 C1645(1) 安全回城切二阶段。
+                if (afterRun is { DungeonCleared: true, Definition.Id: MeisterPhase1DungeonId })
+                {
+                    var meisterScope = runtime.ResolveMeisterScope(context, charId);
+                    var meisterState = meisterScope.State;
+                    byte[]? phase1ClearNotice = null;
+                    lock (meisterState.SyncRoot)
+                    {
+                        if (meisterState.Active == ActiveKind.Meister
+                            && meisterState.MeisterPhase == 0
+                            && (meisterState.MeisterState != 3 || !meisterState.MeisterPhase1Completed))
+                        {
+                            meisterState.MeisterPhase1Completed = true;
+                            meisterState.MeisterState = 3;
+                            phase1ClearNotice = BuildMeisterInfo(meisterState, stateOverride: 3, now, phaseOverride: 0);
+                        }
+                    }
+                    if (phase1ClearNotice is not null)
+                    {
+                        await BroadcastNoticesAsync(meisterScope, context, packet.Sequence,
+                            [(Client110AdvancedDungeonPackets.MeisterInfoNoticeOpcode, phase1ClearNotice)], token);
+                    }
+                }
                 if (afterRun?.Definition?.Id == MeisterPhase2DungeonId)
                 {
                     var meisterScope = runtime.ResolveMeisterScope(context, charId);
@@ -2609,11 +2674,46 @@ public static partial class Client110AdvancedDungeonModule
                 ushort sequence = peerContext.Session == context.Session ? packet.Sequence : (ushort)0;
                 // 电梯跨层属于副本内无缝跨图：严禁重发队友 N2 Mode0/PeerMode1（会重建 P2P 通道导致黑屏/闪退），
                 // 首房 N29 尾字节固定为 0xFF（null），并在前后补发全员 N3 State，对齐巴卡尔跨图铁律。
-                await SendDirectMoveTeammateStatesAsync(peerContext, destinationRoster, sequence, token);
-                await SendNoticeAsync(peerContext, 27, sequence, Client110DungeonPackets.EmptyN27(), token);
-                await Client110DungeonModule.SendEntryCoreAsync(outcome, peerContext, sequence, acknowledgeEntry: false, token,
-                    recipientSlot: null);
-                await SendDirectMoveTeammateStatesAsync(peerContext, destinationRoster, sequence, token);
+                if (peerContext.Session == context.Session)
+                {
+                    await SendDirectMoveTeammateStatesAsync(peerContext, destinationRoster, sequence, token);
+                    await SendNoticeAsync(peerContext, 27, sequence, Client110DungeonPackets.EmptyN27(), token);
+                    await Client110DungeonModule.SendEntryCoreAsync(outcome, peerContext, sequence, acknowledgeEntry: false, token,
+                        recipientSlot: null);
+                    await SendDirectMoveTeammateStatesAsync(peerContext, destinationRoster, sequence, token);
+                }
+                else
+                {
+                    var peerFrames = new List<byte[]>();
+                    var capture = peerContext with
+                    {
+                        SendAsync = (frame, _) =>
+                        {
+                            peerFrames.Add(frame);
+                            return ValueTask.CompletedTask;
+                        }
+                    };
+                    await SendDirectMoveTeammateStatesAsync(capture, destinationRoster, 0, token);
+                    await SendNoticeAsync(capture, 27, 0, Client110DungeonPackets.EmptyN27(), token);
+                    await Client110DungeonModule.SendEntryCoreAsync(outcome, capture, 0, acknowledgeEntry: false, token,
+                        recipientSlot: null);
+                    await SendDirectMoveTeammateStatesAsync(capture, destinationRoster, 0, token);
+                    var targetRunId = outcome.Run.RunId;
+                    if (peerContext.TrySendBatch is not null)
+                    {
+                        peerContext.TrySendBatchChunked(peerFrames, () => peerContext.Session.Snapshot.Active
+                            && peerContext.Session.Snapshot.Get<LocalDungeonState>()?.RunId == targetRunId);
+                    }
+                    else if (peerContext.Session.Snapshot.Active)
+                    {
+                        try
+                        {
+                            foreach (var frame in peerFrames)
+                                await peerContext.SendAsync(frame, CancellationToken.None);
+                        }
+                        catch { /* Isolate disconnected teammate socket failure from requester */ }
+                    }
+                }
             }
 
             return new(pendingPeers == 0 ? "Client110GaeBolgDirectMoved" : "Client110GaeBolgDirectMovePartial",
@@ -3283,6 +3383,7 @@ public static partial class Client110AdvancedDungeonModule
                     state.MeisterPhase = -1;
                     state.MeisterState = SemiRaidEndState;
                     state.MeisterPhase1Completed = false;
+                    state.MeisterPhase1Exited = false;
                     state.MeisterPhase2RewardGranted = false;
                     state.MeisterStartedAtUnix = 0;
                     Array.Clear(state.MeisterPartProgress);
@@ -3339,6 +3440,151 @@ public static partial class Client110AdvancedDungeonModule
         }
     }
 
+    private static volatile RuntimeState? _activeRuntime;
+
+    internal static async ValueTask NotifyPartyRosterChangedAsync(
+        LocalPartyRoster? beforeRoster,
+        RouteContext anchorContext,
+        CancellationToken token = default)
+    {
+        if (beforeRoster is null || _activeRuntime is not { } runtime)
+            return;
+        await ReconcilePartyDepartureCoreAsync(runtime, beforeRoster, anchorContext, 0, runtime.NowUnix(), token);
+    }
+
+    private static (ushort Opcode, byte[] Body)? BuildSemiRaidAbortNoticeSnapshotLocked(CharacterState state, uint now, uint senderSlot = 0)
+        => state.Active switch
+        {
+            ActiveKind.Meister => (Client110AdvancedDungeonPackets.MeisterInfoNoticeOpcode,
+                BuildMeisterInfo(state, stateOverride: SemiRaidEndState, now, phaseOverride: -1, subStateOverride: SemiRaidAbortSubState)),
+            ActiveKind.Dcod => (Client110AdvancedDungeonPackets.DcodInfoNoticeOpcode,
+                Client110AdvancedDungeonPackets.N2192DcodInfo(SemiRaidEndState, SemiRaidAbortSubState, 0, 0, 0, 0, state.DcodAttributes)),
+            ActiveKind.NoblesseSemi => (Client110AdvancedDungeonPackets.NoblesseSemiInfoNoticeOpcode,
+                BuildNoblesseSemiInfo(state, stateOverride: SemiRaidEndState, now, subStateOverride: SemiRaidAbortSubState)),
+            ActiveKind.WhiteCloudValley => (Client110AdvancedDungeonPackets.WhiteCloudValleyInfoNoticeOpcode,
+                Client110AdvancedDungeonPackets.N2422WhiteCloudValleyInfo(SemiRaidEndState, SemiRaidAbortSubState, 0, 0, state.WcvProgressScore, 0, 0,
+                    progressGauge: state.WcvProgressScore, difficulty: state.WcvDifficulty)),
+            ActiveKind.Solidaris => (Client110AdvancedDungeonPackets.SolidarisInfoNoticeOpcode,
+                BuildSolidarisInfoLocked(state, stateOverride: SemiRaidEndState, now, subStateOverride: SemiRaidAbortSubState)),
+            ActiveKind.UnknownForest => (Client110AdvancedDungeonPackets.UnknownForestInfoNoticeOpcode,
+                Client110AdvancedDungeonPackets.N2418UnknownForestInfo(5, 2, 0)),
+            ActiveKind.GaeBolg => (Client110AdvancedDungeonPackets.GaeBolgInfoNoticeOpcode,
+                BuildGaeBolgInfo(new CharacterState(), now, Math.Min(senderSlot, 3u))),
+            _ => null
+        };
+
+    private static async ValueTask ReconcilePartyDepartureCoreAsync(
+        RuntimeState runtime,
+        LocalPartyRoster beforeRoster,
+        RouteContext anchorContext,
+        ushort sequence,
+        uint now,
+        CancellationToken token)
+    {
+        if (!runtime.PartyStates.TryGetValue(beforeRoster.Generation, out var partyState))
+            return;
+
+        LocalPartyRoster? currentRoster = null;
+        if (runtime.Parties is { } parties && parties.ContainsGeneration(beforeRoster.Generation))
+        {
+            foreach (var m in beforeRoster.Members)
+            {
+                if (parties.For(m.Identity) is { } r && r.Generation == beforeRoster.Generation)
+                {
+                    currentRoster = r;
+                    break;
+                }
+            }
+        }
+
+        var remainingSessions = currentRoster?.Members.Select(m => m.Identity.Session.Id).ToHashSet() ?? [];
+
+        // 1) 对离开该队伍且仍在线的玩家，若原队伍有活跃半团本，补发终止包解锁其客户端半团本 UI
+        foreach (var member in beforeRoster.Members)
+        {
+            if (remainingSessions.Contains(member.Identity.Session.Id))
+                continue;
+            var departedCtx = member.Identity.Session == anchorContext.Session
+                ? anchorContext
+                : anchorContext.OnlinePeer(member.Identity.Session.Id);
+            if (departedCtx is null || !departedCtx.Session.Snapshot.Active || !departedCtx.Client110Bridge)
+                continue;
+
+            (ushort Opcode, byte[] Body)? abortNotice;
+            lock (partyState.SyncRoot)
+                abortNotice = BuildSemiRaidAbortNoticeSnapshotLocked(partyState, now, member.Slot);
+            if (abortNotice is { } notice)
+                await SendNoticeAsync(departedCtx, notice.Opcode, sequence, notice.Body, token);
+        }
+
+        // 2) 若整支队伍已彻底解散（最后 1 人也退队），重置并回收 PartyStates 条目
+        if (currentRoster is null || currentRoster.Members.Length == 0)
+        {
+            lock (partyState.SyncRoot)
+            {
+                partyState.CancelStartCountdownLocked();
+                partyState.ResetMeisterVoteLocked();
+                partyState.Active = ActiveKind.None;
+            }
+            runtime.PartyStates.TryRemove(beforeRoster.Generation, out _);
+            return;
+        }
+
+        // 3) 若队伍仍有幸存者且存在进行中的 C1991 投票，自动剔除离队者槽位并重算是否全员已同意
+        RouteContext? survivorAnchor = null;
+        uint survivorCharId = 0;
+        foreach (var member in currentRoster.Members)
+        {
+            var candidate = member.Identity.Session == anchorContext.Session
+                ? anchorContext
+                : anchorContext.OnlinePeer(member.Identity.Session.Id);
+            if (candidate is not null && candidate.Session.Snapshot.Active)
+            {
+                survivorAnchor = candidate;
+                survivorCharId = member.Identity.Character;
+                break;
+            }
+        }
+        if (survivorAnchor is null || survivorCharId == 0)
+            return;
+
+        var survivorScope = runtime.ResolveMeisterScope(survivorAnchor, survivorCharId);
+        byte[]? passedVoteBody = null;
+        bool shouldResetSemiRaid = false;
+        lock (partyState.SyncRoot)
+        {
+            if (partyState.MeisterVoteActive && survivorScope.OnlineMembers.Count > 0)
+            {
+                bool allAgreed = true;
+                for (int i = 0; i < survivorScope.OnlineMembers.Count; i++)
+                {
+                    int slot = Math.Clamp(survivorScope.OnlineMembers[i].PartySlot, 0, 7);
+                    if (partyState.MeisterVoteVotes[slot] != 1u)
+                    {
+                        allAgreed = false;
+                        break;
+                    }
+                }
+                if (allAgreed)
+                {
+                    uint voteType = partyState.MeisterVoteType;
+                    uint[] snapshotVotes = (uint[])partyState.MeisterVoteVotes.Clone();
+                    partyState.ResetMeisterVoteLocked();
+                    passedVoteBody = Client110AdvancedDungeonPackets.N2183SemiRaidVoteResult(1u, snapshotVotes);
+                    shouldResetSemiRaid = voteType == 1;
+                }
+            }
+        }
+
+        if (passedVoteBody is not null)
+        {
+            await BroadcastNoticesAsync(survivorScope, survivorAnchor, sequence,
+                [(Client110AdvancedDungeonPackets.SemiRaidVoteResultNoticeOpcode, passedVoteBody)], token);
+            if (shouldResetSemiRaid)
+                await ResetActiveSemiRaidAsync(survivorScope, survivorAnchor, sequence, partyState, now, token);
+        }
+    }
+
     private static byte[] BuildMeisterInfo(CharacterState state, int? stateOverride, uint now, int? phaseOverride = null, uint? remainTimeOverride = null, uint subStateOverride = 0u)
     {
         int effectiveState = stateOverride ?? state.MeisterState;
@@ -3356,7 +3602,7 @@ public static partial class Client110AdvancedDungeonModule
         }
         else if (effectiveState is not (4 or SemiRaidEndState or 6))
         {
-            if (state.MeisterStartedAtUnix > 0 && effectiveState == 2)
+            if (state.MeisterStartedAtUnix > 0 && effectiveState is 2 or 3)
             {
                 elapsed = now >= state.MeisterStartedAtUnix ? now - state.MeisterStartedAtUnix : 0u;
                 remain = elapsed >= 1800u ? 0u : 1800u - elapsed;

@@ -31,7 +31,7 @@ public sealed partial class LocalDungeonCatalog
         var triggers=Matches(action,@"^\[TRIGGER\]\s*(.*?)^\[/TRIGGER\]").ToArray();
         var behaviors=Matches(action,@"^\[BEHAVIOR\]\s*(.*?)^\[/BEHAVIOR\]").ToArray();
         if(triggers.Length!=2||behaviors.Length!=2
-            ||!Match(triggers[0].Groups[1].Value,@"\A\s*\[ON START MAP\]\s*\[DO BEHAVIOR\]\s*\[ME\]\s*0\s*\z").Success
+            ||!Match(triggers[0].Groups[1].Value,@"\A\s*\[ON START MAP\]\s*\[DO BEHAVIOR\]\s*(?:`ME`|\[ME\])\s*0\s*\z").Success
             ||!Match(behaviors[0].Groups[1].Value,@"\A\s*\[CINEMATIC\]\s*7\s*\z").Success
             ||!Match(triggers[1].Groups[1].Value,@"\A\s*\[ON END CINEMATIC\]\s*7\s*\[WHICH\]\s*\[PLAYER\]\s*\[DELAY DO BEHAVIOR\]\s*\[CHECKUP OBJECT\]\s*1\s+100\s*\z").Success
             ||!Match(behaviors[1].Groups[1].Value,@"\A\s*\[MOVE MAP\]\s*3\s+1\s+130\s+210\s+0\s*\[IS STATE CHECK\]\s*0\s*\[/MOVE MAP\]\s*\z").Success

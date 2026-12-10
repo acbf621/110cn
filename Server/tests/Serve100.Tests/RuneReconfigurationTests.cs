@@ -34,6 +34,37 @@ internal static partial class RuneReconfigurationTests
         yield return("Talisman reconfiguration consumes one source and changes only the selected camp in core and detail",Rules);
         yield return("Talisman reconfiguration window registers the native request and reads its exact fields",WindowRoute);
         yield return("Talisman reconfiguration updates one bag slot without replacing either inventory",IncrementalPackets);
+        yield return("110CN talisman reconfiguration dynamically resolves all change-rune-type sources",Client110DynamicSources);
+    }
+    private static Task Client110DynamicSources()
+    {
+        const string client110Item="[name]\n`护石重调器`\n[grade]\n1\n[rarity]\n3\n[usable job]\n`[all]`\n[/usable job]\n[attach type]\n`[account]`\n[minimum level]\n1\n[stackable type]\n`[town and dungeon]` 0\n[action type]\n`[change rune type]` 0 0\n[/action type]\n";
+        var parsed=LocalRuneReconfigurationCatalog.ParseSource(10349186,client110Item,Hash,isClient110:true);
+        Check.Equal(10349186u,parsed.TemplateId);
+        Check.Equal((ushort)65,parsed.FirstBagSlot);
+
+        string pvfPath=Environment.GetEnvironmentVariable("DNF110_PVF_PATH")??@"C:\Games\110CN\110CN\Script.pvf";
+        string? profilePath=Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if(string.IsNullOrWhiteSpace(profilePath)||!File.Exists(profilePath))
+        {
+            string candidate=Path.GetFullPath(Path.Combine(Program.Root,"..","artifacts","CloudRelease110","20261125-cloud110","CloudServer110","game","Data","Client110Profile.json"));
+            if(File.Exists(candidate))profilePath=candidate;
+        }
+        if(File.Exists(pvfPath)&&!string.IsNullOrWhiteSpace(profilePath)&&File.Exists(profilePath))
+        {
+            using var provider=new PvfResourceProvider(pvfPath,profilePath,budgetPolicy:ResourceBudgetPolicy.ForVersion("110"));
+            var catalog=new LocalRuneReconfigurationCatalog(provider);
+            Check.Equal(3,catalog.Prepare());
+            uint[] new110Ids=[10322512,10343591,10347592,10349186,490031770,490032528,490033075,490033816,490711874,490712206,490712652,490713332,490713625];
+            foreach(uint id in new110Ids)
+            {
+                var src=catalog.GetSource(id);
+                Check.True(src is not null,$"110CN talisman reconfiguration source {id} must resolve dynamically");
+                Check.Equal((ushort)65,src!.FirstBagSlot);
+            }
+            Check.True(catalog.GetSource(10317419) is null,"Non-reconfiguration material must not resolve as talisman source");
+        }
+        return Task.CompletedTask;
     }
     private static Task IncrementalPackets()
     {

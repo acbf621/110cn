@@ -19,6 +19,15 @@ public static class Client110PartyPackets
     public const int SearchRequest80Bytes = 80;
     public const int SearchRequestShortBytes = 36;
     public const int SlotRoleConfigBytes = 8;
+    public const ushort WalkoutNoticeOpcode = 10;
+    public const int WalkoutNoticeBytes = 2;
+
+    public const ushort RealtimeInfoCallOpcode = 166;
+    public const ushort DisconnInfoNoticeOpcode = 1662;
+    public const int DisconnInfoNoticeBytes = 13;
+    public const ushort RejoinPartyOpcode = 1646;
+    public const int RejoinPartyRequestBytes = 4;
+    public const int RejoinPartyRejectedBytes = 7;
 
     public const ushort ConnectReportOpcode = 2115;
     public const int ConnectReportHeaderBytes = 13;
@@ -97,6 +106,65 @@ public static class Client110PartyPackets
     public static byte[] Remove110(ushort characterId, byte group = 0, byte channel = 0)
         => LocalPartyPackets.Remove(characterId, group, channel);
 
+    /// <summary>
+    /// Native 110CN N10 ENUM_NOTIPACKET_WALKOUT (DNF.exe 0x3ff0a80): fixed 2 bytes [U8 slot, U8 reason].
+    /// Displays the leave/kick chat/UI notice for an occupied slot without mutating CPartyInfo or P2P;
+    /// must be sent BEFORE N9(kind=2) clears that slot.
+    /// </summary>
+    public static byte[] Walkout110(byte slot, byte reason = 0)
+    {
+        if (slot >= ConnectSlotCapacity || reason > 11)
+            throw new ProtocolException("Native 110CN N10 walkout requires slot 0..7 and reason 0..11");
+        return [slot, reason];
+    }
+
+    /// <summary>
+    /// Native 110CN N9 kind=2 MemberUpdate (DNF.exe 0x3ff3900: header 12B + block B + block E 5B = 29 + 14*n bytes).
+    /// Updates member slots and leader in-place while preserving surviving members' stable slots so
+    /// CNRDUdpModule::stop() is skipped (wasMyParty==1 &amp;&amp; isMyParty==1), surviving peers skip addPeer(),
+    /// and departed slots cleanly detach CDungeonCharacter (0x4962980) and call removePeer(leftSlot) (0x5219560).
+    /// </summary>
+    public static byte[] MembersUpdate110(
+        LocalOculusPartySelfView view,
+        IReadOnlyList<LocalPartyMemberView> members,
+        byte leaderSlot)
+    {
+        int maximum = view is { SemiRaidType: 16, ChannelIndex: 87 } ? 6 : 4;
+        if (view is null || view.SemiRaidType > 21 || members is null || members.Count < 1 || members.Count > maximum)
+            throw new ProtocolException("Native 110CN N9 kind=2 exceeds its channel party capacity");
+        if (view.DetailRaw.Raw3 < 1 || view.DetailRaw.Raw3 > maximum || members.Count > view.DetailRaw.Raw3)
+            throw new ProtocolException("Native 110CN N9 kind=2 members exceed the ordinary party capacity");
+        var slots = new HashSet<byte>();
+        var ids = new HashSet<ushort>();
+        foreach (var member in members)
+        {
+            if (member.Uid == 0 || member.Slot >= view.DetailRaw.Raw3 || !slots.Add(member.Slot) || !ids.Add(member.Uid))
+                throw new ProtocolException("Native 110CN N9 kind=2 requires unique nonzero identities and unique occupied slots within capacity");
+        }
+        if (!slots.Contains(leaderSlot))
+            throw new ProtocolException("Native 110CN N9 kind=2 leader must occupy a member slot");
+
+        var header = view.HeaderRaw;
+        var post = view.PostRaw;
+        var writer = new PacketWriter(29 + 14 * members.Count)
+            .U16(1).U16(view.HeaderWordRaw).U16(view.PartyIndex)
+            .U8(view.ChannelGroup).U8(view.ChannelIndex).U8(header.Raw2).U8(2).U8(header.Raw4).U8(header.Raw5)
+            .U8((byte)members.Count);
+
+        foreach (var entry in members)
+        {
+            var member = entry.Raw;
+            writer.U8(entry.Slot).U16(entry.Uid).U8(member.RawC5).U8(member.RawBySlotB8)
+                .U8(member.RawByOrdinalC0).U8(member.RawA7).U8(member.RawBySlotA0).U8(member.Raw90)
+                .U8(0) // +1B @ 0x3ff4806
+                .U32(member.RawU32);
+        }
+
+        return writer.U8(0).U8(post.Raw5A).U8(leaderSlot).U8(post.ResetDungeonFlag).U8(post.Raw64)
+            .U8(post.Raw6D).U8(post.Raw6E).U8(post.Raw77).U8(view.SemiRaidType).U8(post.Raw239).U8(post.Raw78)
+            .U32(0).U8(0).Bytes();
+    }
+
     public static byte[] Self110(ushort characterId, byte group = 0, byte channel = 0)
     {
         if (characterId == 0)
@@ -126,9 +194,10 @@ public static class Client110PartyPackets
         byte leaderSlot,
         ReadOnlySpan<byte> slotRoles8 = default)
     {
-        if (view is null || view.SemiRaidType > 21 || members is null || members.Count is < 1 or > 4)
-            throw new ProtocolException("Native 110CN N9 requires one to four members of a supported party type");
-        if (view.DetailRaw.Raw3 is < 1 or > 4 || members.Count > view.DetailRaw.Raw3)
+        int maximum = view is {SemiRaidType:16,ChannelIndex:87} ? 6 : 4;
+        if (view is null || view.SemiRaidType > 21 || members is null || members.Count < 1 || members.Count > maximum)
+            throw new ProtocolException("Native 110CN N9 exceeds its channel party capacity");
+        if (view.DetailRaw.Raw3 < 1 || view.DetailRaw.Raw3 > maximum || members.Count > view.DetailRaw.Raw3)
             throw new ProtocolException("Native 110CN N9 members exceed the ordinary party capacity");
         var slots = new HashSet<byte>();
         var ids = new HashSet<ushort>();
@@ -334,6 +403,47 @@ public static class Client110PartyPackets
         }
         return body;
     }
+
+    /// <summary>
+    /// Native 110CN N1662 ENUM_NOTIPACKET_PARTY_DISCONN_INFO (DNF.exe 0x3fe26b0):
+    /// fixed 13 bytes [U32 partyKey, U8 channelGroup, U16 channelIndex, U16 reserved(0), U32 modeFlag].
+    /// Same-channel modeFlag==1 opens popup 0x692 confirming C1646; modeFlag!=1 sends C1646 directly.
+    /// </summary>
+    public static byte[] DisconnInfo110(uint partyKey, byte channelGroup, ushort channelIndex, uint modeFlag = 1)
+        => new PacketWriter(DisconnInfoNoticeBytes)
+            .U32(partyKey)
+            .U8(channelGroup)
+            .U16(channelIndex)
+            .U16(0)
+            .U32(modeFlag)
+            .Bytes();
+
+    /// <summary>
+    /// Native 110CN C1646 ENUM_CMDPACKET_REJOIN_PARTY (DNF.exe 0x3fe27ae / 0x3ffac00 / 0x1840140):
+    /// fixed 4 bytes [U32 partyKey] (slot 8 LittleEndianXtea 8B block trimmed to 4B).
+    /// </summary>
+    public static uint ReadRejoinParty110(ReadOnlySpan<byte> body)
+    {
+        if (body.Length != RejoinPartyRequestBytes)
+            throw new ProtocolException($"110CN rejoin party C1646 requires {RejoinPartyRequestBytes} bytes");
+        return BinaryPrimitives.ReadUInt32LittleEndian(body);
+    }
+
+    /// <summary>
+    /// Native 110CN ACK1646 success (DNF.exe 0x3f5e9c0): strictly 1 byte [0x01].
+    /// </summary>
+    public static byte[] RejoinPartyAccepted110() => [1];
+
+    /// <summary>
+    /// Native 110CN ACK1646 failure (DNF.exe 0x3f5ea08): strictly 7 bytes [U8(0), U16(errorCode), U32(partyKey)].
+    /// Every error branch unconditionally reads U32 partyKey after U16 errorCode.
+    /// </summary>
+    public static byte[] RejoinPartyRejected110(ushort errorCode, uint partyKey)
+        => new PacketWriter(RejoinPartyRejectedBytes)
+            .U8(0)
+            .U16(errorCode)
+            .U32(partyKey)
+            .Bytes();
 
     private static void RequireSentinel(uint sentinel)
     {

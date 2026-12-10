@@ -19,10 +19,10 @@ public readonly record struct Client110AdvancedClearCardContext(
 
 public static partial class Client110AdvancedDungeonModule
 {
-    private static volatile Func<uint, uint, Client110AdvancedClearCardContext>? _activeClearCardContextResolver;
+    private static volatile Func<uint, uint, Guid, Client110AdvancedClearCardContext>? _activeClearCardContextResolver;
 
-    internal static Client110AdvancedClearCardContext ResolveClearCardContext(uint charId, uint dungeonId)
-        => _activeClearCardContextResolver is { } resolver ? resolver(charId, dungeonId) : default;
+    internal static Client110AdvancedClearCardContext ResolveClearCardContext(uint charId, uint dungeonId, Guid partyGeneration = default)
+        => _activeClearCardContextResolver is { } resolver ? resolver(charId, dungeonId, partyGeneration) : default;
 
     private static byte ResolvePartyDifficulty(MeisterScope scope)
     {
@@ -206,6 +206,113 @@ public static partial class Client110AdvancedDungeonModule
     {
         if (!IsAdvancedManagedRosterCurrent(runtime, scope, leaderContext))
             return "Party roster changed or a member is offline";
+
+        if (scope.IsMultiMemberParty && (runtime.PartyDungeons is not null || targetDungeon is UnknownForestNormalDungeonId or UnknownForestEvilDungeonId))
+        {
+            bool unknownForest = targetDungeon is UnknownForestNormalDungeonId or UnknownForestEvilDungeonId;
+            var identity = LocalPartyModule.CaptureScope(leaderContext.Session, leaderContext.ChannelId, ready: false);
+            if (runtime.PartyDungeons is not { } shared || identity is null)
+                return unknownForest ? "Unknown Forest shared admission unavailable" : "Shared party dungeon admission unavailable";
+
+            foreach (var member in scope.OnlineMembers)
+            {
+                if (!member.Peer.Session.Snapshot.Active)
+                    return "Party member went offline during admission";
+                var recoveryFrames = new List<byte[]>();
+                var recoveryCapture = Client110DungeonModule.WithBridgeFlag(member.Peer) with
+                {
+                    SendAsync = (frame, _) =>
+                    {
+                        recoveryFrames.Add(frame);
+                        return ValueTask.CompletedTask;
+                    }
+                };
+                await Client110DungeonModule.EnsureTownRecoveryConfirmedAsync(
+                    recoveryCapture, 0, quests: null, token, triggerLabel: "Advanced shared entry");
+                if (recoveryFrames.Count > 0)
+                {
+                    if (member.Peer.Session == leaderContext.Session)
+                    {
+                        foreach (var frame in recoveryFrames)
+                            await member.Peer.SendAsync(frame, token);
+                    }
+                    else if (!member.Peer.TrySendBatchChunked(recoveryFrames, () => member.Peer.Session.Snapshot.Active))
+                    {
+                        return "Party member town recovery frames could not be queued";
+                    }
+                }
+            }
+
+            var selected = await shared.ExecuteAsync(identity, new LocalDungeonSelectCommand(targetDungeon), token);
+            if (!selected.Accepted)
+                return selected.Reason ?? "Shared advanced dungeon selection rejected";
+            if (!attemptIsCurrent() || !IsAdvancedManagedRosterCurrent(runtime, scope, leaderContext))
+            {
+                await shared.ExecuteAsync(identity, new LocalDungeonSelectionReturnCommand(), CancellationToken.None);
+                return "Party roster changed during selection";
+            }
+
+            var entered = await shared.ExecuteAsync(identity, new LocalDungeonEnterCommand(targetDungeon, true, 0) { Difficulty = difficulty }, token);
+            if (!entered.Accepted)
+            {
+                await shared.ExecuteAsync(identity, new LocalDungeonSelectionReturnCommand(), CancellationToken.None);
+                return entered.Reason ?? "Shared advanced dungeon entry rejected";
+            }
+
+            foreach (var projection in entered.Members)
+            {
+                var member = scope.OnlineMembers.Single(m => m.Peer.Session == projection.Identity.Session);
+                var outcome = (LocalDungeonOutcome)projection.Outcome;
+                var entry = new AdvancedManagedEntry(member.Peer, 0) { Entered = outcome };
+                prepareFrames?.Invoke(entry);
+                var capture = Client110DungeonModule.WithBridgeFlag(member.Peer) with
+                {
+                    SendAsync = (frame, _) =>
+                    {
+                        entry.Frames.Add(frame);
+                        return ValueTask.CompletedTask;
+                    }
+                };
+                if (!unknownForest)
+                {
+                    foreach (var peerMember in scope.OnlineMembers)
+                    {
+                        if (peerMember.Peer.Session == member.Peer.Session)
+                            continue;
+                        var peerChar = peerMember.Peer.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                        if (peerChar is null)
+                            continue;
+                        var peerView = LocalEntryModule.View(peerChar);
+                        entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, 0,
+                            LocalActorProjection.Client110Mode0(capture, peerMember.Peer.Session.Snapshot, peerView)));
+                        entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, 0,
+                            LocalActorProjection.Client110PeerMode1(capture, peerMember.Peer.Session.Snapshot, peerMember.Peer.Session.Id, peerView)));
+                    }
+                    foreach (var peerMember in scope.OnlineMembers)
+                    {
+                        var memberChar = peerMember.Peer.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                        if (memberChar is not null)
+                            entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 3, 0, LocalDungeonPackets.State(memberChar.Id)));
+                    }
+                }
+                entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 26, 0, LocalPartyP2pPackets.Host(scope.LeaderSlot, unknownForest)));
+                entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 27, 0, Client110DungeonPackets.EmptyN27()));
+                await Client110DungeonModule.SendEntryCoreAsync(outcome, capture, 0, false, token, recipientSlot: null);
+                if (!unknownForest)
+                {
+                    foreach (var peerMember in scope.OnlineMembers)
+                    {
+                        var memberChar = peerMember.Peer.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                        if (memberChar is not null)
+                            entry.Frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 3, 0, LocalDungeonPackets.State(memberChar.Id)));
+                    }
+                }
+                if (!await PublishAdvancedManagedEntryAsync(entry, token))
+                    return "Shared advanced dungeon entry delivery failed";
+            }
+            leaderContext.ScheduleSharedDungeonLoading?.Invoke(leaderContext, entered.Members[0].Outcome is LocalDungeonOutcome first ? first.Run.RunId : Guid.Empty);
+            return null;
+        }
 
         var entries = new List<AdvancedManagedEntry>(scope.OnlineMembers.Count) { new(leaderContext, 0) };
         foreach (var member in scope.OnlineMembers)
@@ -553,7 +660,7 @@ public sealed class Client110AdvancedClearCardPlanner(
         int diff = Math.Clamp((int)def.Difficulty, 0, 2);
         var ctx = contextResolver is not null
             ? contextResolver(character.Id, def.Id)
-            : Client110AdvancedDungeonModule.ResolveClearCardContext(character.Id, def.Id);
+            : Client110AdvancedDungeonModule.ResolveClearCardContext(character.Id, def.Id, run.SharedPartyGeneration);
         string seedKey = $"adv-card:{def.Id}:{diff}:{character.Id}:{run.RunId:N}:{run.Seed}";
         var spec = Client110AdvancedDungeonModule.BuildAdvancedClearCardSpec(def.Id, diff, ctx, seedKey, equipmentPool);
         if (spec.IsDefaultOrEmpty)

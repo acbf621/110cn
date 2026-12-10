@@ -11,6 +11,10 @@ public sealed partial class LocalDungeonCatalog
 {
     private const uint WatcherDungeon=100002511,WatcherStoryDungeon=100002576,WatcherTerminalDungeon=100002512,WatcherDummy=109013272;
     private const int WatcherGate=182;
+    private bool WatcherGateMatch(Snapshot snapshot,int gate)=>gate==WatcherGate
+        ||gate==ArbitratorGate&&(snapshot.Client110WisdomGate||resources?.BudgetPolicy.IsClient110==true);
+    private bool StormLaneGateMatch(Snapshot snapshot,int gate)=>gate==LocalStormLaneRules.Gate
+        ||gate==ArbitratorGate&&(snapshot.Client110WisdomGate||resources?.BudgetPolicy.IsClient110==true);
     private static readonly uint[] WatcherMazeWeights=[303704,303704,303703,88889];
     private sealed record WatcherStoryBranch(LocalQuestDefinition Quest,LocalDungeonDefinition Dungeon);
     private static bool WatcherAllowed(LocalCharacter c)=>c.Gameplay.Initialized&&c.Level>=100
@@ -18,10 +22,10 @@ public sealed partial class LocalDungeonCatalog
     private bool WatcherStoryAllowed(WatcherStoryBranch branch,LocalCharacter c)=>quests is not null&&c.Gameplay.Initialized&&c.Level>=100
         &&c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12196)!=0&&c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12483)==0
         &&branch.Quest is {Id:12483,Kind:LocalQuestKind.ClearCondition,UnsupportedReason:null}&&quests.Get(12483)==branch.Quest
-        &&c.Gameplay.Quests.Active.Count<=20&&c.Gameplay.Quests.Active.TryGetValue(12483,out var active)
+        &&LocalQuestsRules.CountOrdinaryActive(c,quests)<=LocalQuestsRules.MaximumOrdinaryActive&&c.Gameplay.Quests.Active.TryGetValue(12483,out var active)
         &&active.ObjectiveHash==branch.Quest.Hash&&!active.Remaining.IsDefault&&active.Remaining.Length==1&&active.Remaining[0]<=1
         &&active.Receipts is not null&&LocalQuestsRules.AcceptanceIssue(c,branch.Quest,quests) is null;
-    private bool WatcherQuestDestination(int gate,uint dungeon,LocalQuestDefinition quest)=>gate==WatcherGate&&dungeon==WatcherStoryDungeon
+    private bool WatcherQuestDestination(int gate,uint dungeon,LocalQuestDefinition quest)=>WatcherGateMatch(Current(),gate)&&dungeon==WatcherStoryDungeon
         &&Current().WatcherStory is {} branch&&quest==branch.Quest&&quest is {Id:12483,Kind:LocalQuestKind.ClearCondition,UnsupportedReason:null};
 
     private (ImmutableArray<LocalDungeonDefinition> Normal,WatcherStoryBranch? Story) PrepareWatcher(

@@ -32,6 +32,9 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
     public bool Contains(Guid sessionId)=>(world.Owner.Snapshot.Get<LocalPartyDungeonWorldState>()
         ??LocalPartyDungeonWorldState.Empty).Cohorts.Values.Any(c=>c.Roster.Members.Any(m=>m.Identity.Session.Id==sessionId));
 
+    public bool HasCohort(Guid partyGeneration)=>(world.Owner.Snapshot.Get<LocalPartyDungeonWorldState>()
+        ??LocalPartyDungeonWorldState.Empty).Cohorts.ContainsKey(partyGeneration);
+
     public async Task<LocalPartyDungeonResult> ExecuteAsync(LocalPartyIdentity sender,SessionCommand command,CancellationToken token=default)
     {
         var result=await ExecuteCoreAsync(sender,command,token);
@@ -88,9 +91,17 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
             var leader=participants.Single(p=>p.Member.Identity.Session.Id==roster.Leader);
             if(command is LocalWeiyangDungeonCommand or LocalDungeonSelectCommand or LocalDungeonEnterCommand&&roster.Leader!=sender.Session.Id)
                 return Rejected(roster,"Only the current leader controls shared selection and map transitions");
-            if(command is LocalDungeonMoveCommand&&(participants.Single(p=>p.Member.Identity==sender).Run.Death is not null
-                ||roster.Leader!=sender.Session.Id&&leader.Run.Death is null))
-                return Rejected(roster,"A living member controls the room transition while the leader is down");
+            // 110CN 客户端仅由当前 P2P Host(队长)发送 C45 切房，且队长倒地时不切换 P2P Host：
+            // 只要队内仍有至少 1 名存活成员，允许队长(即使倒地)或队长倒地时的存活队友发起切房。
+            if(command is LocalDungeonMoveCommand)
+            {
+                bool anyLiving=participants.Any(p=>p.Run.Death is null&&p.Account?.Selected?.Gameplay.Progression.Hp>0);
+                var senderParticipant=participants.Single(p=>p.Member.Identity==sender);
+                bool authorizedSender=roster.Leader==sender.Session.Id
+                    ||(leader.Run.Death is not null&&senderParticipant.Run.Death is null);
+                if(!anyLiving||!authorizedSender)
+                    return Rejected(roster,"A living member controls the room transition while the leader is down");
+            }
             bool weiyangRun=command is LocalWeiyangDungeonCommand||previous?.Run.WeiyangEntry is not null;
             foreach(var participant in participants)
             {
@@ -117,7 +128,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                 if(previous is not null&&!SameProjection(previous.Run,participant.Run,account))
                     return Rejected(roster,"A member projection no longer matches the canonical shared run");
             }
-            if(previous?.Run.Phase==LocalDungeonPhase.Loading&&Expired(previous))
+            if(release is null&&previous?.Run.Phase==LocalDungeonPhase.Loading&&Expired(previous))
                 return (await AbortReservedAsync(previous,owner,state,reservations,"LoadingExpired",token)) with
                     {Accepted=false,Reason="The shared loading deadline expired"};
             if(command is LocalWeiyangDungeonCommand compass)
@@ -257,7 +268,9 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                 CommandEffect effect;
                 var participantCommand=gaeBolgFloorMove&&command is LocalDungeonEnterCommand direct
                     ?direct with {ExpectedPriorRun=participant.Run}
-                    :command;
+                    :command is LocalDungeonMoveCommand deadMove&&participant.Run.Death is not null
+                        ?deadMove with {PartyFollower=true}
+                        :command;
                 try {effect=await executor.ExecuteAsync(participantCommand,new(participant.Member.Identity.Session.Id,participant.Snapshot),token);}
                 catch(LocalEntryLeaseException)
                 {
@@ -305,7 +318,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                 }
                 foreach(var plan in plans)
                 {
-                    var projection=Project(canonical,plan.Outcome.Account);
+                    var projection=Project(canonical,plan.Outcome.Account,plan.Participant.Run);
                     if(wisdom)projection=projection with {Definition=plan.Outcome.Run.Definition};
                     plan.Outcome=plan.Outcome with {Run=projection,Apply=true};
                 }
@@ -366,6 +379,141 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
     public Task<LocalPartyDungeonResult> ExpireAsync(Guid runId,long roomGeneration,CancellationToken token=default)
         =>AbortAsync(c=>c.Run.RunId==runId&&c.RoomGeneration==roomGeneration&&c.Run.Phase==LocalDungeonPhase.Loading&&Expired(c),"LoadingExpired",token);
 
+    public async Task<LocalPartyDungeonResult> RejoinOrdinaryAsync(
+        LocalPartyIdentity rejoining,
+        ushort partyId,
+        Guid expectedGeneration,
+        byte preferredSlot,
+        Guid expectedRunId,
+        Guid originalFactOwner,
+        long originalFactEpoch,
+        ImmutableDictionary<uint,LocalDungeonGroundDrop> originalGroundDrops,
+        CancellationToken token=default)
+    {
+        var captured=(world.Owner.Snapshot.Get<LocalPartyDungeonWorldState>()??LocalPartyDungeonWorldState.Empty)
+            .Cohorts.GetValueOrDefault(expectedGeneration);
+        if(captured is null||captured.Run.RunId!=expectedRunId
+            ||!LocalOperationHopeAdmission.IsOrdinaryPartyRun(captured.Run)
+            ||captured.Run.Phase!=LocalDungeonPhase.Ready||captured.Run.DungeonCleared||captured.PendingGuildEvent is not null)
+            return Rejected(captured?.Roster,"Target shared dungeon run is no longer open for rejoin");
+
+        var reservations=new List<SessionReservation>();
+        try
+        {
+            foreach(var session in captured.Roster.Members.Select(m=>m.Identity.Session)
+                .Append(rejoining.Session).Append(world.Owner).Distinct().OrderBy(s=>s.Id))
+            {
+                if(!session.Snapshot.Active)
+                    return Rejected(captured.Roster,"A participant disconnected during rejoin reservation");
+                reservations.Add(await session.ReserveAsync(token));
+            }
+            var owner=reservations.Single(r=>r.Session==world.Owner);
+            var state=owner.Snapshot.Get<LocalPartyDungeonWorldState>()??LocalPartyDungeonWorldState.Empty;
+            var topology=owner.Snapshot.Get<LocalPartyWorldState>();
+            var current=state.Cohorts.GetValueOrDefault(expectedGeneration);
+            if(topology is null||current is null||!SameRoster(current.Roster,captured.Roster)
+                ||current.Run.RunId!=expectedRunId||current.Run.Phase!=LocalDungeonPhase.Ready
+                ||current.Run.DungeonCleared||current.PendingGuildEvent is not null
+                ||!LocalOperationHopeAdmission.IsOrdinaryPartyRun(current.Run))
+                return Rejected(current?.Roster,"Shared dungeon state changed before rejoin");
+
+            if(!rejoining.IsCurrent(false)||!PeerReady(rejoining))
+                return Rejected(current.Roster,"Rejoining player P2P endpoint is not ready");
+
+            var rejoinReservation=reservations.Single(r=>r.Session==rejoining.Session);
+            var rejoinAccount=rejoinReservation.Snapshot.Get<LocalAccountSnapshot>();
+            var rejoinExistingRun=rejoinReservation.Snapshot.Get<LocalDungeonState>();
+            if(rejoinAccount?.Selected is not {} rejoinChar||rejoinChar.Id!=rejoining.Character
+                ||(rejoinExistingRun is not null&&rejoinExistingRun.Phase!=LocalDungeonPhase.Idle))
+                return Rejected(current.Roster,"Rejoining character is not idle in town");
+
+            await entryStore.ValidateLocalCharacterAsync(rejoinAccount,token);
+            var rejoinAssets=rejoinReservation.Snapshot.Get<LocalAssetsSnapshot>();
+            if(rejoinAssets is null||!rejoinAssets.Current(rejoinAccount))
+                rejoinAssets=await assetsStore.ReadAssetsAsync(rejoinAccount,token);
+            var expectedMemberRun=Project(current.Run,rejoinAccount) with
+            {
+                ReceiptOwner=originalFactOwner==Guid.Empty?rejoinAccount.OwnerGuid:originalFactOwner,
+                ReceiptEpoch=originalFactEpoch==0?rejoinAccount.Epoch:originalFactEpoch
+            };
+            if(!current.Run.DeadActors.IsEmpty&&current.Run.Definition is {} def)
+            {
+                foreach(var combatRoom in LocalDungeonStoryLayers.CombatRooms(def))
+                {
+                    int actorOffset=LocalDungeonNavigation.ActorBase(expectedMemberRun with {Room=combatRoom});
+                    for(int mi=0;mi<combatRoom.Monsters.Length;mi++)
+                    {
+                        ushort deadActor=checked((ushort)(actorOffset+mi));
+                        if(current.Run.DeadActors.Contains(deadActor)
+                            &&!rejoinAssets.Receipts.ContainsKey(LocalDungeonCombatRules.DeathKey(expectedMemberRun,combatRoom,deadActor)))
+                            return Rejected(current.Roster,"Party progressed combat while member was offline");
+                    }
+                }
+            }
+
+            var partyChange=world.AddDungeonMember(topology,rejoining,partyId,expectedGeneration,preferredSlot);
+            if(!partyChange.Accepted||partyChange.Roster is not {} afterRoster||partyChange.Publication is not {} nextTopology)
+                return Rejected(current.Roster,partyChange.Reason??"Party topology rejected rejoin");
+
+            var characters=afterRoster.Members.Select(m=>m.Identity.Character).ToImmutableArray();
+            var slots=afterRoster.Members.Select(m=>m.Slot).ToImmutableArray();
+            byte memberCount=Math.Max(current.Run.PartyMemberCount,checked((byte)afterRoster.Members.Length));
+            LocalDungeonState WithUpdatedRoster(LocalDungeonState run)=>run with
+            {
+                PartyMemberCount=memberCount,
+                PartyCombatMembers=characters,
+                PartyCombatSlots=slots
+            };
+
+            var projections=ImmutableArray.CreateBuilder<LocalPartyDungeonMemberProjection>(afterRoster.Members.Length);
+            LocalDungeonState? canonical=null;
+            foreach(var member in current.Roster.Members)
+            {
+                var snap=reservations.Single(r=>r.Session==member.Identity.Session).Snapshot;
+                var run=snap.Get<LocalDungeonState>();
+                var acc=snap.Get<LocalAccountSnapshot>();
+                if(run is null||acc is null||!SameProjection(current.Run,run,acc))
+                    return Rejected(current.Roster,"An active teammate projection diverged during rejoin");
+                run=WithUpdatedRoster(run);
+                if(member.Identity.Session.Id==afterRoster.Leader)
+                    canonical=run with {Death=null,DeathCycle=0,LastRevived=false};
+                projections.Add(new(member.Identity,new LocalPartyDungeonPublication([run])));
+            }
+            canonical??=WithUpdatedRoster(current.Run) with {Death=null,DeathCycle=0,LastRevived=false};
+
+            var rejoinedRun=Project(canonical,rejoinAccount) with
+            {
+                ReceiptOwner=originalFactOwner==Guid.Empty?rejoinAccount.OwnerGuid:originalFactOwner,
+                ReceiptEpoch=originalFactEpoch==0?rejoinAccount.Epoch:originalFactEpoch,
+                GroundDrops=originalGroundDrops??ImmutableDictionary<uint,LocalDungeonGroundDrop>.Empty,
+                Death=null,
+                DeathCycle=0,
+                LastRevived=false
+            };
+            projections.Add(new(rejoining,new LocalDungeonOutcome(LocalDungeonStatus.EntryResumed,rejoinAccount,rejoinedRun,Apply:true){Assets=rejoinAssets}));
+
+            var nextCohort=current with
+            {
+                Roster=afterRoster,
+                Run=canonical,
+                Loaded=current.Loaded.Add(rejoining.Session.Id)
+            };
+            if(!Publish(reservations,owner,state with {Cohorts=state.Cohorts.SetItem(afterRoster.Generation,nextCohort)},
+                projections.ToImmutable(),null,token,nextTopology))
+                return Rejected(current.Roster,"Dungeon party rejoin transaction could not be published");
+
+            return new(true,"MemberRejoined",null,afterRoster,projections.ToImmutable())
+            {
+                PartyChange=partyChange
+            };
+        }
+        finally
+        {
+            foreach(var reservation in reservations)
+                await reservation.DisposeAsync();
+        }
+    }
+
     private static bool HasWeiyangResult(SessionSnapshot? snapshot,Guid runId)
         =>snapshot?.Get<LocalDungeonState>() is {} run&&run.RunId==runId&&snapshot.Get<LocalAccountSnapshot>() is {} account
             &&snapshot.Get<LocalDungeonSettlementState>() is {ResultSent:true} clear&&clear.Current(account,run);
@@ -418,10 +566,27 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
             if(playerReturn&&(selectorCancel||current.Run.Phase==LocalDungeonPhase.Selecting)
                 &&(current.Run.Phase!=LocalDungeonPhase.Selecting||current.Roster.Leader!=departing))
                 return Rejected(current.Roster,"Only the current leader can cancel an open shared selector") with {Status="SelectorCancelDenied"};
+            if(status=="LoadingExpired"&&LocalOperationHopeAdmission.IsOrdinaryPartyRun(current.Run)
+                &&current.Loaded.Count>0&&current.Loaded.Count<current.Roster.Members.Length)
+            {
+                var partial=await DepartOrdinaryAsync(current,m=>!current.Loaded.Contains(m.Identity.Session.Id),owner,state,reservations,token,"LoadingSlowMemberEvicted");
+                if(partial is not null)
+                {
+                    foreach(var reservation in reservations)await reservation.DisposeAsync();
+                    reservations.Clear();
+                    if(partial.Barrier is {} barrier)
+                    {
+                        var leader=barrier.Roster.Members.Single(m=>m.Identity.Session.Id==barrier.Roster.Leader);
+                        var loaded=await ExecuteCoreAsync(leader.Identity,new LocalDungeonLoadedCommand(),token,barrier);
+                        partial=partial with {Members=partial.Members.AddRange(loaded.Members)};
+                    }
+                    return partial;
+                }
+            }
             if(!advancedSemiRaidReturn&&departing is {} id&&LocalOperationHopeAdmission.IsOrdinaryPartyRun(current.Run)
                 &&(!playerReturn||current.Roster.Members.Length>1))
             {
-                var result=await DepartOrdinaryAsync(current,id,owner,state,reservations,token);
+                var result=await DepartOrdinaryAsync(current,m=>m.Identity.Session.Id==id,owner,state,reservations,token);
                 if(result is not null)
                 {
                     foreach(var reservation in reservations)await reservation.DisposeAsync();
@@ -443,14 +608,14 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         finally {foreach(var reservation in reservations)await reservation.DisposeAsync();}
     }
 
-    private async Task<LocalPartyDungeonResult?> DepartOrdinaryAsync(LocalPartyDungeonCohort current,Guid departing,SessionReservation owner,
-        LocalPartyDungeonWorldState state,List<SessionReservation> reservations,CancellationToken token)
+    private async Task<LocalPartyDungeonResult?> DepartOrdinaryAsync(LocalPartyDungeonCohort current,Func<LocalPartyMember,bool> isDeparting,SessionReservation owner,
+        LocalPartyDungeonWorldState state,List<SessionReservation> reservations,CancellationToken token,string status="MemberDeparted")
     {
         var topology=owner.Snapshot.Get<LocalPartyWorldState>();
         var before=topology?.Parties.GetValueOrDefault(current.Roster.Id);
         if(topology is null||before?.Generation!=current.Roster.Generation)return null;
         // A town prune may already have removed a disconnected member. No newcomer can inherit an admitted slot.
-        var absent=current.Roster.Members.Where(m=>m.Identity.Session.Id==departing
+        var absent=current.Roster.Members.Where(m=>isDeparting(m)
             ||!before.Members.Contains(m)||!m.Identity.IsCurrent(false)
             ||reservations.All(r=>r.Session!=m.Identity.Session)).ToImmutableArray();
         var surviving=current.Roster.Members.Except(absent).ToImmutableArray();
@@ -468,8 +633,8 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         {
             if(!Publish(reservations,owner,state with {Cohorts=state.Cohorts.Remove(current.Roster.Generation)},projections.ToImmutable(),null,token,topology))
                 return Rejected(current.Roster,"Party departure could not be published");
-            return new(true,"MemberDeparted",null,current.Roster,projections.ToImmutable())
-                {PartyChange=new(true,"MemberDeparted",Events:events.ToImmutable())};
+            return new(true,status,null,current.Roster,projections.ToImmutable())
+                {PartyChange=new(true,status,Events:events.ToImmutable())};
         }
         var roster=topology.Parties[current.Roster.Id];
         if(!roster.Members.SequenceEqual(surviving))return null;
@@ -505,9 +670,9 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
             Loaded=current.Loaded.Intersect(surviving.Select(m=>m.Identity.Session.Id))};
         if(!Publish(reservations,owner,state with {Cohorts=state.Cohorts.SetItem(roster.Generation,cohort)},projections.ToImmutable(),null,token,topology))
             return Rejected(current.Roster,"Party departure could not be published");
-        return new(true,"MemberDeparted",null,roster,projections.ToImmutable())
+        return new(true,status,null,roster,projections.ToImmutable())
         {
-            PartyChange=new(true,"MemberDeparted",Roster:roster,Events:events.ToImmutable()),
+            PartyChange=new(true,status,Roster:roster,Events:events.ToImmutable()),
             Barrier=cohort.Run.Phase==LocalDungeonPhase.Loading&&cohort.Loaded.Count==surviving.Length?cohort:null
         };
     }
@@ -618,12 +783,13 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                 catch(InvalidDataException) { }
         return false;
     }
-    private static bool IsClient110AdvancedSemiRaidDungeon(uint dungeonId)=>dungeonId is
+    public static bool IsClient110AdvancedSemiRaidDungeon(uint dungeonId)=>dungeonId is
         400001561u or 400001392u // 机械七战神实验室 P1/P2
         or 100002627u            // 毁坏的寂静城
         or 100003315u            // 贵族机要：暮色
         or 100003312u            // 白云溪谷
         or 100003318u            // 索利达里斯
+        or 100003392u or 100003393u // 未知之森
         or 100003321u or 100003322u or 100003323u or 100003324u or 100003325u or 100003420u; // 代号：盖波加
 
     private static bool Supported(LocalDungeonDefinition? definition,int count)=>definition is not null
@@ -644,12 +810,14 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
     private static bool SameRoster(LocalPartyRoster expected,LocalPartyRoster? actual)=>actual is not null
         &&expected.Id==actual.Id&&expected.Generation==actual.Generation&&expected.Version==actual.Version
         &&expected.Leader==actual.Leader&&expected.Members.SequenceEqual(actual.Members);
-    private static LocalDungeonState Project(LocalDungeonState canonical,LocalAccountSnapshot account)=>canonical with
-        {Owner=account.OwnerGuid,Epoch=account.Epoch,CharacterId=account.Selected!.Id,RewardLevel=account.Selected.Level};
+    private static LocalDungeonState Project(LocalDungeonState canonical,LocalAccountSnapshot account,LocalDungeonState? personal=null)=>canonical with
+        {Owner=account.OwnerGuid,Epoch=account.Epoch,CharacterId=account.Selected!.Id,RewardLevel=account.Selected.Level,
+            ReceiptOwner=personal is {ReceiptOwner:var ro}&&ro!=Guid.Empty&&personal.RunId==canonical.RunId?ro:Guid.Empty,
+            ReceiptEpoch=personal is {ReceiptEpoch:var re}&&re!=0&&personal.RunId==canonical.RunId?re:0};
     private static bool SameProjection(LocalDungeonState canonical,LocalDungeonState projected,LocalAccountSnapshot account)
         =>projected.Current(account)&&(canonical.GuildParty is not null||LocalOperationHopeAdmission.IsSharedCombatRun(canonical)?SameGuildWorld(canonical,projected):SameWorld(canonical,projected));
     private static bool SameWorld(LocalDungeonState a,LocalDungeonState b)=>Fingerprint(a)==Fingerprint(b);
-    private static string Fingerprint(LocalDungeonState run)=>JsonSerializer.Serialize(run with {Owner=Guid.Empty,Epoch=0,CharacterId=0,RewardLevel=0});
+    private static string Fingerprint(LocalDungeonState run)=>JsonSerializer.Serialize(run with {Owner=Guid.Empty,Epoch=0,ReceiptOwner=Guid.Empty,ReceiptEpoch=0,CharacterId=0,RewardLevel=0});
     private static LocalPartyDungeonResult Replay(LocalPartyIdentity sender,Participant[] participants,LocalPartyRoster roster,LocalDungeonStatus status,string? result=null)
     {
         var participant=participants.Single(p=>p.Member.Identity==sender);

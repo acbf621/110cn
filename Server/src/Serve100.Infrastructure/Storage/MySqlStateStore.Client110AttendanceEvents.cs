@@ -26,11 +26,9 @@ internal sealed partial class MySqlStateStore : IClient110AttendanceEventsStore
     {
         MySqlWriteTransaction? write = null;
         IPreparedLocalAssetsWrite? prepared = null;
-        bool coreStarted = false;
         try
         {
-            write = await _lease.BeginWriteAsync(token, IsolationLevel.RepeatableRead);
-            await LockLocalAccountAsync(write, expected.Account, token);
+            write = await BeginLocalAccountWriteAsync(token, expected.Account);
             ushort charId = expected.Selected?.Id ?? throw new LocalEntryLeaseException();
             await LockAssetCharactersAsync(write, charId, null, token);
 
@@ -40,7 +38,6 @@ internal sealed partial class MySqlStateStore : IClient110AttendanceEventsStore
             if (!Client110AttendanceEventsRules.SameState(actual, plan.Previous))
                 throw new LocalEntryLeaseException();
 
-            coreStarted = true;
             prepared = await PrepareGameplayChangeCore(
                 expected,
                 before,
@@ -50,14 +47,15 @@ internal sealed partial class MySqlStateStore : IClient110AttendanceEventsStore
                 token,
                 sharedWrite: write,
                 deathScope: DeathReadScope.Full,
-                allowAccountCargoUpgrade: plan.AccountCargoUpgraded);
+                allowAccountCargoUpgrade: plan.AccountCargoUpgraded,
+                allowBattlePassUpdate: plan.BattlePassChanged);
             await SaveAttendanceEventsValueAsync(write, key, plan.Next, token);
             return prepared;
         }
         catch (Exception ex)
         {
             if (prepared is not null) prepared.Dispose();
-            else if (write is not null && !coreStarted) DisposeFailedLocalWrite(write, ex);
+            else if (write is not null) DisposeFailedLocalWrite(write, ex);
             if (ex is MySqlException sql)
             {
                 var wrapped = new LocalEntryPersistenceException("AttendanceEventsPrepare", sql);

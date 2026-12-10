@@ -20,6 +20,8 @@ internal static partial class LocalGameplayRulesTests
     private static Task ImplicitActiveSkill()
     {
         VerifyImplicitActive(LocalSkillCatalog.Parse(253,ImplicitActiveResource));
+        // ATMage/ViolentStorm also omits [type] while declaring [jump] in [executable states].
+        VerifyImplicitActive(LocalSkillCatalog.Parse(253,ImplicitActiveResource.Replace("`[dash]`","`[dash]` `[jump]`")));
         foreach(string invalid in new[]{ImplicitActiveResource+"[type]\n",ImplicitActiveResource+"[skill type]\n`[unknown]`\n",
             ImplicitActiveResource+"[command]\n99\n[/command]\n",ImplicitActiveResource+"[executable states]\n`[unknown]`\n[/executable states]\n",
             ImplicitActiveResource.Replace("[stand]","[unknown]"),ImplicitActiveResource.Replace("10 38 38 54",""),

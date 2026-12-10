@@ -68,7 +68,7 @@ public static partial class LocalClient110GrowthRules
                             && r.Template.Kind == LocalItemKind.Stackable
                             && (loc == 12 && r.Slot < before.AccountCargoCapacity
                                 || loc == 2 && r.Slot < before.PersonalCargoCapacity
-                                || loc == LocalItemRules.ExtendedPersonalCargoLocation && r.Slot < LocalItemRules.ExtendedPersonalCargoCapacity
+                                || loc == LocalItemRules.ExtendedPersonalCargoLocation && r.Slot < before.ExtendedPersonalCargoCapacity
                                 || loc == 0 && (LocalItemQuickSlots.OpenInventory(r, before) || LocalSharedMaterialRules.IsShared(r)))
                             && !r.Attributes.Locked
                             && !LocalFixedExpirationPolicy.IsExpired(r, now))
@@ -1013,7 +1013,9 @@ public static partial class LocalClient110GrowthRules
         if (!IsBakalWeaponTarget(weapon, rules))
             throw new InvalidDataException("Target item is not a Bakal fusion weapon");
 
-        if (cmd.ApplyNewOption == 0)
+        // DNF.exe 实证: C2092 byte[19]==1 为左按钮「应用当前属性」/关窗放弃(0x140875af0->0x1408761b0)，
+        // byte[19]==0 为右按钮「应用转换属性」(0x140875bf0)正式落盘新词条。
+        if (cmd.ApplyNewOption == 1)
         {
             return new LocalClient110GrowthPlan(
                 cmd, now, seed, character, before,

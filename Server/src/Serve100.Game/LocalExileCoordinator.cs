@@ -217,9 +217,13 @@ public sealed class LocalExileCoordinator(LocalPartyWorld world,ILocalEntryStore
             }
             if(command is LocalExileFailCommand)return await EndReserved(reservations,owner,publication,state,participants,mode,"Failed",token);
             if(state.Phase is LocalExilePhase.Failed or LocalExilePhase.Closed)return Reject(roster,state,"The Exile challenge has ended");
-            if(command is LocalDungeonSettlementExitCommand exit
-                &&(exit.Action!=1||exit.Option!=2||exit.CompleteBody.Length!=3||exit.CompleteBody[0]!=1||exit.CompleteBody[1]!=2||exit.CompleteBody[2]>1))
-                return Reject(roster,state,"Exile retreat requires the exact native action1 option2 request");
+            if(command is LocalDungeonSettlementExitCommand exit)
+            {
+                if(exit.Action==2&&exit.Option==2&&exit.CompleteBody.Length==3&&exit.CompleteBody[0]==2&&exit.CompleteBody[1]==2&&exit.CompleteBody[2]<=1)
+                    return new(true,"ChoicePreview",null,roster,state,[]);
+                if(exit.Action!=1||exit.Option!=2||exit.CompleteBody.Length!=3||exit.CompleteBody[0]!=1||exit.CompleteBody[1]!=2||exit.CompleteBody[2]>1)
+                    return Reject(roster,state,"Exile retreat requires the exact native action1 option2 request");
+            }
             if(command is LocalDungeonReturnCommand or LocalDungeonSelectionReturnCommand or LocalDungeonSettlementExitCommand)
             {
                 if(!leader&&participants.Length>1)return Reject(roster,state,"Only the party leader may retreat the cohort");

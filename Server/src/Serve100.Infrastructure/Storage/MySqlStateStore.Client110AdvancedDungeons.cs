@@ -9,9 +9,11 @@ internal sealed partial class MySqlStateStore : IClient110AdvancedDungeonStore
 {
     private const string Client110AdvWeeklyPrefix = "client110-adv-weekly:v1:account:";
     private const string Client110NoblessePrefix = "client110-noblesse:v1:account:";
+    private const string Client110ElvenmerePrefix = "client110-elvenmere:v1:account:";
 
     private static string AdvWeeklyKey(string account) => Client110AdvWeeklyPrefix + account;
     private static string NoblesseKey(string account) => Client110NoblessePrefix + account;
+    private static string ElvenmereKey(string account) => Client110ElvenmerePrefix + account;
 
     async Task<Client110AdvancedDungeonWeeklyState> IClient110AdvancedDungeonStore.ReadWeeklyAsync(string account, CancellationToken token)
     {
@@ -101,6 +103,52 @@ internal sealed partial class MySqlStateStore : IClient110AdvancedDungeonStore
             DisposeFailedLocalWrite(write, error);
             if (error is MySqlException)
                 throw new LocalEntryPersistenceException("Client110NoblesseWrite", error);
+            throw;
+        }
+    }
+
+    async Task<Client110ElvenmerePersistedState> IClient110AdvancedDungeonStore.ReadElvenmereAsync(string account, CancellationToken token)
+    {
+        try
+        {
+            await using var db = await _factory.OpenAsync(token);
+            await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, cancellationToken: token);
+            var state = await ReadReturnValueAsync<Client110ElvenmerePersistedState>(db, tx, ElvenmereKey(account), token);
+            await tx.CommitAsync(token);
+            return state ?? Client110ElvenmerePersistedState.Empty;
+        }
+        catch (MySqlException error)
+        {
+            throw new LocalEntryPersistenceException("Client110ElvenmereRead", error);
+        }
+    }
+
+    async Task<Client110ElvenmerePersistedState> IClient110AdvancedDungeonStore.MutateElvenmereAsync(
+        string account,
+        Func<Client110ElvenmerePersistedState, Client110ElvenmerePersistedState> mutate,
+        CancellationToken token)
+    {
+        MySqlWriteTransaction? write = null;
+        try
+        {
+            write = await _lease.BeginWriteAsync(token, IsolationLevel.RepeatableRead);
+            await LockLocalAccountAsync(write, account, token);
+            var previous = await ReadReturnValueAsync<Client110ElvenmerePersistedState>(
+                write.Connection, write.Transaction, ElvenmereKey(account), token)
+                ?? Client110ElvenmerePersistedState.Empty;
+            var next = mutate(previous);
+            if (!ReferenceEquals(next, previous))
+                await SaveReturnValueAsync(write, ElvenmereKey(account), next, token);
+            write.Commit();
+            write.Dispose();
+            write = null;
+            return next;
+        }
+        catch (Exception error)
+        {
+            DisposeFailedLocalWrite(write, error);
+            if (error is MySqlException)
+                throw new LocalEntryPersistenceException("Client110ElvenmereWrite", error);
             throw;
         }
     }

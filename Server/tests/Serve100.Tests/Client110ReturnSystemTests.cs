@@ -18,7 +18,8 @@ internal static class Client110ReturnSystemTests
     internal static IEnumerable<(string, Func<Task>)> Cases(bool mySql)
     {
         yield return ("110CN C1758 validates native report and encodes return projection", WireProjection);
-        if (mySql) yield return ("MySQL C1758 cutoff membership, transaction rollback, rewards and cold duplicate", MySqlFlow);
+        yield return ("110CN Return projection emits all non-daily missions with -1 empty sentinels and N1807 +0x06 welcome state", FullMissionAndWelcomeProjection);
+        if (mySql) yield return ("MySQL C1758 cloud membership, transaction rollback, rewards and cold duplicate", MySqlFlow);
     }
 
     private static Task WireProjection()
@@ -36,13 +37,86 @@ internal static class Client110ReturnSystemTests
         byte[] mission = Client110ReturnPackets.Missions([new(218, 1, 2)]);
         Check.Equal(1200, mission.Length);
         Check.Bytes(Convert.FromHexString("DA0000000100000002000000"), mission[..12]);
-        Check.True(mission.AsSpan(12).IndexOfAnyExcept((byte)0) < 0);
-        Check.Equal(18, Client110ReturnPackets.Status(true, 1800000000, true).Length);
+        for (int slot = 1; slot < 100; slot++)
+        {
+            Check.Equal(uint.MaxValue, BinaryPrimitives.ReadUInt32LittleEndian(mission.AsSpan(slot * 12, 4)));
+            Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(mission.AsSpan(slot * 12 + 4, 4)));
+            Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(mission.AsSpan(slot * 12 + 8, 4)));
+        }
+        byte[] statusInactive = Client110ReturnPackets.Status(false, 0, false, false);
+        Check.Equal(18, statusInactive.Length);
+        Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(statusInactive.AsSpan(6, 2)));
+        byte[] statusClaimable = Client110ReturnPackets.Status(true, 1800000000, false, false);
+        Check.Equal(18, statusClaimable.Length);
+        Check.Equal((ushort)1, BinaryPrimitives.ReadUInt16LittleEndian(statusClaimable.AsSpan(6, 2)));
+        byte[] statusClaimed = Client110ReturnPackets.Status(true, 1800000000, true, true);
+        Check.Equal(18, statusClaimed.Length);
+        Check.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(statusClaimed.AsSpan(6, 2)));
         Check.Bytes(Convert.FromHexString("01000000030001000000"), Client110ReturnPackets.Daily(new(1, 3, 1)));
         Check.Bytes(Convert.FromHexString("0A00010000000000000000000000"), Client110ReturnPackets.Accumulated(10, 1, 0, 0));
         Check.Equal(13, Client110ReturnPackets.Ack(true).Length);
         Check.Equal(15, Client110ReturnPackets.Ack(false).Length);
         return Task.CompletedTask;
+    }
+
+    private static async Task FullMissionAndWelcomeProjection()
+    {
+        var catalog = Catalog();
+        var clock = new ReturnClock(new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero));
+        var store = new MemoryReturnStore(catalog);
+        var executor = new Client110ReturnExecutor(store, store, catalog, new SeedExecutor(), clock);
+        await using var session = new GameSession(32, executor);
+
+        var character = new LocalCharacter(1, 0, "ReturnHero", 0, 100, 0, 1,
+            new LocalCharacterStats(ImmutableDictionary<string, long>.Empty),
+            100, 100, 100, 100, 0, 0, Hash, 0)
+        {
+            Gameplay = LocalGameplayProfile.Empty with
+            {
+                Initialized = true,
+                Progression = LocalProgressionState.Empty with { Hp = 250 }
+            }
+        };
+        var account = new LocalAccountSnapshot("cloud:101", session.Id, 1, LocalEntryPhase.TownReady, [character], character);
+        var assets = new LocalAssetsSnapshot(session.Id, 1, 1, 1, []);
+        store.Account = account;
+        store.Assets = assets;
+        await session.SubmitAsync(new Seed(account, assets));
+
+        var packets = new List<WirePacket>();
+        var context = new RouteContext(session,
+            (bytes, _) => { packets.Add(PacketCodec.Decode(bytes, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+
+        // 1) 进城投影：N1808 必须包含全部 16 条非每日任务（含未开始 progress=0, state=0 的行），后 84 槽为 -1 哨兵；N1807 +0x06 == 1（欢迎礼可领）
+        await Client110ReturnModule.ProjectAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 35, 1, false, [], []),
+            context, catalog, CancellationToken.None, dedupe: false);
+
+        var n1808Before = packets.Single(p => p.Class == 0 && p.Opcode == Client110ReturnPackets.MissionsOpcode).Body;
+        int expectedNonDaily = catalog.Missions.Values.Count(m => !m.Daily);
+        Check.Equal(16, expectedNonDaily);
+        var projectedIds = Enumerable.Range(0, expectedNonDaily)
+            .Select(i => BinaryPrimitives.ReadInt32LittleEndian(n1808Before.AsSpan(i * 12, 4)))
+            .ToArray();
+        Check.True(projectedIds.Contains(201), "Unstarted mission 201 must still be projected so client builds all level ticks");
+        Check.True(projectedIds.Contains(222), "Unstarted mission 222 must still be projected so client builds all level ticks");
+        Check.Equal(-1, BinaryPrimitives.ReadInt32LittleEndian(n1808Before.AsSpan(expectedNonDaily * 12, 4)));
+
+        var n1807Before = packets.Single(p => p.Class == 0 && p.Opcode == Client110ReturnPackets.StatusOpcode).Body;
+        Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(n1807Before.AsSpan(0, 4)));
+        Check.Equal((ushort)1, BinaryPrimitives.ReadUInt16LittleEndian(n1807Before.AsSpan(6, 2)));
+
+        // 2) 点击赛丽亚欢迎礼物 C1758(op=1, param=0) -> 领取成功，N1807 +0x06 翻为 2（已领印章）
+        packets.Clear();
+        var handler = Client110ReturnModule.CommandHandler(catalog);
+        var claimRes = await handler.HandleAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 1758, 2, false, Request(1, 0), []),
+            context, CancellationToken.None);
+        Check.Equal("Client110ReturnApplied", claimRes.Outcome);
+        var n1807After = packets.Single(p => p.Class == 0 && p.Opcode == Client110ReturnPackets.StatusOpcode).Body;
+        Check.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(n1807After.AsSpan(6, 2)));
+        Check.Equal(1u, store.Assets.Items.Single(row => row.Template.TemplateId == 490017645).Count);
     }
 
     private static byte[] Request(int operation, int param)
@@ -69,7 +143,8 @@ internal static class Client110ReturnSystemTests
         await store.InitializeClient110ReturnAsync(Catalog(), cloudEnabled: true, token);
         await RegisterAsync("after_campaign");
         Check.True((await store.ReadClient110ReturnAsync(LocalAccountSnapshot.Empty(Guid.NewGuid(), "cloud:1"), token)).Eligible);
-        Check.True(!(await store.ReadClient110ReturnAsync(LocalAccountSnapshot.Empty(Guid.NewGuid(), "cloud:2"), token)).Eligible);
+        Check.True((await store.ReadClient110ReturnAsync(LocalAccountSnapshot.Empty(Guid.NewGuid(), "cloud:2"), token)).Eligible);
+        Check.True(!(await store.ReadClient110ReturnAsync(LocalAccountSnapshot.Empty(Guid.NewGuid(), "cloud:9999"), token)).Eligible);
 
         var executor = new Client110ReturnExecutor(store, store, Catalog(), new SeedExecutor(), clock);
         await using var session = new GameSession(64, executor);
@@ -137,7 +212,8 @@ internal static class Client110ReturnSystemTests
         var savedAccount = session.Snapshot.Get<LocalAccountSnapshot>()!;
         var cold = new MySqlStateStore(lease, clock);
         await cold.InitializeClient110ReturnAsync(Catalog(), cloudEnabled: true, token);
-        Check.True(!(await cold.ReadClient110ReturnAsync(LocalAccountSnapshot.Empty(Guid.NewGuid(), "cloud:2"), token)).Eligible);
+        Check.True((await cold.ReadClient110ReturnAsync(LocalAccountSnapshot.Empty(Guid.NewGuid(), "cloud:2"), token)).Eligible);
+        Check.True(!(await cold.ReadClient110ReturnAsync(LocalAccountSnapshot.Empty(Guid.NewGuid(), "cloud:9999"), token)).Eligible);
         Check.True((await cold.ReadClient110ReturnAsync(savedAccount, token)).State is { WelcomeClaimed: true });
         var saved = await cold.ReadAssetsAsync(savedAccount, token);
         Check.Equal(1u, saved.Items.Single(row => row.Template.TemplateId == 490017645).Count);
@@ -331,5 +407,45 @@ internal static class Client110ReturnSystemTests
         public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
             => command is Seed seed ? ValueTask.FromResult(new CommandEffect("Seed", seed))
                 : throw new InvalidOperationException("Unexpected return fixture command");
+    }
+
+    private sealed class MemoryReturnStore(Client110ReturnCatalog catalog) : ILocalAssetsStore, IClient110ReturnStore
+    {
+        public LocalAccountSnapshot Account = null!;
+        public LocalAssetsSnapshot Assets = null!;
+        public Client110ReturnState? State;
+
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, CancellationToken token)
+            => Task.FromResult(Assets);
+
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalAssetsSnapshot next, CancellationToken token)
+            => throw new NotSupportedException();
+
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareGameplayChangeAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalCharacter character, LocalAssetsSnapshot next, CancellationToken token)
+            => throw new NotSupportedException();
+
+        public Task<(bool Eligible, Client110ReturnState? State)> ReadClient110ReturnAsync(LocalAccountSnapshot account, CancellationToken token)
+            => Task.FromResult((true, State));
+
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareClient110ReturnAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, Client110ReturnPlan plan, CancellationToken token)
+        {
+            Client110ReturnRules.ValidatePlan(expected, before, State, plan, catalog);
+            if (LocalItemRules.SameAssets(before, plan.Assets))
+                return ValueTask.FromResult<IPreparedLocalAssetsWrite>(new Write(this, expected, before, plan.Next));
+            var materializedItems = plan.Assets.Items
+                .Select(item => item.InstanceId == Guid.Empty ? item with { InstanceId = Guid.NewGuid() } : item)
+                .ToImmutableArray();
+            var actual = plan.Assets with { Revision = before.Revision + 1, Items = materializedItems };
+            var proposed = LocalAssetsRules.ProposedGameplayAccount(expected, before, expected.Selected!, actual);
+            return ValueTask.FromResult<IPreparedLocalAssetsWrite>(new Write(this, proposed, actual, plan.Next));
+        }
+
+        private sealed class Write(MemoryReturnStore owner, LocalAccountSnapshot account, LocalAssetsSnapshot assets, Client110ReturnState state) : IPreparedLocalAssetsWrite
+        {
+            public LocalAccountSnapshot ProposedAccount => account;
+            public LocalAssetsSnapshot ProposedAssets => assets;
+            public void Commit() { owner.Account = account; owner.Assets = assets; owner.State = state; }
+            public void Dispose() { }
+        }
     }
 }

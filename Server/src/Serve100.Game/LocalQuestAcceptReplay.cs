@@ -20,7 +20,7 @@ public sealed record LocalQuestAcceptReplay(Guid OwnerGuid,long Epoch,ushort Cha
     internal static LocalQuestAcceptReplay For(LocalAccountSnapshot account,LocalQuestAcceptReplay? previous)
     {
         var character=account.Selected??throw new InvalidDataException("Quest replay policy requires a selected character");
-        if(character.Gameplay.Quests.Active.Count>20)throw new InvalidDataException("Active quest capacity is exceeded");
+        if(character.Gameplay.Quests.Active.Count>LocalQuestsRules.MaximumActiveWithGrowthGuide)throw new InvalidDataException("Active quest capacity is exceeded");
         var ids=previous?.Current(account)==true
             ? previous.SuppressedIds.Intersect(character.Gameplay.Quests.Active.Keys) : ImmutableHashSet<ushort>.Empty;
         var triggers=previous?.Current(account)==true

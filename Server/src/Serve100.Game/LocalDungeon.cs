@@ -72,6 +72,8 @@ public sealed record LocalDungeonDefinition(uint Id, byte MinimumLevel, byte Maz
     public byte Difficulty { get; init; }
     public bool DisableDrops { get; init; }
     public bool DisableClearReward { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DisableBlackDiamondCardReward { get; init; }
     public bool DisableExperience { get; init; }
     // Native resource selectors for the secondary PVF drop grammars.  These
     // flags are frozen from the dungeon text; they are not inferred from the
@@ -695,7 +697,7 @@ public static class LocalDungeonNavigation
             ||definition.WatcherReward?.Intruder is not {} intruder||m.Code!=intruder.Code||m.Type!=intruder.Kind
             ||m.Level!=135||m.Dummy||m.HellPhase!=0||m.AiScriptIndex is not null||m.NativeSpawnIndex is not null))))
             throw new InvalidDataException("Watcher native intruder differs from its frozen admission plan");
-        if(rooms.Any(r=>r.CinematicInterlude is not null&&!LocalWisdomStory.OculusSequence(definition,r)&&!LocalWisdomStory.LotusMirrorSequence(definition,r)
+        if(rooms.Any(r=>r.CinematicInterlude is not null&&!LocalWisdomStory.OculusSequence(definition,r)&&!LocalWisdomStory.LotusMirrorSequence(definition,r)&&!LocalWisdomStory.SolidarisBirdieSequence(definition,r)
             ||r.CinematicLayer is {} layer&&(layer.CinematicLayer is not null||layer.CinematicInterlude is not null||!layer.ExtraCinematicLayers.IsDefaultOrEmpty||layer.X!=r.X||layer.Y!=r.Y
                 ||layer.MapId==r.MapId||!layer.Monsters.IsEmpty&&definition.Id!=100000326&&!LocalDungeonScriptTerminal.SharedAwakeningLayer(definition,r)&&!LocalNoireCinematic.SharedLayer(definition,r)&&!LocalWisdomStory.Layer(definition,r)&&!LocalWisdomStory.LotusMirrorSequence(definition,r)&&!LocalWeiyangStory.Layer(definition,r)&&!LocalStormLaneStory.Layer(definition,r)&&!LocalSkyTowerFinaleStory.Layer(definition,r)&&!LocalAventusStory.Layer(definition,r)
                 ||layer.Companions.Any(c=>c.CreditsPlayerKills))
@@ -1144,8 +1146,12 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 }
                 return await Selector(LocalDungeonStatus.SelectorOpened,selector,true);
             case LocalDungeonEnterCommand enter:
-                if(!current || (!enter.NormalOptions&&!enter.TrainingOptions) || !run.Permissions.Contains(enter.Dungeon))
-                    return Unavailable(enter.Dungeon,"Unsupported options or no current selector permission");
+                if(!current)
+                    return Unavailable(enter.Dungeon,"No current selector owner or active run");
+                if(!enter.NormalOptions&&!enter.TrainingOptions)
+                    return Unavailable(enter.Dungeon,"Unsupported dungeon enter options");
+                if(!run.Permissions.Contains(enter.Dungeon))
+                    return Unavailable(enter.Dungeon,$"No current selector permission for dungeon {enter.Dungeon} at gate {run.Gate}");
                 bool gaeBolgFloorMove=loading&&run.Gate==355&&enter.DirectMoveReplaceActive
                     &&enter.Dungeon is >=100003323u and <=100003325u;
                 if(gaeBolgFloorMove&&(enter.ExpectedPriorRun is null||planningIdentity is null&&enter.SharedIdentity is null
@@ -1252,7 +1258,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 }
                 if(LocalStormLaneRules.Supported(enter.Dungeon))
                 {
-                    if(assetsStore is null||run.Gate!=LocalStormLaneRules.Gate||!LocalStormLaneRules.Allowed(character)||enter.Difficulty!=4)
+                    if(assetsStore is null||!LocalStormLaneRules.SupportedGate(run.Gate)||!LocalStormLaneRules.Allowed(character)||enter.Difficulty!=4)
                         return Result(LocalDungeonStatus.Rejected,run,reason:"Storm Lane requires its qualified durable fixed-difficulty entrance");
                     stormAssets=await ReadAssets();
                     try
@@ -1299,6 +1305,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         Reason:difficultyLockReason)
                         {Rejection=LocalDungeonRejection.Client110DifficultyLocked});
                 if(!definition.Client110FameByDifficulty.IsDefaultOrEmpty
+                    && definition.Difficulty < definition.Client110FameByDifficulty.Length
                     && definition.Client110FameByDifficulty[definition.Difficulty] is >0 and uint requiredFame)
                 {
                     var fameAssets=assetsStore is null?receiptCandidate:await ReadAssets();
@@ -1547,9 +1554,17 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     }
                     next=LocalDungeonCheckpoint.Capture(next,started);
-                    var write=guildEntry is null?await assetsStore.PrepareGameplayChangeAsync(account,assets,next,nextAssets,token)
-                        :await guildStore!.PrepareGuildDungeonEntryAsync(account,assets,next,nextAssets,guildEntry,token);
-                    try{LocalPreparedGameplayProof.Validate(write,account,assets,next,nextAssets);return new("LocalDungeon",Prepared:new EntryPrepared(write,started,LocalDungeonStatus.EntryStarted,account,assets,run,allocation.Next));}catch{write.Dispose();throw;}
+                    IPreparedLocalAssetsWrite write;
+                    try
+                    {
+                        write=guildEntry is null?await assetsStore.PrepareGameplayChangeAsync(account,assets,next,nextAssets,token)
+                            :await guildStore!.PrepareGuildDungeonEntryAsync(account,assets,next,nextAssets,guildEntry,token);
+                    }
+                    catch(LocalEntryPersistenceException){return Result(LocalDungeonStatus.Rejected,run,reason:"Entry preparation rolled back");}
+                    catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
+                    try{LocalPreparedGameplayProof.Validate(write,account,assets,next,nextAssets);return new("LocalDungeon",Prepared:new EntryPrepared(write,started,LocalDungeonStatus.EntryStarted,account,assets,run,allocation.Next));}
+                    catch(InvalidDataException error){write.Dispose();return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
+                    catch{write.Dispose();throw;}
                 }
                 return Result(LocalDungeonStatus.EntryStarted,started,true,actorSpace:allocation.Next);
             case LocalDungeonMoveCommand move:
@@ -1572,12 +1587,12 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         ||!run.InCinematicLayer&&run.InitializedLayers.Contains((room.X,room.Y))
                             &&(run.Definition is {Id:100000197}||run.Definition is not {Client110RelaxedStory:true}&&run.Definition is not {Id:100000006 or >=100000326 or >=291100428 and <=291100460}))
                         return Result(LocalDungeonStatus.Rejected,run,reason:"No new qualified cinematic layer transition");
-                    if(LocalWisdomStory.LotusMirrorSequence(run.Definition,room))
+                    if(LocalWisdomStory.LotusMirrorSequence(run.Definition,room)||LocalWisdomStory.SolidarisBirdieSequence(run.Definition,room))
                     {
-                        // 消灭长脚罗特斯 (Quest 3215, 53543) 三段式双层切换：
-                        // 1) 53543 -> 100008786 (InCinematicLayer=true, InCinematicInterlude=true, mode=1)
-                        // 2) 100008786 -> 100008697 (InCinematicLayer=true, InCinematicInterlude=false, mode=1)
-                        // 3) 100008697 -> 53543 (InCinematicLayer=false, InCinematicInterlude=false, mode=2)
+                        // 消灭长脚罗特斯 (Quest 3215, 53543) 与神界蓝调 (Quest 21234, 100009837) 三段式双层切换：
+                        // 1) base -> interlude (InCinematicLayer=true, InCinematicInterlude=true, mode=1)
+                        // 2) interlude -> final combat layer (InCinematicLayer=true, InCinematicInterlude=false, mode=1)
+                        // 3) final combat layer -> base (InCinematicLayer=false, InCinematicInterlude=false, mode=2)
                         if(!run.InCinematicLayer)
                             return Result(LocalDungeonStatus.RoomStarted,run with {InCinematicLayer=true,
                                 InCinematicInterlude=true,TransitionMode=1,LastLayerSequence=move.Sequence,
@@ -1784,8 +1799,13 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         luck:moveDefinition.AllowsOrdinaryMonsterDrops?luck:null);
                     next=next with {Gameplay=next.Gameplay with {Progression=progress}};
                     next=LocalDungeonCheckpoint.Capture(next,changed);
-                    var write=await assetsStore.PrepareGameplayChangeAsync(account,assets,next,nextAssets,token);
-                    try{LocalPreparedGameplayProof.Validate(write,account,assets,next,nextAssets);return new("LocalDungeon",Prepared:new EntryPrepared(write,changed,LocalDungeonStatus.RoomStarted,account,assets,run));}catch{write.Dispose();throw;}
+                    IPreparedLocalAssetsWrite write;
+                    try{write=await assetsStore.PrepareGameplayChangeAsync(account,assets,next,nextAssets,token);}
+                    catch(LocalEntryPersistenceException){return Result(LocalDungeonStatus.Rejected,run,reason:"Move preparation rolled back");}
+                    catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
+                    try{LocalPreparedGameplayProof.Validate(write,account,assets,next,nextAssets);return new("LocalDungeon",Prepared:new EntryPrepared(write,changed,LocalDungeonStatus.RoomStarted,account,assets,run));}
+                    catch(InvalidDataException error){write.Dispose();return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
+                    catch{write.Dispose();throw;}
                 }
                 if(bakalAfterMoveMap)
                     return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.RoomStarted,account,changed,true){ClearSettlementState=true});
@@ -1858,6 +1878,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     // 但若 Boss 房带有含阻塞怪的剧情战斗层（如 110CN 开场演出后切层打 Boss），
                     // 不可在空基座提前写死 DungeonCleared，须交由层内战斗完成结算。
                     if(loadedRoom.X==run.Definition!.BossX&&loadedRoom.Y==run.Definition.BossY
+                        &&run.Definition.Id!=100003126u
                         &&!LocalDungeonCombatRules.IsBakalCorridorDungeon(run.Definition)
                         &&!LocalWeiyangStory.Layer(run.Definition,loadedRoom)
                         &&!(LocalWisdomStory.Layer(run.Definition,loadedRoom)&&loadedRoom.CinematicLayer!.Monsters.Any(m=>m.BlocksRoom)))
@@ -1871,16 +1892,26 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                                 MapId:loadedRoom.MapId,Difficulty:run.Definition.Difficulty),quests);
                     }
                     nextCharacter=LocalDungeonCheckpoint.Capture(nextCharacter,ready);
-                    var write=await assetsStore.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token);
+                    IPreparedLocalAssetsWrite write;
+                    try{write=await assetsStore.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token);}
+                    catch(LocalEntryPersistenceException){return Result(LocalDungeonStatus.Rejected,run,reason:"Empty-room load preparation rolled back");}
+                    catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     try{LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);return new("LocalDungeon",
-                        Prepared:new EntryPrepared(write,ready,loadedStatus,account,assets,run));}catch{write.Dispose();throw;}
+                        Prepared:new EntryPrepared(write,ready,loadedStatus,account,assets,run));}
+                    catch(InvalidDataException error){write.Dispose();return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
+                    catch{write.Dispose();throw;}
                 }
                 if(loadedStatus==LocalDungeonStatus.Loaded&&assetsStore is not null&&LocalDungeonCheckpoint.Supports(ready))
                 {
                     var assets=await ReadAssets();var savedCharacter=LocalDungeonCheckpoint.Capture(character,ready);
-                    var write=await assetsStore.PrepareGameplayChangeAsync(account,assets,savedCharacter,assets,token);
+                    IPreparedLocalAssetsWrite write;
+                    try{write=await assetsStore.PrepareGameplayChangeAsync(account,assets,savedCharacter,assets,token);}
+                    catch(LocalEntryPersistenceException){return Result(LocalDungeonStatus.Rejected,run,reason:"Checkpoint preparation rolled back");}
+                    catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     try{LocalPreparedGameplayProof.Validate(write,account,assets,savedCharacter,assets);return new("LocalDungeon",
-                        Prepared:new EntryPrepared(write,ready,loadedStatus,account,assets,run));}catch{write.Dispose();throw;}
+                        Prepared:new EntryPrepared(write,ready,loadedStatus,account,assets,run));}
+                    catch(InvalidDataException error){write.Dispose();return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
+                    catch{write.Dispose();throw;}
                 }
                 return loadedStatus==LocalDungeonStatus.LoadReplay?Result(loadedStatus,run):Result(loadedStatus,ready,true);
             case LocalDungeonSyncClearedRoomsCommand syncCleared:

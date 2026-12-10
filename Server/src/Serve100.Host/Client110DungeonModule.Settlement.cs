@@ -68,7 +68,7 @@ public static partial class Client110DungeonModule
                     break;
                 case 1426:
                     LocalDungeonSettlementPackets.ReadEmpty(packet.Body);
-                    command = new LocalDungeonCardSkipCommand();
+                    command = new LocalDungeonCardSkipCommand { Client110Bridge = true };
                     break;
                 case 71:
                 {
@@ -85,7 +85,7 @@ public static partial class Client110DungeonModule
                     var card = LocalDungeonSettlementPackets.ReadCard(cardBody);
                     command = card.Paid
                         ? new LocalDungeonPaidCardCommand(card.Member, card.CompleteBody)
-                        : new LocalDungeonFreeCardCommand(card.Member, card.Automatic, card.CompleteBody);
+                        : new LocalDungeonFreeCardCommand(card.Member, card.Automatic, card.CompleteBody) { Client110Bridge = true };
                     break;
                 }
                 case 72:
@@ -98,7 +98,7 @@ public static partial class Client110DungeonModule
                     catch (ProtocolException ex)
                     {
                         byte opt = packet.Body.Length >= 2 ? packet.Body[1] : (byte)0;
-                        await SendReplyAsync(context, 72, packet.Sequence, LocalDungeonSettlementPackets.ExitRejected(opt), token);
+                        await SendReplyAsync(context, 72, packet.Sequence, Client110DungeonPackets.ExitRejected110(opt), token);
                         await context.RecordResultAsync("Client110DungeonSettlementRejected",
                             $"op=72; hex={Convert.ToHexString(packet.Body)}; reason={ex.Message}");
                         return new("LocalDungeonSettlementRejected", ex.Message);
@@ -120,7 +120,7 @@ public static partial class Client110DungeonModule
                         }
                         if (returnOutcome.Result == LocalRevivalStatus.Rejected)
                         {
-                            await SendReplyAsync(context, 72, packet.Sequence, LocalDungeonSettlementPackets.ExitRejected(exit.Option), token);
+                            await SendReplyAsync(context, 72, packet.Sequence, Client110DungeonPackets.ExitRejected110(exit.Option), token);
                             return new("LocalDungeonSettlementRejected", returnOutcome.Reason);
                         }
                         await ProjectRevivalAsync(returnOutcome, context, packet.Sequence, 72, token, beforeAssets);
@@ -153,10 +153,11 @@ public static partial class Client110DungeonModule
             or 100003219u // 机械崛起：开战（专属 N2292 结算，避免普通 N34/N35 覆盖）
             or (>= 100003149u and <= 100003165u) // 机械崛起：巴卡尔攻坚战 17 图（PVF 声明 ignore default dungeon clear / disable clear reward）
             or 100003322u or 100003323u or 100003324u or 100003325u // 代号：盖波加 F1~F4（F1~F3 进电梯间不弹普通黑牌翻牌，F4 使用专属 N2362 结算）
+            or Client110AdvancedClearCards.MeisterPhase1DungeonId // 机械七战神 1 阶段（PVF 声明 disable clear reward / reward card 0 / result board 0，由 N2181(0,3)->0x642->C1645 回城切二阶段，严禁弹普通结算刷德利拉）
             or (>= 400001974u and <= 400002065u) // 原版贵族机要 35 张棋盘图（PVF 声明 disable clear reward / direct eplp，严禁走普通 N34/N35/Rechallenge 绕过棋盘）
             or (>= 400002169u and <= 400002177u); // 110CN 噩梦回廊（倒塌的记忆图书馆，专属 N2411 结算界面，严禁下发普通 N34/N35）
 
-    private static bool TryMatchUnsettledRetreat110(SessionSnapshot snapshot, LocalDungeonSettlementExit exit)
+    internal static bool TryMatchUnsettledRetreat110(SessionSnapshot snapshot, LocalDungeonSettlementExit exit)
     {
         var run = snapshot.Get<LocalDungeonState>() ?? LocalDungeonState.Empty;
         bool isNightmareCloister = run.Definition is { Id: >= 400002169u and <= 400002177u };
@@ -337,7 +338,10 @@ public static partial class Client110DungeonModule
         RouteContext context,
         LocalDungeonSettlementState? pendingBeforeCard,
         CancellationToken token,
-        LocalAssetsSnapshot? beforeAssets = null)
+        LocalAssetsSnapshot? beforeAssets = null,
+        IReadOnlyList<Client110DungeonPackets.Client110PartyFreeCardSeat>? partyFreeSeats = null,
+        IReadOnlyList<(byte Slot, ushort RemainingFatigue)>? partyLayoutFatigues = null,
+        IReadOnlyList<Client110DungeonPackets.Client110PartyCardSnapshotSeat>? partyCardSnapshot = null)
     {
         if (packet.Opcode == 1426)
         {
@@ -359,8 +363,12 @@ public static partial class Client110DungeonModule
 
         if (packet.Opcode == 71 && outcome.Result is LocalDungeonSettlementStatus.Rejected or LocalDungeonSettlementStatus.PersistenceFailure)
         {
-            await SendReplyAsync(context, 71, packet.Sequence,
-                LocalDungeonSettlementPackets.PaidCardRejected(outcome.Settlement?.EmptyCardRevealed == true), token);
+            byte[] reject71 = partyCardSnapshot is { Count: > 0 }
+                ? Client110DungeonPackets.PartyCardSnapshotAck71(accepted: false, partyCardSnapshot)
+                : LocalDungeonSettlementPackets.PaidCardRejected(
+                    outcome.Settlement?.EmptyCardRevealed == true,
+                    LocalOperationHopeAdmission.CardMember(outcome.Run));
+            await SendReplyAsync(context, 71, packet.Sequence, reject71, token);
             return new("LocalDungeonSettlement" + outcome.Result, outcome.Reason);
         }
 
@@ -372,7 +380,8 @@ public static partial class Client110DungeonModule
                 || outcome.Settlement?.WeiyangExit == true)
             && outcome.Result is LocalDungeonSettlementStatus.Rejected or LocalDungeonSettlementStatus.PersistenceFailure)
         {
-            await SendReplyAsync(context, 72, packet.Sequence, [0, 4, 0, 0], token);
+            byte rejectedOption = command is LocalDungeonSettlementExitCommand rejectedExit ? rejectedExit.Option : (byte)0;
+            await SendReplyAsync(context, 72, packet.Sequence, Client110DungeonPackets.ExitRejected110(rejectedOption), token);
             return new("LocalDungeonSettlement" + outcome.Result, outcome.Reason);
         }
 
@@ -380,7 +389,10 @@ public static partial class Client110DungeonModule
         {
             // 跨图/撤退竞态导致的迟到结算包（如无永久入场回执的 C46/C69/C70/C72）严禁抛 ProtocolException 暴力踢断玩家 TCP 连接。
             if (packet.Opcode == 72)
-                await SendReplyAsync(context, 72, packet.Sequence, [0, 4, 0, 0], token);
+            {
+                byte rejectedOption = command is LocalDungeonSettlementExitCommand rejectedExit ? rejectedExit.Option : (byte)0;
+                await SendReplyAsync(context, 72, packet.Sequence, Client110DungeonPackets.ExitRejected110(rejectedOption), token);
+            }
             return new("LocalDungeonSettlementRejected", outcome.Reason);
         }
 
@@ -468,33 +480,38 @@ public static partial class Client110DungeonModule
                 }
 
                 var totals = receipt.MonsterExperienceTotals;
-                var clearItems = (receipt.OculusReward?.Reward is { } oculusReward
-                        ? oculusReward.Items.Select(item => new LocalDungeonCardRewardView(item.Template.TemplateId, item.Count))
-                        : receipt.SpecialReward?.Items.Select(item => new LocalDungeonCardRewardView(item.Template.TemplateId, item.Count))
-                            ?? Enumerable.Empty<LocalDungeonCardRewardView>())
-                    .Concat(receipt.CompletionReward?.Items.Select(item => new LocalDungeonCardRewardView(item.Template.TemplateId, item.Count))
-                        ?? Enumerable.Empty<LocalDungeonCardRewardView>())
-                    .ToArray();
-                var freeItems = receipt.FreeCardReward?.Items.IsDefaultOrEmpty == false
-                    ? receipt.FreeCardReward.Items.Select(item => new LocalDungeonCardRewardView(item.Template.TemplateId, item.Count))
-                    : Enumerable.Empty<LocalDungeonCardRewardView>();
-                if (receipt.FreeCardReward?.Artifact is { } artifact)
-                    freeItems = freeItems.Append(new LocalDungeonCardRewardView(artifact.Template.TemplateId, 1));
+                var allFreeCardItems = BuildFreeCardViews(receipt);
+                var namedViews = receipt.NamedExperience is { IsDefaultOrEmpty: false } named
+                    ? named.Select(row => new LocalDungeonNamedExperienceView(row.Code, row.Experience)).ToArray()
+                    : null;
+                byte memberSlot = LocalOperationHopeAdmission.CardMember(outcome.Run);
 
-                byte[] n35 = Client110DungeonPackets.SettlementCardsN35(
-                    totals[0],
-                    totals[1],
-                    totals[2],
-                    totals[3],
-                    receipt.FreeCardReward?.Gold ?? 0,
-                    receipt.PaidCardReward?.Cost ?? 0,
-                    freeItems.Concat(clearItems).ToArray(),
-                    receipt.ClearExperienceAward,
-                    receipt.RankExperienceAward,
-                    receipt.NamedExperience is { IsDefaultOrEmpty: false } named
-                        ? named.Select(row => new LocalDungeonNamedExperienceView(row.Code, row.Experience)).ToArray()
-                        : null,
-                    LocalOperationHopeAdmission.CardMember(outcome.Run));
+                byte[] n35 = partyFreeSeats is { Count: > 1 }
+                    ? Client110DungeonPackets.SettlementCardsMultiSeatN35(
+                        totals[0],
+                        totals[1],
+                        totals[2],
+                        totals[3],
+                        partyFreeSeats,
+                        receipt.PaidCardReward?.Cost ?? 0,
+                        receipt.ClearExperienceAward,
+                        receipt.RankExperienceAward,
+                        namedViews,
+                        memberSlot,
+                        blackDiamondExperience: receipt.BlackDiamondClearExperienceAward)
+                    : Client110DungeonPackets.SettlementCardsN35(
+                        totals[0],
+                        totals[1],
+                        totals[2],
+                        totals[3],
+                        receipt.FreeCardReward?.Gold ?? 0,
+                        receipt.PaidCardReward?.Cost ?? 0,
+                        allFreeCardItems,
+                        receipt.ClearExperienceAward,
+                        receipt.RankExperienceAward,
+                        namedViews,
+                        memberSlot,
+                        blackDiamondExperience: receipt.BlackDiamondClearExperienceAward);
                 await SendNoticeAsync(context, 35, packet.Sequence, n35, token);
 
                 if (receipt.PaidCardReward is { Surprise: true } && outcome.Settlement?.PaidCardRevealed != true)
@@ -517,13 +534,15 @@ public static partial class Client110DungeonModule
                 break;
 
             case LocalDungeonSettlementStatus.Layout:
-                await SendReplyAsync(context, 70, packet.Sequence,
-                    LocalDungeonSettlementPackets.CardLayout(remainingFatigue, LocalOperationHopeAdmission.CardMember(outcome.Run)), token);
+                byte[] layoutBody = partyLayoutFatigues is { Count: > 1 }
+                    ? Client110DungeonPackets.CardLayoutMultiSeat110(partyLayoutFatigues.ToArray())
+                    : LocalDungeonSettlementPackets.CardLayout(remainingFatigue, LocalOperationHopeAdmission.CardMember(outcome.Run));
+                await SendReplyAsync(context, 70, packet.Sequence, layoutBody, token);
                 await SendRechallengeIfPresentAsync(outcome, context, packet.Sequence, token);
                 break;
 
             case LocalDungeonSettlementStatus.FreeCard:
-                await ProjectFreeCardAsync(outcome, context, packet.Sequence, token);
+                await ProjectFreeCardAsync(outcome, context, packet.Sequence, token, partyCardSnapshot);
                 await SendRechallengeIfPresentAsync(outcome, context, packet.Sequence, token);
                 uint announcement = 0;
                 var afterAccount = context.Session.Snapshot.Get<LocalAccountSnapshot>();
@@ -539,12 +558,14 @@ public static partial class Client110DungeonModule
                 break;
 
             case LocalDungeonSettlementStatus.EmptyPaidCard:
-                await SendReplyAsync(context, 71, packet.Sequence,
-                    LocalDungeonSettlementPackets.EmptyPaidCard(outcome.Settlement!.EmptyCardRevealed, LocalOperationHopeAdmission.CardMember(outcome.Run)), token);
+                byte[] emptyPaidBody = partyCardSnapshot is { Count: > 0 }
+                    ? Client110DungeonPackets.PartyCardSnapshotAck71(accepted: true, partyCardSnapshot)
+                    : LocalDungeonSettlementPackets.EmptyPaidCard(outcome.Settlement!.EmptyCardRevealed, LocalOperationHopeAdmission.CardMember(outcome.Run));
+                await SendReplyAsync(context, 71, packet.Sequence, emptyPaidBody, token);
                 break;
 
             case LocalDungeonSettlementStatus.PaidCard:
-                await ProjectPaidCardAsync(outcome, context, packet.Sequence, token);
+                await ProjectPaidCardAsync(outcome, context, packet.Sequence, token, partyCardSnapshot);
                 break;
 
             case LocalDungeonSettlementStatus.ChoicePreview:
@@ -574,11 +595,17 @@ public static partial class Client110DungeonModule
         LocalDungeonSettlementOutcome outcome,
         RouteContext context,
         ushort sequence,
-        CancellationToken token)
+        CancellationToken token,
+        IReadOnlyList<Client110DungeonPackets.Client110PartyCardSnapshotSeat>? partyCardSnapshot = null)
     {
-        byte[] replyBody = outcome.Settlement!.PaidCardRevealed && outcome.Receipt?.PaidCardReward is { } paidAfterFree
-            ? LocalDungeonSettlementPackets.PaidCard(true, BuildPaidRewardViews(paidAfterFree))
-            : LocalDungeonSettlementPackets.FreeCard(outcome.Settlement.PaidCardRevealed, LocalOperationHopeAdmission.CardMember(outcome.Run));
+        byte ownMemberSlot = LocalOperationHopeAdmission.CardMember(outcome.Run);
+        byte[] replyBody = partyCardSnapshot is { Count: > 0 }
+            ? Client110DungeonPackets.PartyCardSnapshotAck71(accepted: true, partyCardSnapshot)
+            : outcome.Settlement!.PaidCardRevealed && outcome.Receipt?.PaidCardReward is { } paidAfterFree
+                ? Client110DungeonPackets.PartyCardSnapshotAck71(
+                    accepted: true,
+                    [new(ownMemberSlot, true, true, BuildPaidRewardViews(paidAfterFree))])
+                : LocalDungeonSettlementPackets.FreeCard(outcome.Settlement.PaidCardRevealed, ownMemberSlot);
         await SendReplyAsync(context, 71, sequence, replyBody, token);
 
         bool bagRefreshed = false;
@@ -663,17 +690,25 @@ public static partial class Client110DungeonModule
         LocalDungeonSettlementOutcome outcome,
         RouteContext context,
         ushort sequence,
-        CancellationToken token)
+        CancellationToken token,
+        IReadOnlyList<Client110DungeonPackets.Client110PartyCardSnapshotSeat>? partyCardSnapshot = null)
     {
         var paidReward = outcome.Receipt?.PaidCardReward ?? throw new ProtocolException("110CN paid-card reply omitted its frozen plan");
         var paidAssets = outcome.Assets ?? throw new ProtocolException("110CN paid-card reply omitted its committed assets");
         if (!LocalDungeonSettlementRules.HasPaidCardClaim(paidAssets, outcome.Run, outcome.Receipt))
             throw new ProtocolException("110CN paid-card reply has no committed entitlement");
 
-        await SendReplyAsync(context, 71, sequence,
-            LocalDungeonSettlementPackets.PaidCard(outcome.Settlement!.EmptyCardRevealed, BuildPaidRewardViews(paidReward)), token);
+        byte ownMemberSlot = LocalOperationHopeAdmission.CardMember(outcome.Run);
+        byte[] paidReplyBody = partyCardSnapshot is { Count: > 0 }
+            ? Client110DungeonPackets.PartyCardSnapshotAck71(accepted: true, partyCardSnapshot)
+            : ownMemberSlot == 0
+                ? LocalDungeonSettlementPackets.PaidCard(outcome.Settlement!.EmptyCardRevealed, BuildPaidRewardViews(paidReward))
+                : Client110DungeonPackets.PartyCardSnapshotAck71(
+                    accepted: true,
+                    [new(ownMemberSlot, outcome.Settlement!.EmptyCardRevealed, true, BuildPaidRewardViews(paidReward))]);
+        await SendReplyAsync(context, 71, sequence, paidReplyBody, token);
 
-        if (paidReward.Cost != 0 || paidReward.Gold != 0 || !paidReward.Items.IsDefaultOrEmpty)
+        if (paidReward.Cost != 0 || paidReward.Gold != 0 || !paidReward.Items.IsDefaultOrEmpty || paidReward.Artifact is not null)
         {
             var paidGrants = paidAssets.Receipts[LocalDungeonSettlementRules.PaidCardKey(outcome.Run)].Grants;
             var grantIds = paidGrants
@@ -690,7 +725,24 @@ public static partial class Client110DungeonModule
         }
     }
 
-    private static LocalDungeonCardRewardView[] BuildPaidRewardViews(LocalDungeonPaidCardRewardPlan reward)
+    internal static LocalDungeonCardRewardView[] BuildFreeCardViews(LocalDungeonSettlementReceiptResult receipt)
+    {
+        var clearItems = (receipt.OculusReward?.Reward is { } oculusReward
+                ? oculusReward.Items.Select(item => new LocalDungeonCardRewardView(item.Template.TemplateId, item.Count))
+                : receipt.SpecialReward?.Items.Select(item => new LocalDungeonCardRewardView(item.Template.TemplateId, item.Count))
+                    ?? Enumerable.Empty<LocalDungeonCardRewardView>())
+            .Concat(receipt.CompletionReward?.Items.Select(item => new LocalDungeonCardRewardView(item.Template.TemplateId, item.Count))
+                ?? Enumerable.Empty<LocalDungeonCardRewardView>())
+            .ToArray();
+        var freeItems = receipt.FreeCardReward?.Items.IsDefaultOrEmpty == false
+            ? receipt.FreeCardReward.Items.Select(item => new LocalDungeonCardRewardView(item.Template.TemplateId, item.Count))
+            : Enumerable.Empty<LocalDungeonCardRewardView>();
+        if (receipt.FreeCardReward?.Artifact is { } artifact)
+            freeItems = freeItems.Append(new LocalDungeonCardRewardView(artifact.Template.TemplateId, 1));
+        return freeItems.Concat(clearItems).ToArray();
+    }
+
+    internal static LocalDungeonCardRewardView[] BuildPaidRewardViews(LocalDungeonPaidCardRewardPlan reward)
         => (reward.Gold == 0 ? Enumerable.Empty<LocalDungeonCardRewardView>() : [new LocalDungeonCardRewardView(0, reward.Gold)])
             .Concat(reward.Items.Select(item => new LocalDungeonCardRewardView(item.Template.TemplateId, item.Count)))
             .Concat(reward.Artifact is { } paidArtifact ? [new LocalDungeonCardRewardView(paidArtifact.Template.TemplateId, 1)] : [])

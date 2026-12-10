@@ -30,4 +30,50 @@ public static class LocalBuffRegistrationPackets
     // N1361 toggles the supplied skill, then reads the same equipment update.
     // Clear0 is idempotent. Send it before any nonzero saved selection.
     public static byte[] Selection(ushort skill,byte[] equipment)=>new PacketWriter(equipment.Length+2).U16(skill).Raw(equipment).Bytes();
+
+    public const ushort OtherUserSwitchInvenListOpcode=1492;
+
+    public static ushort ReadOtherUserSwitchInvenRequest(ReadOnlySpan<byte> body)
+    {
+        if(body.Length<2)throw new ProtocolException("Other user switch-inven request requires at least two bytes");
+        return BinaryPrimitives.ReadUInt16LittleEndian(body);
+    }
+
+    public static byte[] OtherUserSwitchInvenRejected(ushort error=0)=>[0,(byte)error,(byte)(error>>8)];
+
+    /// <summary>
+    /// 110CN ACK1492 (DNF.exe 0x3f8e0f0 -> 0x4304060):
+    /// U8(1) + U16(targetPeerId) + U16(skillId) + U8(itemCount)
+    /// + itemCount * [U8(part) + U8(list) + U16(slot) + Raw188(itemRow)
+    ///   + if (list==1 || (list==3 && isAvatar)): Block(avatarSockets)
+    ///   + if (list==1 || list==50 || (list==3 && isAvatar)): Block(avatarColors)
+    ///   + if (isAvatar): U32(cloneTemplateId)]
+    /// </summary>
+    public static byte[] OtherUserSwitchInvenAccepted(ushort targetPeerId,ushort skillId,
+        IReadOnlyList<Client110OtherBuffSwapEntry> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        if(entries.Count>38)throw new ProtocolException("Other user switch-inven exceeds 38 parts");
+        var w=new PacketWriter(6+entries.Count*224)
+            .U8(1)
+            .U16(targetPeerId)
+            .U16(skillId)
+            .U8((byte)entries.Count);
+        foreach(var entry in entries)
+        {
+            if(entry.ItemRow188.Length!=Client110AssetsPackets.ItemRowBytes)
+                throw new ProtocolException("Other user switch-inven item row must be 188 bytes");
+            w.U8(entry.Part).U8(entry.List).U16(entry.Slot).Raw(entry.ItemRow188);
+            if(entry.List==1||(entry.List==3&&entry.IsAvatar))
+                w.Block(entry.Avatar?.Sockets??[]);
+            if(entry.List==1||entry.List==Client110NoList||(entry.List==3&&entry.IsAvatar))
+                w.Block(entry.Avatar?.Colors??[]);
+            if(entry.IsAvatar)
+                w.U32(entry.Avatar?.Option??0u);
+        }
+        return w.Bytes();
+    }
 }
+
+public sealed record Client110OtherBuffSwapEntry(byte Part,byte List,ushort Slot,byte[] ItemRow188,
+    bool IsAvatar=false,LocalAvatarWireDetail? Avatar=null);

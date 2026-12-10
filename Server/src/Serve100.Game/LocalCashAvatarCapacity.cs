@@ -8,7 +8,8 @@ public sealed record LocalCashAvatarCapacityPlan(LocalCharacter Character,LocalA
 /// <summary>Native avatar expansion is a cash service; extra slots are saved with this character's complete special assets.</summary>
 public static class LocalCashAvatarCapacityRules
 {
-    // Native02BF7600 selects both commodity and display source from floor(extra/8), stages0..44.
+    public const ushort MaximumExpansion=520;
+    // Native02BF7600 selects both commodity and display source from floor(extra/8), stages0..44 (100) / 0..64 (110CN).
     public static ImmutableArray<LocalCashAvatarCapacityStage> Stages {get;}=
     [
         new(102644,2683901,0,8),new(102645,2683902,8,16),new(102646,2683903,16,24),
@@ -25,7 +26,14 @@ public static class LocalCashAvatarCapacityRules
         new(104921,490702653,264,272),new(104922,490702654,272,280),new(104923,490702655,280,288),
         new(104924,490702656,288,296),new(104925,490702657,296,304),new(104926,490702658,304,312),
         new(104927,490702659,312,320),new(104928,490702660,320,328),new(104929,490702661,328,336),
-        new(104930,490702662,336,344),new(104931,490702663,344,352),new(104932,490702664,352,360)
+        new(104930,490702662,336,344),new(104931,490702663,344,352),new(104932,490702664,352,360),
+        new(106473,490712533,360,368),new(106474,490712534,368,376),new(106475,490712535,376,384),
+        new(106476,490712536,384,392),new(106477,490712537,392,400),new(106478,490712538,400,408),
+        new(106479,490712539,408,416),new(106480,490712540,416,424),new(106481,490712541,424,432),
+        new(106482,490712542,432,440),new(106513,490713177,440,448),new(106514,490713178,448,456),
+        new(106515,490713179,456,464),new(106516,490713180,464,472),new(106517,490713181,472,480),
+        new(106518,490713182,480,488),new(106519,490713183,488,496),new(106520,490713184,496,504),
+        new(106521,490713185,504,512),new(106522,490713186,512,520)
     ];
 
     public static ushort Target(uint commodity,uint template)
@@ -37,7 +45,7 @@ public static class LocalCashAvatarCapacityRules
         LocalSpecialAssetsRules.Validate(character.Gameplay.SpecialAssets);
         var stage=Stages.FirstOrDefault(row=>row.Commodity==offer.Commodity && row.TemplateId==offer.TemplateId);
         if(stage is null || offer.TargetAvatarExpansion!=stage.Expansion || character.Gameplay.SpecialAssets.AvatarExpansion!=stage.PreviousExpansion
-            || offer.Count!=1 || offer.Cera is 0 or >int.MaxValue || offer.TargetBagExpansion!=0 || offer.TargetPersonalCargoCapacity!=0
+            || offer.Count!=1 || offer.Cera is 0 or >int.MaxValue || offer.TargetBagExpansion!=0 || offer.TargetPersonalCargoCapacity!=0 || offer.TargetExtendedPersonalCargoCapacity!=0
             || offer.TargetAccountCargoCapacity!=0 || offer.NameTag is not null || offer.RevivalCoins || offer.PetTemplate is not null
             || offer.BonusItems.IsDefault || !offer.BonusItems.IsEmpty || offer.AccountRestriction!=0 || offer.AccountLimit!=0
             || offer.CharacterRestriction!=0 || offer.CharacterDailyLimit!=0)

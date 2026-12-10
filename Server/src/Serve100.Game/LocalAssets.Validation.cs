@@ -149,11 +149,15 @@ public static partial class LocalAssetsRules
             LocalItemRules.Validate(row,next,pending:true);
             if(row.InstanceId==Guid.Empty)
             {
-                bool split=oldItems.Any(old=>old.Template.Kind==LocalItemKind.Stackable && Frozen(old,row) && row.Count<=old.Count);
+                bool split=oldItems.Any(old=>old.Template.Kind==LocalItemKind.Stackable
+                    && (Frozen(old,row)||LocalAssetsRules.IsLegacyMaterialToConsumableMigration(old.Template,row.Template)&&Frozen(old with {Template=row.Template},row))
+                    && row.Count<=old.Count);
                 if(!LocalItemRules.SupportedNew(row)&&!split&&!LocalExpertJobProductRules.SupportedBead(row,expertJobBeads))throw new InvalidDataException("New asset has unsupported special attributes, opaque core or detail");
             }
             else if(!original.TryGetValue(row.InstanceId,out var old)
                 || (!ReferenceEquals(old,row) && !Frozen(old,row)
+                    && !(LocalAssetsRules.IsLegacyMaterialToConsumableMigration(old.Template,row.Template)
+                        && Frozen(old with {Template=row.Template},row))
                     && !(row.Location==3 && old.Location!=3 && old.Attributes.Binding==1 && row.Attributes.Binding==0
                         && old.Raw119.Length==119 && row.Raw119.Length==119
                         && Frozen(old with {Attributes=old.Attributes with {Binding=0},Raw119=old.Raw119.SetItem(13,0)},row))

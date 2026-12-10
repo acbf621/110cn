@@ -331,3 +331,31 @@ test('concurrent sendMailBatch submits crafted equipment and gold-only payloads 
   assert.equal(submitted[0][0].gold, 888);
   assert.ok(craftBatch.every(r => r.status === 'confirmed'));
 });
+
+test('sendCreditBatch chunks large batches into groups of 25 with incremental progress updates', async () => {
+  const store = storage();
+  const manyChars = Array.from({ length: 60 }, (_, i) => ({
+    characterId: i + 1, account: `acc-${i + 1}`, name: `角色${i + 1}`, level: 110, job: 0
+  }));
+  const creditBatch = core.createBatch({
+    kind: 'credit', characters: manyChars, sourceIdentity: 'source-credit', uuid, amount: 1000000
+  });
+  const chunkSizes = [];
+  const progressCounts = [];
+  await core.sendBatch(creditBatch, {
+    storage: store,
+    sendCreditBatch: async requests => {
+      chunkSizes.push(requests.length);
+      return {
+        results: requests.map(r => ({
+          success: true, readBack: true, queued: false, status: 'Granted',
+          requestId: r.requestId, currentCera: 1000000
+        }))
+      };
+    },
+    onProgress: value => progressCounts.push(value.completed)
+  });
+  assert.deepEqual(chunkSizes, [25, 25, 10]);
+  assert.deepEqual(progressCounts, [0, 25, 50, 60]);
+  assert.ok(creditBatch.every(r => r.status === 'confirmed'));
+});

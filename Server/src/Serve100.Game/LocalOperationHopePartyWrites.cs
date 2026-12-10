@@ -8,11 +8,15 @@ public static class LocalOperationHopePartyWrites
     {
         if(command is not (LocalDungeonEnterCommand or LocalDungeonLoadedCommand or LocalDungeonMoveCommand or LocalDungeonDeathCommand
             or LocalDungeonDrainCleanupCommand or LocalDungeonBossConfirmationCommand or LocalDungeonTryConfirmPendingCommand
-            or LocalDungeonPlayResultCommand or LocalDungeonSettlementExitCommand or LocalGuildPartyDungeonReturnCommand)&&!LocalPartyDungeonCoordinator.PersonalEvent(command))
+            or LocalDungeonPlayResultCommand or LocalDungeonSettlementExitCommand or LocalGuildPartyDungeonReturnCommand or LocalCoinRevivalCommand {IsPeerAssist:true})&&!LocalPartyDungeonCoordinator.PersonalEvent(command))
             throw new InvalidDataException("Unrecognized Operation Hope party event");
-        if(roster.Generation==Guid.Empty||roster.Members.Length is <1 or >4||members.IsDefaultOrEmpty
+        int maximum=roster.Settings.Client110UnknownForest&&!members.IsDefaultOrEmpty
+            &&members.All(m=>LocalPartyDungeonEntryRules.MaximumMembers((command is LocalDungeonEnterCommand?m.NextRun:m.BeforeRun).Definition)==6)?6:4;
+        int expectedMembers=command is LocalCoinRevivalCommand {IsPeerAssist:true}?2
+            :LocalPartyDungeonCoordinator.PersonalEvent(command)?1:roster.Members.Length;
+        if(roster.Generation==Guid.Empty||roster.Members.Length<1||roster.Members.Length>maximum||members.IsDefaultOrEmpty
             ||roster.Members.Length==1&&(command is LocalDungeonEnterCommand||!LocalOperationHopeAdmission.IsOrdinaryPartyRun(members[0].BeforeRun))
-            ||members.Length!=(LocalPartyDungeonCoordinator.PersonalEvent(command)?1:roster.Members.Length)
+            ||members.Length!=expectedMembers
             ||members.Select(m=>m.Character.Id).Distinct().Count()!=members.Length)
             throw new InvalidDataException("Operation Hope needs its admitted participants");
         bool entering=command is LocalDungeonEnterCommand;

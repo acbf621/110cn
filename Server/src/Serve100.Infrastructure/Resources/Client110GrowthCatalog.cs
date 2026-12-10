@@ -538,6 +538,8 @@ public sealed partial class Client110GrowthCatalog : ILocalClient110GrowthCatalo
 
     private Client110GrowthItemMeta LoadStackableMeta(uint templateId)
     {
+        if (_equipmentBook.Value.MistGearMaterials.Contains(templateId))
+            return new Client110GrowthItemMeta(templateId, Client110GrowthItemKind.MistGearMaterial);
         if (_resources?.TryResolve("stackable", templateId) is not { } path)
             return new Client110GrowthItemMeta(templateId, Client110GrowthItemKind.None);
         try

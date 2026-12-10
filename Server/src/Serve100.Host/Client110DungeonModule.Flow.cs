@@ -29,11 +29,13 @@ public static partial class Client110DungeonModule
             return true;
 
         // 110CN 普通/英豪/高级/深渊地下城（如 Gate 324/326/327/329/352/353/354 白图英豪、
-        // 均衡仲裁者 100003305、风暴逆鳞 100003295）可能携带英豪难度(5..9)及原生模式标记(Field7/8/15/Flag)。
+        // 均衡仲裁者 100003305、风暴逆鳞 100003295）可能携带英豪难度(5..9)及原生模式标记(Field7/8/15/Flag)；
+        // 艾尔文泪湖 (100003126) 的 Field5 携带选区起始层号 (1/36/61/86, 范围 0..100)。
         // 实际准入仍由 LocalDungeon.cs 严格校验 run.Permissions。
+        ushort maxField5 = request.Dungeon == Client110ElvenmereModule.DungeonId ? (ushort)100 : (ushort)10;
         if (request.Dungeon <= int.MaxValue
             && request.Difficulty <= 9
-            && request.Field5 <= 10
+            && request.Field5 <= maxField5
             && request.Field7 <= 10
             && request.Field8 <= 10
             && request.Field9 is 0 or ushort.MaxValue
@@ -205,6 +207,8 @@ public static partial class Client110DungeonModule
                     break;
                 case 45:
                     await SendReplyAsync(context, 45, packet.Sequence, [0, 4, 0], token);
+                    break;
+                case 37:
                     break;
                 default:
                     throw new ProtocolException("110CN dungeon loading completion rejected: " + outcome.Reason);
@@ -454,8 +458,9 @@ public static partial class Client110DungeonModule
                 await SendNoticeAsync(context, 1774, sequence, LocalDungeonPackets.WisdomPreparedDrop(WisdomHellType(definition)), token);
             else if (definition.Id == LocalDungeonCombatRules.ArbitratorDungeonId)
                 await SendNoticeAsync(context, 1774, sequence, LocalDungeonPackets.WisdomPreparedDrop(ArbitratorHellGrade(outcome.Run.Seed, arbitratorPity)), token);
-            byte[] n29Body = recipientSlot is { } slot and <= 3
-                ? Client110DungeonPackets.RoomStateSharedN29(wireRun, slot, roomExtension.Span)
+            bool unknownForest = wireRun.Dungeon is 100003392u or 100003393u;
+            byte[] n29Body = recipientSlot is { } slot && slot <= (unknownForest ? 5 : 3)
+                ? Client110DungeonPackets.RoomStateSharedN29(wireRun, slot, roomExtension.Span, unknownForest)
                 : Client110DungeonPackets.RoomStateN29(wireRun, roomExtension.Span);
             await SendNoticeAsync(context, 29, sequence, n29Body, token);
         }
@@ -470,20 +475,23 @@ public static partial class Client110DungeonModule
         CancellationToken token,
         byte? recipientSlot = null,
         ReadOnlyMemory<byte> roomExtension = default,
-        bool? createRoomOverride = null)
+        bool? createRoomOverride = null,
+        bool acknowledgeMove = true)
     {
         var selected = outcome.Account.Selected ?? throw new ProtocolException("110CN room transition has no committed character");
         var actor = LocalEntryModule.View(selected);
         var definition = outcome.Run.Definition ?? throw new ProtocolException("110CN room transition has no committed definition");
         var wireRun = BuildRoomWireRun(outcome.Run, createRoomOverride);
 
-        await SendReplyAsync(context, 45, sequence, [1], token);
+        if (acknowledgeMove)
+            await SendReplyAsync(context, 45, sequence, [1], token);
         if (definition.Id == LocalWisdomRules.Dungeon && wireRun.CreateRoom)
             await SendNoticeAsync(context, 1774, sequence, LocalDungeonPackets.WisdomPreparedDrop(WisdomHellType(definition)), token);
         else if (definition.Id == LocalDungeonCombatRules.ArbitratorDungeonId && wireRun.CreateRoom)
             await SendNoticeAsync(context, 1774, sequence, LocalDungeonPackets.WisdomPreparedDrop(ArbitratorHellGrade(outcome.Run.Seed, LocalArbitratorGaugeRules.IsFull(selected.Gameplay))), token);
-        byte[] n29Body = recipientSlot is { } slot and <= 3
-            ? Client110DungeonPackets.RoomStateSharedN29(wireRun, slot, roomExtension.Span)
+        bool unknownForest = wireRun.Dungeon is 100003392u or 100003393u;
+        byte[] n29Body = recipientSlot is { } slot && slot <= (unknownForest ? 5 : 3)
+            ? Client110DungeonPackets.RoomStateSharedN29(wireRun, slot, roomExtension.Span, unknownForest)
             : Client110DungeonPackets.RoomStateN29(wireRun, roomExtension.Span);
         await SendNoticeAsync(context, 29, sequence, n29Body, token);
         await SendNoticeAsync(context, 36, sequence, Client110EntryPackets.Fatigue(actor), token);

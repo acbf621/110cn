@@ -25,6 +25,7 @@ public sealed record LocalCashOffer(uint Commodity,uint TemplateId,uint Count,ui
     public System.Collections.Immutable.ImmutableArray<LocalItemTemplate> RequiredCouponTemplates { get; init; }=[];
     public ushort TargetBagExpansion { get; init; }
     public ushort TargetPersonalCargoCapacity { get; init; }
+    public ushort TargetExtendedPersonalCargoCapacity { get; init; }
     public ushort TargetAccountCargoCapacity { get; init; }
     public ushort TargetAvatarExpansion { get; init; }
     public LocalCashNameTagOffer? NameTag { get; init; }

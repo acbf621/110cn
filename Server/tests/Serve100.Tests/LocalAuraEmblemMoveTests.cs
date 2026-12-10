@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
 using Serve100.Game;
+using Serve100.Host;
 using Serve100.Protocol;
 using Serve100.Infrastructure.Resources;
 
@@ -14,6 +15,7 @@ internal static partial class LocalAuraEmblemMoveTests
         yield return("Aura233 native1647 six I32 values and independent ACK boundaries",Packets);
         yield return("Aura233 consumes material aura and coupon while preserving destination identity and rejecting invalid transfers",Rules);
         yield return("Aura233 freezes the complete ticket metadata and excludes other actions",Resources);
+        yield return("110CN Aura transfer C1647 (32B zero-padded + 490713676), C2055 ACK unlock and C783/C1718 silent bridge routes",Client110AuraAndBridgeAux);
     }
     public static IEnumerable<(string,Func<Task>)> FullCases()
     {yield return("Actual PVF aura233 ticket and Golden2021 box auras transfer complete owned detail",ActualResources);}
@@ -27,7 +29,62 @@ internal static partial class LocalAuraEmblemMoveTests
         Check.Bytes([1],LocalAuraEmblemMovePackets.Accepted());Check.Bytes([0,1,0],LocalAuraEmblemMovePackets.Rejected());
         foreach(int length in new[]{0,23,25,40})Check.Throws<ProtocolException>(()=>LocalAuraEmblemMovePackets.Read(new byte[length]));
         raw[0]=255;raw[1]=255;Check.Throws<ProtocolException>(()=>LocalAuraEmblemMovePackets.Read(raw));
+        // Live 110CN C1647 wire body (24B + 8B TweakedAnubis zero pad = 32B)
+        var live110=Convert.FromHexString("490000004CB23F1D4100000010C8EF173F000000DEC7EF170000000000000000");
+        var dto110=LocalAuraEmblemMovePackets.Read110(live110);
+        Check.Equal((ushort)73,dto110.CouponSlot);Check.Equal(490713676u,dto110.CouponReference);
+        Check.Equal((ushort)65,dto110.SourceSlot);Check.Equal(401590288u,dto110.SourceReference);
+        Check.Equal((ushort)63,dto110.DestinationSlot);Check.Equal(401590238u,dto110.DestinationReference);
         return Task.CompletedTask;
+    }
+    private static async Task Client110AuraAndBridgeAux()
+    {
+        // 1) 110CN scene supports PVF-validated alternate [emblem move] ticket 490713676 while 100-cap stays locked to 490709660
+        var(account,assets,catalog,_)=Seed();
+        var ticket110=new LocalItemTemplate(490713676u,LocalItemKind.Stackable,65,120,ushort.MaxValue,1000,0,1,ushort.MaxValue,Hash)
+            {PvfGiftItem=true,ResourceExpiration=2000000000};
+        var catalog110=new Catalog110(catalog,new(ticket110,["village","seria room"]));
+        assets=LocalAssetsRules.PlanGrant(account,assets with {Items=[]},LocalGiftBoxRules.Grant(ticket110,1,DateTimeOffset.UtcNow));
+        assets=LocalItemRules.WithItems(assets,LocalItemRules.All(assets).Select(x=>x with {InstanceId=Guid.NewGuid()}));
+        var req100=new LocalAuraEmblemMoveCommand(1,assets.Items.Single().Slot,490713676u,2,401590288u,3,401590238u,Client110Bridge:false);
+        var req110=req100 with {Client110Bridge=true};
+        long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var towns=new LocalDamageFontTests.Towns();
+        Check.Throws<InvalidDataException>(()=>LocalAuraEmblemMoveRules.Plan(account,assets,req100,catalog110,towns,now,townScene:null));
+        var plan110=LocalAuraEmblemMoveRules.Plan(account,assets,req110,catalog110,towns,now,townScene:null);
+        LocalAuraEmblemMoveRules.ValidatePlan(account,assets,plan110);
+        Check.Equal(0,plan110.Assets.Items.Length);
+        Check.Equal(1,plan110.Character.Gameplay.SpecialAssets.Items.Length);
+
+        // 2) C2055 (event 0xa64) returns exact 9B ACK2055([1], U32(op), U32(missionIndex)); C783/C1718 observed silently
+        var routes=Client110BridgeModule.Routes().ToDictionary(k=>k.Key.Opcode,v=>v.Value);
+        await using var session=new GameSession(8,new FoundationExecutor());
+        var sent=new List<WirePacket>();
+        var ctx=new RouteContext(session,(raw,_)=>{
+            sent.Add(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        },(_,_)=>ValueTask.CompletedTask){Client110Bridge=true};
+        byte[] c2055Live=Convert.FromHexString("00002F00FB79A8526972C1540001000000050000000100000000000000000000");
+        var res2055=await routes[2055].HandleAsync(new(TransportKind.Game,PacketDirection.ClientToServer,1,2055,11,false,c2055Live,[]),ctx,default);
+        Check.Equal("Client110ReturnChnMissionAcknowledged",res2055.Outcome);
+        var ack2055=sent.Single();
+        Check.Equal((byte)1,ack2055.Class);Check.Equal((ushort)2055,ack2055.Opcode);Check.Equal((ushort)11,ack2055.Sequence);
+        Check.Equal(9,ack2055.Body.Length);
+        Check.Equal((byte)1,ack2055.Body[0]);
+        Check.Equal(1u,BinaryPrimitives.ReadUInt32LittleEndian(ack2055.Body.AsSpan(1,4)));
+        Check.Equal(5u,BinaryPrimitives.ReadUInt32LittleEndian(ack2055.Body.AsSpan(5,4)));
+
+        sent.Clear();
+        Check.Equal("Client110AuxiliaryObserved",(await routes[783].HandleAsync(new(TransportKind.Game,PacketDirection.ClientToServer,1,783,12,false,new byte[8],[]),ctx,default)).Outcome);
+        Check.Equal("Client110AuxiliaryObserved",(await routes[1718].HandleAsync(new(TransportKind.Game,PacketDirection.ClientToServer,1,1718,13,false,new byte[16],[]),ctx,default)).Outcome);
+        Check.Equal(0,sent.Count);
+    }
+    private sealed class Catalog110(Catalog inner,LocalAuraEmblemMoveDefinition alt):ILocalAuraEmblemMoveCatalog
+    {
+        public LocalAuraEmblemMoveDefinition? Source=>inner.Source;
+        public LocalAuraEmblemMoveDefinition? SourceFor(uint templateId)=>templateId==alt.Template.TemplateId?alt:((ILocalAuraEmblemMoveCatalog)inner).SourceFor(templateId);
+        public LocalSpecialTemplate? Aura(uint id)=>inner.Aura(id);
+        public int EmblemColor(uint id)=>inner.EmblemColor(id);
     }
     internal sealed class Catalog:ILocalAuraEmblemMoveCatalog
     {

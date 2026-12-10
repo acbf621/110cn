@@ -31,14 +31,27 @@ public static class LocalFatigueItemModule
             return false;
         if(snapshot.Get<LocalChannelState>() is not {Ready:true})return false;
         long today=LocalProgressionRules.DayKey(now);
-        if(character.Gameplay.Progression.FatigueDay<=0||character.Gameplay.Progression.FatigueDay>=today)
+        ushort expectedLimit=LocalPremiumRules.EffectiveFatigueLimit(account.Premium,now);
+        bool dayChanged=character.Gameplay.Progression.FatigueDay>0&&character.Gameplay.Progression.FatigueDay<today;
+        bool limitChanged=character.Gameplay.Progression.FatigueLimit!=expectedLimit;
+        if(!dayChanged&&!limitChanged)
             return true;
+        bool blackDiamondExpired=character.Gameplay.Progression.FatigueLimit>LocalPremiumRules.BaseFatigueLimit
+            &&expectedLimit==LocalPremiumRules.BaseFatigueLimit;
         try
         {
             var refreshed=await HeartbeatAsync(context,character.Id,token);
             await ProjectRefreshAsync(refreshed,context,0,token);
+            if(blackDiamondExpired&&context.Client110Bridge)
+            {
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,
+                    66,0,LocalPremiumPackets.Status(LocalPremiumRules.BlackDiamond,0)),token);
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,
+                    Client110MallGiftPackets.VipServiceNoticeOpcode,0,Client110MallGiftPackets.VipServiceNoticeN487(0)),token);
+            }
+            var updated=refreshed.State.Selected?.Gameplay.Progression;
             return refreshed.RefreshedFatigueAssets is not null
-                || (refreshed.State.Selected?.Gameplay.Progression.FatigueDay??0)>=today;
+                || (updated is not null && updated.FatigueDay>=today && updated.FatigueLimit==expectedLimit);
         }
         catch(ProtocolException) { return false; }
         catch(InvalidOperationException) { return false; }
@@ -69,7 +82,9 @@ public static class LocalFatigueItemModule
                 if(outcome.Account.Selected is not {} character||outcome.Assets is not {} assets)
                     throw new ProtocolException("Fatigue item omitted its committed character or inventory");
                 LocalAssetsRules.Validate(assets,outcome.Account);
-                bodies.Add((0,36,LocalEntryPackets.Fatigue(LocalEntryModule.View(character))));
+                bodies.Add((0,36,context.Client110Bridge
+                    ?Client110EntryPackets.Fatigue(LocalEntryModule.View(character))
+                    :LocalEntryPackets.Fatigue(LocalEntryModule.View(character))));
                 bodies.Add((0,14,LocalAssetsModule.ConsumableSlotPacket(assets,use.Slot)));
             }
             // A successful ACK consumes the old native source; send authoritative

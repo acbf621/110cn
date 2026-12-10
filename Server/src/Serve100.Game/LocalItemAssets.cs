@@ -237,7 +237,7 @@ public static class LocalItemRules
     {
         0=>!item.Template.GuardianGem&&(LocalSharedMaterialRules.IsShared(item)?item.Template.Kind==LocalItemKind.Stackable:LocalItemQuickSlots.InventorySlot(item.Template,item.Slot)),
         2=>item.Slot<assets.PersonalCargoCapacity,
-        ExtendedPersonalCargoLocation=>item.Slot<ExtendedPersonalCargoCapacity,
+        ExtendedPersonalCargoLocation=>item.Slot<assets.ExtendedPersonalCargoCapacity,
         12=>item.Slot<assets.AccountCargoCapacity,
         3=>WearSlot(item),
         LocalMedalInventory.Location=>LocalMedalInventory.Slot(item.Template,item.Slot),
@@ -380,7 +380,7 @@ public static class LocalItemRules
         if(!(a.UniqueAvatarGauge==b.UniqueAvatarGauge && a.Gold==b.Gold && a.AccountCargoGold==b.AccountCargoGold && a.Coin==b.Coin && a.Cera==b.Cera && a.Mileage==b.Mileage && a.Summer2021==b.Summer2021 && LocalBackgroundRules.Same(a.Backgrounds,b.Backgrounds)
         && SameCashPurchases(a,b) && LocalEpicBookRules.Same(a,b) && LocalOculusGuideBindingRules.Same(a,b) && a.Premium==b.Premium && a.TreasureGauge==b.TreasureGauge && a.RentalPoints==b.RentalPoints
         && LocalFateExchangeRules.Same(a.Exchange,b.Exchange) && a.PendingExchange==b.PendingExchange
-        && a.AccountRevision==b.AccountRevision && a.PersonalCargoCapacity==b.PersonalCargoCapacity && a.AccountCargoCapacity==b.AccountCargoCapacity
+        && a.AccountRevision==b.AccountRevision && a.PersonalCargoCapacity==b.PersonalCargoCapacity && a.ExtendedPersonalCargoCapacity==b.ExtendedPersonalCargoCapacity && a.AccountCargoCapacity==b.AccountCargoCapacity
         && a.BagExpansion==b.BagExpansion
         && (ReferenceEquals(a.Receipts,b.Receipts) || a.Receipts.Count==b.Receipts.Count && a.Receipts.All(p=>b.Receipts.TryGetValue(p.Key,out var r)&&SameReceipt(p.Value,r)))
         ))return false;
@@ -503,6 +503,8 @@ public static class LocalItemRules
         && row.Raw119.Length==119 && row.Raw119[10]==row.Attributes.Reinforcement
         && OrdinaryNew(row with {Attributes=row.Attributes with {Reinforcement=0},Raw119=row.Raw119.SetItem(10,0)});
     public static bool OrdinaryNew(LocalItemAsset row)=>LocalItemTradeRules.InitialOrAbsent(row)&&OrdinaryCore(row);
+    // Allows legitimately traded items (e.g. TradeState.Completed >= 1, account-bound after first trade) to be opened/consumed.
+    public static bool OrdinaryUsable(LocalItemAsset row)=>LocalItemTradeRules.IsValidState(row)&&OrdinaryCore(row);
     internal static bool OrdinaryCore(LocalItemAsset row)=>!LocalWeiyangAssetRules.IsWeiyang(row.Template)
         && row.Template.Weiyang is null && row.Attributes.WeiyangOdd is null && row.Attributes.WeiyangCompass is null
         && !row.Attributes.Inherited && !row.Attributes.InitialAmplification && row.Attributes.MagicSeal is null && row.Attributes.Mythology is null

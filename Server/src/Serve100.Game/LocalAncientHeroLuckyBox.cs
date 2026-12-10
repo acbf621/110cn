@@ -108,7 +108,7 @@ public static class LocalAncientHeroLuckyBoxRules
         if(before.TreasureGauge>definition.TreasureGaugeMaximum)throw new InvalidDataException("Lucky-box account gauge exceeds the PVF maximum");
         var source=LocalItemRules.All(before).SingleOrDefault(x=>x.Location==0&&x.Slot==request.SourceSlot)
             ??throw new InvalidDataException("Lucky-box source is absent");
-        if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||!LocalItemRules.OrdinaryNew(source)
+        if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||!LocalItemRules.OrdinaryUsable(source)
             ||source.Count<(request.Mode==0?1u:10u)||source.Attributes.Locked||!LocalItemRules.Position(source,before)
             ||!LocalItemQuickSlots.OpenInventory(source,before)||LocalFixedExpirationPolicy.IsExpired(source,now.ToUnixTimeSeconds())
             ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(definition.Source) is {} end&&end<=now.ToUnixTimeSeconds()

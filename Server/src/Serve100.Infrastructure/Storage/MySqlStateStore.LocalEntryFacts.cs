@@ -218,6 +218,7 @@ internal sealed partial class MySqlStateStore
             {
                 LocalPremiumRules.Conqueror => state with { ConquerorExpiresAt = rows.GetInt64(1) },
                 LocalPremiumRules.SkillMaster => state with { SkillMasterExpiresAt = rows.GetInt64(1) },
+                LocalPremiumRules.BlackDiamond => state with { BlackDiamondExpiresAt = rows.GetInt64(1) },
                 LocalPremiumRules.Crystal => state with { CrystalExpiresAt = rows.GetInt64(1) },
                 LocalPremiumRules.Growth => state with { GrowthExpiresAt = rows.GetInt64(1) },
                 _ => throw new InvalidDataException("Unimplemented saved account premium type")

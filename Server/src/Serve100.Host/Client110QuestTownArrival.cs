@@ -33,7 +33,7 @@ internal static class Client110QuestTownArrival
     }
     internal static void RecordTriggered(RouteContext context,LocalAccountSnapshot account,LocalQuestDefinition? quest,uint remaining)
     {
-        if(remaining!=0||account.Selected is not {} character||character.Gameplay.Quests.Active.Count>20||quest is null
+        if(remaining!=0||account.Selected is not {} character||character.Gameplay.Quests.Active.Count>LocalQuestsRules.MaximumActiveWithGrowthGuide||quest is null
             ||!character.Gameplay.Quests.Active.TryGetValue(quest.Id,out var active)
             ||!LocalQuestTownRange.HasArrival(active,quest))return;
         var delivery=For(context,account);

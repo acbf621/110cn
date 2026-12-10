@@ -91,7 +91,11 @@ public static class LocalCharacterInfoModule
                 ]
                 :[frame];
         }
-        if(!Guard())return new(operation+"Stale");
+        if(!Guard())
+        {
+            if(directory!=null&&Current(requester))return await Unavailable("目标角色状态已变更，请重试。");
+            return new(operation+"Stale");
+        }
         if(context.SendCompletedAsync is {} send)
         {
             try
@@ -99,11 +103,19 @@ public static class LocalCharacterInfoModule
                 for(int i=0;i<frames.Length;i++)
                     await send(frames[i],Guard,token);
             }
-            catch(LocalPlayerProjectionStaleException){return new(operation+"Stale");}
+            catch(LocalPlayerProjectionStaleException)
+            {
+                if(directory!=null&&Current(requester))return await Unavailable("目标角色状态已变更，请重试。");
+                return new(operation+"Stale");
+            }
         }
         else if(context.TrySendBatch is {} enqueue)
         {
-            if(!enqueue(frames,Guard))return new(operation+"Unavailable","Transport did not accept the projection");
+            if(!enqueue(frames,Guard))
+            {
+                if(directory!=null&&Current(requester))return await Unavailable("目标角色状态已变更，请重试。");
+                return new(operation+"Unavailable","Transport did not accept the projection");
+            }
         }
         else
         {

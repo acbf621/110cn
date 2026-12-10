@@ -13,7 +13,7 @@ namespace Serve100.Tests;
 /// F3: 弓箭手 [archer] 技能文本不再误污染全职业 ArcherPermitted，且 SameBoxSourceTemplate 双向兼容旧存量；
 /// F4: 商城折扣券购车 LocalCashCartRules.Plan 透传 CouponTemplate 至 3 参 ResolveCash；
 /// F5: 110CN [dont use assult] 背景/神话转换券解析与全仓 LocalFixedExpirationPolicy 固定过期收口；
-/// F6: 公网默认写超时 SendWriteTimeoutMilliseconds 放宽至 15000ms。
+/// F6: 公网默认写超时 SendWriteTimeoutMilliseconds 放宽至 30000ms。
 /// </summary>
 internal static class Client110CloudAuditBatch5Tests
 {
@@ -33,7 +33,7 @@ internal static class Client110CloudAuditBatch5Tests
             CashCartCouponForwardingAsync);
         yield return ("F5: 110CN [dont use assult] place policy and LocalFixedExpirationPolicy guard across skin/mail/auction",
             DontUseAssultAndFixedExpirationAsync);
-        yield return ("F6: Default ServerOptions.SendWriteTimeoutMilliseconds is 15000ms and validates cleanly",
+        yield return ("F6: Default ServerOptions.SendWriteTimeoutMilliseconds is 30000ms and validates cleanly",
             DefaultSendWriteTimeoutAsync);
         yield return ("F7: Plan B DisableAllItemExpirations suppresses all non-rental expiries (relative/daily/weekly/special) and extends wire timestamps to 2037-12-31 while preserving RentalWeapon and 100-cap defaults",
             PlanBDisableAllExpirationsAsync);
@@ -279,7 +279,7 @@ internal static class Client110CloudAuditBatch5Tests
     private static Task DefaultSendWriteTimeoutAsync()
     {
         var options = new ServerOptions();
-        Check.Equal(15000, options.SendWriteTimeoutMilliseconds);
+        Check.Equal(30000, options.SendWriteTimeoutMilliseconds);
         options.Validate();
         return Task.CompletedTask;
     }

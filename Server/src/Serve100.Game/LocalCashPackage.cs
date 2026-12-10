@@ -17,7 +17,7 @@ public static class LocalCashPackageRules
         LocalGiftBoxRules.CheckSource(source,character,seconds,allowArcher:offer.Template.ArcherPermitted);
         if(!source.Template.CashPackage || !LocalItemRules.SameBoxSourceTemplate(source.Template,offer.Template)
             || source.Template.ResourceExpiration is not null && !LocalFixedExpirationPolicy.DisableFixedExpirations && source.Attributes.ExpiresAt is null
-            || !LocalItemRules.OrdinaryNew(source)
+            || !LocalItemRules.OrdinaryUsable(source)
             || offer.Contents.IsDefaultOrEmpty || offer.Contents.Length>255)
             throw new InvalidDataException("Cash package source, expiry or buyer is unavailable");
         var grants=offer.Contents.Select(content=>

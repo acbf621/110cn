@@ -65,8 +65,12 @@ public static class LocalTownRules
     public static bool CanMove(LocalAccountSnapshot state) => state.Selected != null && state.Phase == LocalEntryPhase.TownReady;
     public static bool ValidMotion(LocalMotionCommand motion) => motion.GridDirection is >= 1 and <= 9
         && (motion.VisualState == 6 || motion.StateParameter == 0);
-    public static bool ValidChangeFields(LocalTownChangeCommand command) => command.Town <= byte.MaxValue
-        && command.PreviousTown <= byte.MaxValue && command.X <= short.MaxValue && command.Y <= short.MaxValue
+    public static bool ValidChangeFields(LocalTownChangeCommand command) =>
+        (command.Town <= byte.MaxValue
+            || command.Town == ushort.MaxValue && command.Area == byte.MaxValue
+                && command.TransitionKind == 0 && command.TargetNpcId == 0 && !command.NativeNpc)
+        && (command.PreviousTown <= byte.MaxValue || command.PreviousTown == uint.MaxValue)
+        && command.X <= short.MaxValue && command.Y <= short.MaxValue
         && command.Direction <= 7 && command.TransitionKind is 0 or 5 or 6
         && (command.TargetNpcId==0 && !command.NativeNpc || command.TransitionKind==0);
     public static bool SameArea(LocalTownPoint left, LocalTownPoint right) => left.Town == right.Town && left.Area == right.Area;

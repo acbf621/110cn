@@ -21,25 +21,47 @@ public static class LocalDungeonCinematicDestroy
             &&code==420&&type==0&&blocks;
     // Movie400000065 still sends DESTROY reason 7 when an aura has hit Qiongqi.
     // The native report then carries the player's owner and one damage row.
+    // Under 110CN (relaxedClient110=true), Lv110 skills/auras (e.g. Indra's Thunder Cloud) can kill Lv95 Qiongqi
+    // outright before movie400000065's DESTROY fires, emitting reason 0 (or 5/6/7) with >=0 damage rows or owner=FFFF.
     private static bool WeiyangPlayerDestroy(LocalDungeonDeathCommand report,ushort player,uint dungeon,byte maze,
-        byte x,byte y,uint map,LocalDungeonCinematicDestroyRule rule,LocalDungeonMonster monster)
+        byte x,byte y,uint map,LocalDungeonCinematicDestroyRule rule,LocalDungeonMonster monster,bool relaxedClient110=false)
     {
         if(dungeon!=400000186||maze!=0||x!=6||y!=1||map!=400000708
             ||rule is not {Index:0,Movie:400000065,TriggerIndex:null}
             ||monster is not {Code:407000676,Level:95,Type:3,BlocksRoom:true,Dummy:false,AiScriptIndex:null}
-            ||player is 0 or ushort.MaxValue||report.GmAuthorized||report.ReportedOwnerKey!=player
-            ||!LocalDungeonCombatRules.BodyMatches(report)||report.CompleteBody.Length!=88)return false;
+            ||report.GmAuthorized||!LocalDungeonCombatRules.BodyMatches(report))return false;
         var body=report.CompleteBody.AsSpan();
-        return body[82]==7&&BinaryPrimitives.ReadUInt16LittleEndian(body[31..])==0x0111
-            &&BinaryPrimitives.ReadUInt16LittleEndian(body[33..])==player
-            &&BinaryPrimitives.ReadUInt64LittleEndian(body[35..])>0&&BinaryPrimitives.ReadUInt16LittleEndian(body[43..])>0;
+        if(!relaxedClient110)
+        {
+            if(player is 0 or ushort.MaxValue||report.ReportedOwnerKey!=player||body.Length!=88)return false;
+            return body[82]==7&&BinaryPrimitives.ReadUInt16LittleEndian(body[31..])==0x0111
+                &&BinaryPrimitives.ReadUInt16LittleEndian(body[33..])==player
+                &&BinaryPrimitives.ReadUInt64LittleEndian(body[35..])>0&&BinaryPrimitives.ReadUInt16LittleEndian(body[43..])>0;
+        }
+        int count=body[30];
+        if(body.Length!=74+14*count)return false;
+        byte reason=body[68+14*count];
+        if(reason is not (0 or 5 or 6 or 7))return false;
+        if(report.ReportedOwnerKey==ushort.MaxValue)return count==0;
+        if(player is 0 or ushort.MaxValue||report.ReportedOwnerKey!=player)return false;
+        if(count==0)return true;
+        for(int i=0;i<count;i++)
+        {
+            int row=31+14*i;
+            if(BinaryPrimitives.ReadUInt16LittleEndian(body[(row+2)..])==player
+                &&BinaryPrimitives.ReadUInt64LittleEndian(body[(row+4)..])>0
+                &&BinaryPrimitives.ReadUInt16LittleEndian(body[(row+12)..])>0)
+                return true;
+        }
+        return false;
     }
     public static bool Matches(LocalDungeonDeathCommand report,LocalDungeonDefinition definition,LocalDungeonRoom room,int index,ushort player=0)
         =>Rule(room,index) is {} rule&&(Matches(report)||definition.QuestConnections.SetEquals([3232])
             &&index>=0&&index<room.Monsters.Length&&RuelSource(definition.Id,definition.MazeIndex,room.X,room.Y,room.MapId,
                 rule,room.Monsters[index].Code,room.Monsters[index].Type,room.Monsters[index].BlocksRoom)&&MatchesReason(report,0)
             ||definition.QuestConnections.SetEquals([8720])&&index==0&&room.Monsters.Length==1
-            &&WeiyangPlayerDestroy(report,player,definition.Id,definition.MazeIndex,room.X,room.Y,room.MapId,rule,room.Monsters[0]));
+            &&WeiyangPlayerDestroy(report,player,definition.Id,definition.MazeIndex,room.X,room.Y,room.MapId,rule,room.Monsters[0],
+                relaxedClient110:definition.Client110RelaxedStory));
     public static LocalDungeonCinematicDestroyRule? Rule(LocalDungeonRoom room,int index)
         =>room.CinematicDestroys.SingleOrDefault(r=>r.Index==index);
     public static void ValidateQuest(LocalQuestDefinition quest,ushort id,string hash,uint dungeon)
@@ -83,7 +105,11 @@ public static class LocalDungeonCinematicDestroy
                 throw new InvalidDataException("Cinematic trigger boss has not durably died");
             actors=[dependency];
         }
-        return new(quest.Id,quest.Hash,actors){Cinematic=rule};
+        bool client110WeiyangKill=definition.Client110RelaxedStory&&definition.Id==400000186&&room.MapId==400000708
+            &&!Matches(report)
+            &&!(index==0&&room.Monsters.Length==1
+                &&WeiyangPlayerDestroy(report,character.Id,definition.Id,definition.MazeIndex,room.X,room.Y,room.MapId,rule,room.Monsters[0],relaxedClient110:false));
+        return new(quest.Id,quest.Hash,actors){Cinematic=rule,Client110WeiyangKill=client110WeiyangKill};
     }
     public static void ValidateCommitted(LocalDungeonDeathReceiptInput input,LocalDungeonDeathReceiptResult result,LocalRewardReceipt receipt,
         Func<ushort,(LocalDungeonDeathReceiptInput Input,LocalDungeonDeathReceiptResult Result,LocalRewardReceipt Receipt)> readDependency)
@@ -98,7 +124,8 @@ public static class LocalDungeonCinematicDestroy
             ||input.AiScriptIndex is not null||!(Matches(report)||proof.QuestId==3232
                 &&RuelSource(input.Dungeon,input.MazeIndex,input.RoomX,input.RoomY,input.MapId,rule,input.Code,input.Type,input.BlocksRoom)
                 &&MatchesReason(report,0)||proof.QuestId==8720&&WeiyangPlayerDestroy(report,input.Character,input.Dungeon,input.MazeIndex,
-                    input.RoomX,input.RoomY,input.MapId,rule,new(input.Code,input.Level,input.Type,input.BlocksRoom){Dummy=input.Dummy,AiScriptIndex=input.AiScriptIndex}))
+                    input.RoomX,input.RoomY,input.MapId,rule,new(input.Code,input.Level,input.Type,input.BlocksRoom){Dummy=input.Dummy,AiScriptIndex=input.AiScriptIndex},
+                    relaxedClient110:proof.Client110WeiyangKill))
             ||rule.Movie==0||rule.Hash.Length!=64||!rule.Hash.All(Uri.IsHexDigit)
             ||proof.QuestId==0||proof.QuestHash.Length!=64||!proof.QuestHash.All(Uri.IsHexDigit)
             ||input.Actor<402+rule.Index||input.CleanupBossActor!=0||input.CompanionActor!=0

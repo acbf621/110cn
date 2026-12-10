@@ -60,6 +60,11 @@ internal static class SevenBuffServiceTests
         Check.Equal((byte)1,plan.Character.Gameplay.CharacterServices.Slot3);Check.True(ReferenceEquals(f.Assets,plan.Assets));
         Check.Equal(f.Account.Selected!.Stats,plan.Character.Stats);
         Check.Equal((byte)1,LocalSevenBuffRules.Plan(f.Account,f.Assets,run with {Phase=LocalDungeonPhase.Ready},now).Character.Gameplay.CharacterServices.Slot3);
+        // ch69 Weiyang special-lobby solo run keeps Account.Phase=Selected with non-null WeiyangEntry and must allow C897 seven-buff.
+        var weiyangSoloAccount=f.Account with {Phase=LocalEntryPhase.Selected};
+        var weiyangSoloRun=run with {WeiyangEntry=new LocalWeiyangRunEntry(null!,null!,0,now,"weiyang-solo"){ChannelEntrance=new LocalTownPoint(126,2,500,300,0)}};
+        Check.Equal((byte)1,LocalSevenBuffRules.Plan(weiyangSoloAccount,f.Assets,weiyangSoloRun,now).Character.Gameplay.CharacterServices.Slot3);
+        Check.Throws<InvalidDataException>(()=>LocalSevenBuffRules.Plan(weiyangSoloAccount,f.Assets,run,now));
         foreach(var bad in new[]{run with {Phase=LocalDungeonPhase.Selecting},run with {RunId=Guid.Empty},run with {Epoch=run.Epoch+1},run with {DungeonCleared=true}})
             Check.Throws<InvalidDataException>(()=>LocalSevenBuffRules.Plan(f.Account,f.Assets,bad,now));
         Check.Throws<InvalidDataException>(()=>LocalSevenBuffRules.Plan(f.Account,f.Assets,run,now.AddDays(7)));

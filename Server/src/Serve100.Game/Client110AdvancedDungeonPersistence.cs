@@ -280,7 +280,59 @@ public sealed record Client110NoblessePersistedState
 }
 
 /// <summary>
-/// 110CN 高级地下城周次数、贵族机要原版棋盘持久化及同账号副角色资产/发邮存储接口。
+/// 艾尔文泪湖（Elvenmere, Gate 163 / Dungeon 100003126）账号级持久化进度：
+/// - 每周进度（WeekKey、StartFloor、WeeklyClearFloor、WeeklyRewards[100]）按国服周四 06:00 (UTC+8) 自动重置；
+/// - 赛季奖励位图（SeasonRewards[100]，5~100 层共 20 档）跨周永久保留。
+/// </summary>
+public sealed record Client110ElvenmerePersistedState
+{
+    private static readonly ImmutableArray<byte> ZeroBitmap = ImmutableArray.Create(new byte[100]);
+
+    public static Client110ElvenmerePersistedState Empty { get; } = new();
+
+    public int WeekKey { get; init; }
+    public byte StartFloor { get; init; }
+    public byte WeeklyClearFloor { get; init; }
+    public ImmutableArray<byte> WeeklyRewards { get; init; } = [];
+    public ImmutableArray<byte> SeasonRewards { get; init; } = [];
+
+    public Client110ElvenmerePersistedState NormalizeForWeek(int currentWeekKey)
+    {
+        var season = NormalizeBitmap(SeasonRewards);
+        if (WeekKey != currentWeekKey)
+        {
+            return new Client110ElvenmerePersistedState
+            {
+                WeekKey = currentWeekKey,
+                StartFloor = 0,
+                WeeklyClearFloor = 0,
+                WeeklyRewards = ZeroBitmap,
+                SeasonRewards = season
+            };
+        }
+
+        return this with
+        {
+            StartFloor = Math.Min(StartFloor, (byte)100),
+            WeeklyClearFloor = Math.Min(WeeklyClearFloor, (byte)100),
+            WeeklyRewards = NormalizeBitmap(WeeklyRewards),
+            SeasonRewards = season
+        };
+    }
+
+    private static ImmutableArray<byte> NormalizeBitmap(ImmutableArray<byte> raw)
+    {
+        if (!raw.IsDefault && raw.Length == 100)
+            return raw;
+        byte[] buf = new byte[100];
+        if (!raw.IsDefault && raw.Length > 0)
+            raw.AsSpan(0, Math.Min(raw.Length, 100)).CopyTo(buf);
+        return ImmutableArray.Create(buf);
+    }
+}
+
+/// <summary>
+/// 110CN 高级地下城周次数、贵族机要原版棋盘、艾尔文泪湖进度持久化及同账号副角色资产/发邮存储接口。
 /// </summary>
 public interface IClient110AdvancedDungeonStore
 {
@@ -296,6 +348,13 @@ public interface IClient110AdvancedDungeonStore
     Task<Client110NoblessePersistedState> MutateNoblesseAsync(
         string account,
         Func<Client110NoblessePersistedState, Client110NoblessePersistedState> mutate,
+        CancellationToken token);
+
+    Task<Client110ElvenmerePersistedState> ReadElvenmereAsync(string account, CancellationToken token);
+
+    Task<Client110ElvenmerePersistedState> MutateElvenmereAsync(
+        string account,
+        Func<Client110ElvenmerePersistedState, Client110ElvenmerePersistedState> mutate,
         CancellationToken token);
 
     /// <summary>读取同账号下指定角色（含离线副角色）的资产快照，用于贵族机要 C2006 展示副角色装备。</summary>
@@ -318,6 +377,7 @@ public sealed class InMemoryClient110AdvancedDungeonStore : IClient110AdvancedDu
 {
     private readonly ConcurrentDictionary<string, Client110AdvancedDungeonWeeklyState> _weekly = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Client110NoblessePersistedState> _noblesse = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Client110ElvenmerePersistedState> _elvenmere = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string Account, ushort CharacterId), LocalAssetsSnapshot> _characterAssets = new();
     private readonly ConcurrentDictionary<(string Account, ushort CharacterId), List<(string DeliveryKey, LocalSystemMailDraft Draft)>> _deliveredMails = new();
     private readonly object _gate = new();
@@ -365,6 +425,23 @@ public sealed class InMemoryClient110AdvancedDungeonStore : IClient110AdvancedDu
             var prev = _noblesse.TryGetValue(account, out var state) ? state : Client110NoblessePersistedState.Empty;
             var next = mutate(prev);
             _noblesse[account] = next;
+            return Task.FromResult(next);
+        }
+    }
+
+    public Task<Client110ElvenmerePersistedState> ReadElvenmereAsync(string account, CancellationToken token)
+        => Task.FromResult(_elvenmere.TryGetValue(account, out var state) ? state : Client110ElvenmerePersistedState.Empty);
+
+    public Task<Client110ElvenmerePersistedState> MutateElvenmereAsync(
+        string account,
+        Func<Client110ElvenmerePersistedState, Client110ElvenmerePersistedState> mutate,
+        CancellationToken token)
+    {
+        lock (_gate)
+        {
+            var prev = _elvenmere.TryGetValue(account, out var state) ? state : Client110ElvenmerePersistedState.Empty;
+            var next = mutate(prev);
+            _elvenmere[account] = next;
             return Task.FromResult(next);
         }
     }

@@ -24,7 +24,19 @@ internal sealed class LocalPartyDungeonPlanningStore(ILocalAssetsStore source,IL
     {Clear=plan;return PrepareGameplayChangeAsync(expected,before,character,next,token);}
     public ValueTask<IPreparedLocalAssetsWrite> PrepareBattlePassCombatAsync(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalCharacter character,
         LocalAssetsSnapshot next,LocalBattlePassCombatProof proof,LocalPetGrowthPlan? petGrowth,CancellationToken token)
-    {_=proof.Events(account,before,next);BattlePassCombat=proof;PetGrowth=petGrowth;return PrepareGameplayChangeAsync(account,before,character,next,token);}
+    {
+        _=proof.Events(account,before,next);
+        try
+        {
+            BattlePassCombat=proof;PetGrowth=petGrowth;
+            return PrepareGameplayChangeAsync(account,before,character,next,token);
+        }
+        catch
+        {
+            BattlePassCombat=null;PetGrowth=null;
+            throw;
+        }
+    }
     public ValueTask<IPreparedLocalAssetsWrite> PreparePetGrowthAsync(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalPetGrowthPlan plan,CancellationToken token)
     {PetGrowth=plan;return PrepareGameplayChangeAsync(account,before,plan.Character,plan.Assets,token);}
     public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected,CancellationToken token)
@@ -37,8 +49,8 @@ internal sealed class LocalPartyDungeonPlanningStore(ILocalAssetsStore source,IL
     {
         token.ThrowIfCancellationRequested();
         if(Plan is not null)throw new InvalidOperationException("A member supplied more than one gameplay plan");
-        Plan=new(expected,before,nextCharacter,next);
         IPreparedLocalAssetsWrite write=new Captured(expected,before,nextCharacter,next,PetGrowth);
+        Plan=new(expected,before,nextCharacter,next);
         return ValueTask.FromResult(write);
     }
     private sealed class Captured : IPreparedLocalAssetsWrite,ILocalPreparedGameplayPlan

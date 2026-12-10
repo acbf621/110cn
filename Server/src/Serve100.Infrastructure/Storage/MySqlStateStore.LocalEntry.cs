@@ -368,43 +368,68 @@ internal sealed partial class MySqlStateStore : ILocalEntryStore
             && restored.Worn.All(row => persisted.Worn.Any(other => LocalItemRules.Same(row, other)));
     }
 
+    private static readonly int[] TransientLockRetryDelaysMs = [100, 250, 500];
+
+    internal static bool IsTransientLockError(MySqlException error)
+        => error.Number is 1205 or 1213;
+
     public async Task ReleaseOwnerAsync(Guid owner, CancellationToken token)
     {
         if (owner == Guid.Empty)
             return;
-        using var write = await _lease.BeginWriteAsync(token);
-        string? accountName = await FindOwnerAccountAsync(write.Connection, write.Transaction, owner, token);
-        if (accountName is null)
-            return;
-        await LockLocalAccountAsync(write, accountName, token);
-        var current = await ReadLocalSnapshot(write.Connection, write.Transaction, token, accountName);
-        if (current.OwnerGuid != owner)
-            return;
-        if (current.Selected is { } selected)
+        for (int attempt = 0; ; attempt++)
         {
-            var frozen = LocalPetCareRules.Freeze(selected.Gameplay, owner, current.Epoch, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            if (!LocalSpecialAssetsRules.SameState(frozen.SpecialAssets, selected.Gameplay.SpecialAssets))
+            MySqlWriteTransaction? write = null;
+            bool commitAttempted = false;
+            try
             {
-                using var pet = LocalCommand(write, """
-                    UPDATE local_entry_characters SET gameplay_json=@profile,revision=revision+1
-                    WHERE account=@account AND id=@id AND revision=@revision
+                write = await _lease.BeginWriteAsync(token);
+                string? accountName = await FindOwnerAccountAsync(write.Connection, write.Transaction, owner, token);
+                if (accountName is null)
+                    return;
+                await LockLocalAccountAsync(write, accountName, token);
+                var current = await ReadLocalSnapshot(write.Connection, write.Transaction, token, accountName);
+                if (current.OwnerGuid != owner)
+                    return;
+                if (current.Selected is { } selected)
+                {
+                    var frozen = LocalPetCareRules.Freeze(selected.Gameplay, owner, current.Epoch, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    if (!LocalSpecialAssetsRules.SameState(frozen.SpecialAssets, selected.Gameplay.SpecialAssets))
+                    {
+                        using var pet = LocalCommand(write, """
+                            UPDATE local_entry_characters SET gameplay_json=@profile,revision=revision+1
+                            WHERE account=@account AND id=@id AND revision=@revision
+                            """);
+                        pet.Parameters.AddWithValue("@account", accountName);
+                        pet.Parameters.AddWithValue("@profile",
+                            await SerializeGameplayAsync(write.Connection, write.Transaction, selected.Id, frozen, token));
+                        pet.Parameters.AddWithValue("@id", selected.Id);
+                        pet.Parameters.AddWithValue("@revision", selected.Revision);
+                        await RequireLocalWriteAsync(pet, token);
+                    }
+                }
+                using var command = LocalCommand(write, """
+                    UPDATE local_entry_accounts SET owner=NULL,phase=@exited,selected_id=NULL
+                    WHERE account=@account AND owner=@owner AND epoch=@epoch AND phase=@phase
                     """);
-                pet.Parameters.AddWithValue("@account", accountName);
-                pet.Parameters.AddWithValue("@profile",
-                    await SerializeGameplayAsync(write.Connection, write.Transaction, selected.Id, frozen, token));
-                pet.Parameters.AddWithValue("@id", selected.Id);
-                pet.Parameters.AddWithValue("@revision", selected.Revision);
-                await RequireLocalWriteAsync(pet, token);
+                command.Parameters.AddWithValue("@exited", (int)LocalEntryPhase.Exited);
+                AddLocalExpected(command, current);
+                await RequireLocalWriteAsync(command, token);
+                commitAttempted = true;
+                write.Commit();
+                return;
+            }
+            catch (MySqlException error) when (!commitAttempted && IsTransientLockError(error) && attempt < TransientLockRetryDelaysMs.Length)
+            {
+                DisposeFailedLocalWrite(write, error);
+                write = null;
+                await Task.Delay(TransientLockRetryDelaysMs[attempt], token);
+            }
+            finally
+            {
+                write?.Dispose();
             }
         }
-        using var command = LocalCommand(write, """
-            UPDATE local_entry_accounts SET owner=NULL,phase=@exited,selected_id=NULL
-            WHERE account=@account AND owner=@owner AND epoch=@epoch AND phase=@phase
-            """);
-        command.Parameters.AddWithValue("@exited", (int)LocalEntryPhase.Exited);
-        AddLocalExpected(command, current);
-        await RequireLocalWriteAsync(command, token);
-        write.Commit();
     }
 
     public async Task<bool> IsLocalNameAvailableAsync(LocalAccountSnapshot expected, string name, CancellationToken token)
@@ -480,22 +505,30 @@ internal sealed partial class MySqlStateStore : ILocalEntryStore
     }
 
     private async Task<MySqlWriteTransaction> BeginLocalAccountWriteAsync(CancellationToken token,
-        string accountName, bool createAccount = false)
+        string accountName, bool createAccount = false, IsolationLevel isolation = IsolationLevel.ReadCommitted)
     {
-        var write = await _lease.BeginWriteAsync(token);
-        try
+        if (!LocalAccountIdentity.IsValid(accountName))
+            throw new ArgumentException("Unsupported account identity.", nameof(accountName));
+        for (int attempt = 0; ; attempt++)
         {
-            if (!LocalAccountIdentity.IsValid(accountName))
-                throw new ArgumentException("Unsupported account identity.", nameof(accountName));
-            if (createAccount && accountName != LocalAccountSnapshot.LocalAccount)
-                await EnsureCloudAccountAsync(write, accountName, token);
-            await LockLocalAccountAsync(write, accountName, token);
-            return write;
-        }
-        catch (Exception error)
-        {
-            DisposeFailedLocalWrite(write, error);
-            throw;
+            var write = await _lease.BeginWriteAsync(token, isolation);
+            try
+            {
+                if (createAccount && accountName != LocalAccountSnapshot.LocalAccount)
+                    await EnsureCloudAccountAsync(write, accountName, token);
+                await LockLocalAccountAsync(write, accountName, token);
+                return write;
+            }
+            catch (MySqlException error) when (IsTransientLockError(error) && attempt < TransientLockRetryDelaysMs.Length)
+            {
+                DisposeFailedLocalWrite(write, error);
+                await Task.Delay(TransientLockRetryDelaysMs[attempt], token);
+            }
+            catch (Exception error)
+            {
+                DisposeFailedLocalWrite(write, error);
+                throw;
+            }
         }
     }
 

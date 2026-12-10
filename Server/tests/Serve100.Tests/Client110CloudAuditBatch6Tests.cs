@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
 using Serve100.Game;
+using Serve100.Host;
 using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
@@ -27,7 +28,9 @@ internal static class Client110CloudAuditBatch6Tests
         yield return ("P1-9d C18 discard encodes non-zero list in ACK18 and removes list=7 SpecialAssets through validation", SpecialListDiscardAndAck18List);
         yield return ("P2-10 C267/C268/C269+N251/N252 item lock lifecycle, C47 (11B) drop, and C338 (9B) limit cube wire & state machine", ItemLockDropAndLimitCubeEndToEnd);
         yield return ("P2-11 Locked/sort-locked stackable materials stack incoming grants and mail while preserving lock state", LockedMaterialAcquisitionStacksAndPreservesLocks);
-        yield return ("Real 110CN Script.pvf integration: coupons non-empty, 6 WhiteSea warps non-empty, communicator 10312154 ready", RealClient110PvfVerification);
+        yield return ("P2-12 C1492 other-user buff swap wire/codec & Elvenmere N2201/C2014/ACK2014 wire/codec/rewards", OtherBuffSwap1492AndElvenmereWireCodec);
+        yield return ("P2-13 Mall 110CN slot-kit/avatar-520/gold offers, Gate 358/398 split, Gate 350 storm/watcher & C36 unset sentinel", MallAvatar520GatesAndTownSentinelRules);
+        yield return ("Real 110CN Script.pvf integration: coupons, WhiteSea warps, mall 103660/dyes/520/gold/cargo2-guard, Elvenmere 163 & town warps", RealClient110PvfVerification);
     }
 
     private static LocalAccountSnapshot CreateAccount(LocalEntryPhase phase = LocalEntryPhase.TownReady, byte level = 110, LocalSpecialAssetsState? special = null)
@@ -734,6 +737,347 @@ internal static class Client110CloudAuditBatch6Tests
         return Task.CompletedTask;
     }
 
+    private static Task OtherBuffSwap1492AndElvenmereWireCodec()
+    {
+        // 1. C1492 codec trims 8B padded XTEA body to 2B and decodes targetPeerId
+        byte[] raw1492 = new byte[8];
+        BinaryPrimitives.WriteUInt16LittleEndian(raw1492, 42);
+        byte[] trimmed1492 = Client110PacketCodec.TrimKnownC2SPadding(1, LocalBuffRegistrationPackets.OtherUserSwitchInvenListOpcode, raw1492);
+        Check.Equal(2, trimmed1492.Length);
+        Check.Equal((ushort)42, LocalBuffRegistrationPackets.ReadOtherUserSwitchInvenRequest(trimmed1492));
+
+        // 2. ACK1492 layout: empty, ordinary weapon, and avatar with sockets/colors/cloneOption
+        byte[] emptyAck = LocalBuffRegistrationPackets.OtherUserSwitchInvenAccepted(42, 0, []);
+        Check.Equal(6, emptyAck.Length);
+        Check.Equal((byte)1, emptyAck[0]);
+        Check.Equal((ushort)42, BinaryPrimitives.ReadUInt16LittleEndian(emptyAck.AsSpan(1, 2)));
+        Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(emptyAck.AsSpan(3, 2)));
+        Check.Equal((byte)0, emptyAck[5]);
+
+        byte[] row188 = new byte[Client110AssetsPackets.ItemRowBytes];
+        BinaryPrimitives.WriteUInt32LittleEndian(row188.AsSpan(2, 4), 100100u);
+        var entries = new Client110OtherBuffSwapEntry[]
+        {
+            new(0, 3, 12, row188),
+            new(11, 1, 5, row188, IsAvatar: true, Avatar: new LocalAvatarWireDetail([1, 2, 3, 4], [10, 20, 30, 40], 7777u))
+        };
+        byte[] fullAck = LocalBuffRegistrationPackets.OtherUserSwitchInvenAccepted(42, 315, entries);
+        // Header(6) + ord(4+188=192) + avatar(4+188 + 4+4 sockets + 4+4 colors + 4 clone = 212) = 410B
+        Check.Equal(410, fullAck.Length);
+        Check.Equal((byte)2, fullAck[5]);
+        Check.Equal(7777u, BinaryPrimitives.ReadUInt32LittleEndian(fullAck.AsSpan(fullAck.Length - 4, 4)));
+
+        // 3. Elvenmere C2014 (25B trimmed from 32B), ACK2014 (6B), N2201 (203B), N2202 (26B) & weekly reward table
+        byte[] raw2014 = new byte[32];
+        BinaryPrimitives.WriteUInt32LittleEndian(raw2014.AsSpan(13, 4), Client110ElvenmerePackets.TeleportModeAdvance);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw2014.AsSpan(17, 4), uint.MaxValue);
+        BinaryPrimitives.WriteUInt32LittleEndian(raw2014.AsSpan(21, 4), uint.MaxValue);
+        byte[] trimmed2014 = Client110PacketCodec.TrimKnownC2SPadding(1, Client110ElvenmerePackets.TeleportMapOpcode, raw2014);
+        Check.Equal(25, trimmed2014.Length);
+        var req2014 = Client110ElvenmerePackets.ReadTeleportRequest(trimmed2014);
+        Check.Equal(Client110ElvenmerePackets.TeleportModeAdvance, req2014.Mode);
+        Check.Equal(uint.MaxValue, req2014.TargetMapId);
+        Check.Equal(uint.MaxValue, req2014.BattleGroupType);
+
+        byte[] ack2014 = Client110ElvenmerePackets.TeleportAccepted();
+        Check.Equal(6, ack2014.Length);
+        Check.Equal((byte)1, ack2014[0]);
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(ack2014.AsSpan(1, 4)));
+
+        byte[] weekly = new byte[100];
+        weekly[0] = 1;
+        byte[] n2201Wait = Client110ElvenmerePackets.InfoNotice(86, 0, Client110ElvenmerePackets.WaitingRoomFloor, weekly, new byte[100]);
+        Check.Equal(203, n2201Wait.Length);
+        Check.Equal((byte)86, n2201Wait[0]);
+        Check.Equal((byte)0, n2201Wait[1]);
+        Check.Equal((byte)0, n2201Wait[2]);
+        Check.Equal((byte)1, n2201Wait[3]);
+
+        byte[] n2201End = Client110ElvenmerePackets.InfoNotice(86, 100, Client110ElvenmerePackets.ChallengeEndFloor, weekly, new byte[100]);
+        Check.Equal((byte)0xFF, n2201End[2]);
+
+        byte[] n2202 = Client110ElvenmerePackets.UnassignMonsterAdd(0x7001u, Client110ElvenmereModule.FloorClearDummyMonsterId);
+        Check.Equal(26, n2202.Length);
+        Check.Equal((byte)1, n2202[0]);
+        Check.Equal(ushort.MaxValue, BinaryPrimitives.ReadUInt16LittleEndian(n2202.AsSpan(1, 2)));
+        Check.Equal(0x7001u, BinaryPrimitives.ReadUInt32LittleEndian(n2202.AsSpan(3, 4)));
+        Check.Equal(Client110ElvenmereModule.FloorClearDummyMonsterId, BinaryPrimitives.ReadUInt32LittleEndian(n2202.AsSpan(7, 4)));
+        Check.Equal(100u, BinaryPrimitives.ReadUInt32LittleEndian(n2202.AsSpan(14, 4)));
+        Check.Equal(ulong.MaxValue, BinaryPrimitives.ReadUInt64LittleEndian(n2202.AsSpan(18, 8)));
+
+        Check.Equal((Client110ElvenmereModule.LeafRewardItemId, 30u), Client110ElvenmereModule.WeeklyRewardForFloor(35));
+        Check.Equal((Client110ElvenmereModule.SeedRewardItemId, 150u), Client110ElvenmereModule.WeeklyRewardForFloor(100));
+        Check.Equal((0u, 0u), Client110ElvenmereModule.SeasonRewardForFloor(4));
+        Check.Equal((10333027u, 1u), Client110ElvenmereModule.SeasonRewardForFloor(5));
+        Check.Equal((10333719u, 5u), Client110ElvenmereModule.SeasonRewardForFloor(25));
+        Check.Equal((10333022u, 1u), Client110ElvenmereModule.SeasonRewardForFloor(100));
+        for (byte f = 5; f <= 100; f += 5)
+            Check.True(Client110ElvenmereModule.SeasonRewardForFloor(f).ItemId != 0, $"Season reward missing at floor {f}");
+
+        // 4. Elvenmere C16 Field5 (start floor 1/36/61/86) admission & ResolveStartFloor
+        foreach (ushort startFloor in new ushort[] { 1, 36, 61, 86, 100 })
+        {
+            var req16 = new EnterDungeonRequest(Client110ElvenmereModule.DungeonId, 2, startFloor, 0, 0, ushort.MaxValue, 0, 0, 0, 0, null);
+            Check.True(Client110DungeonModule.SupportedOptions110(req16), $"Elvenmere C16 Field5={startFloor} must be accepted");
+        }
+        Check.False(Client110DungeonModule.SupportedOptions110(
+            new EnterDungeonRequest(Client110ElvenmereModule.DungeonId, 2, 101, 0, 0, ushort.MaxValue, 0, 0, 0, 0, null)));
+        Check.False(Client110DungeonModule.SupportedOptions110(
+            new EnterDungeonRequest(100003305u, 2, 36, 0, 0, ushort.MaxValue, 0, 0, 0, 0, null)));
+        Check.Equal((byte)1, Client110ElvenmereModule.ResolveStartFloor(0, 1));
+        Check.Equal((byte)36, Client110ElvenmereModule.ResolveStartFloor(1, 36));
+        Check.Equal((byte)61, Client110ElvenmereModule.ResolveStartFloor(2, 61));
+        Check.Equal((byte)86, Client110ElvenmereModule.ResolveStartFloor(3, 86));
+        Check.Equal((byte)61, Client110ElvenmereModule.ResolveStartFloor(uint.MaxValue, 61));
+        Check.Equal((byte)36, Client110ElvenmereModule.ResolveStartFloor(0, 36));
+        Check.Equal((byte)86, Client110ElvenmereModule.ResolveStartFloor(3, 0));
+
+        // 5. Elvenmere 完整战斗与奖励持久化闭环验证
+        return VerifyElvenmereFullLifecycleAsync();
+    }
+
+    private static async Task VerifyElvenmereFullLifecycleAsync()
+    {
+        var session = new GameSession(16, new SeedOnlyExecutor());
+        try
+        {
+            var currentClock = new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.FromHours(8));
+            var store = new InMemoryClient110AdvancedDungeonStore();
+            var account = CreateAccount(LocalEntryPhase.TownReady, 110);
+            var startRoom = new LocalDungeonRoom(0, 0, 100007201u, []);
+            var def = new LocalDungeonDefinition(Client110ElvenmereModule.DungeonId, 110, 0, 0, 0, startRoom)
+            {
+                Rooms = [startRoom],
+                ChallengeStage = 99
+            };
+            var run = new LocalDungeonState(session.Id, account.Epoch, account.Selected!.Id, LocalDungeonPhase.Ready, 163, [def.Id], def, 123)
+            {
+                RunId = Guid.NewGuid(),
+                Room = startRoom
+            };
+            await session.SubmitAsync(new SeedOnlyCommand([account, run]));
+
+            var sent = new List<WirePacket>();
+            var ctx = new RouteContext(session,
+                (raw, _) => { sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+                (_, _) => ValueTask.CompletedTask)
+            { Client110Bridge = true };
+
+            RouteRegistry BuildRoutes() => new(Client110ElvenmereModule.Routes(
+                [
+                    new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 15), new PassThroughHandler()),
+                    new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 36), new PassThroughHandler()),
+                    new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 37), new PassThroughHandler()),
+                    new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 39), new PassThroughHandler()),
+                    new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 40), new PassThroughHandler()),
+                    new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 46), new PassThroughHandler()),
+                    new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 117), new PassThroughHandler())
+                ],
+                clock: () => currentClock,
+                advancedStore: store));
+
+            var routes = BuildRoutes();
+
+            async Task<RouteResult> Send(ushort opcode, byte[] body, ushort seq)
+            {
+                Check.True(routes.TryGet(new(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode), out var h));
+                return await h!.HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode, seq, false, body, []), ctx, CancellationToken.None);
+            }
+
+            byte[] BuildC2014(uint mode)
+            {
+                byte[] b = new byte[25];
+                BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(13, 4), mode);
+                BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(17, 4), uint.MaxValue);
+                BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(21, 4), uint.MaxValue);
+                return b;
+            }
+
+            byte[] BuildC39(uint actorKey)
+            {
+                byte[] b = new byte[70];
+                BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(0, 4), actorKey);
+                return b;
+            }
+
+            // 1) C37 进等候室：必须下发 N2201(start=99, weekly=0, current=0)，绝不可发 0xFF！
+            sent.Clear();
+            await Send(37, new byte[8], 1);
+            var n2201Wait = sent.Single(p => p.Class == 0 && p.Opcode == 2201);
+            Check.Equal((byte)99, n2201Wait.Body[0]);
+            Check.Equal((byte)0, n2201Wait.Body[1]);
+            Check.Equal((byte)0, n2201Wait.Body[2]);
+
+            // 2) 走近传送门发 C2014(mode=0) -> 严格顺序 N2201(floor=99) -> N2202(109014526) -> ACK2014
+            sent.Clear();
+            var tp99 = await Send(2014, BuildC2014(Client110ElvenmerePackets.TeleportModeAdvance), 2);
+            Check.Equal("Client110ElvenmereTeleported", tp99.Outcome);
+            Check.Equal(3, sent.Count);
+            Check.Equal((ushort)2201, sent[0].Opcode);
+            Check.Equal((byte)99, sent[0].Body[2]);
+            Check.Equal((byte)0, sent[0].Body[3 + 98]); // 进层瞬间奖励标志位必须为 0，否则客户端 0x4ad 不显示本层奖励提示
+            Check.Equal((ushort)2202, sent[1].Opcode);
+            uint dummy99 = BinaryPrimitives.ReadUInt32LittleEndian(sent[1].Body.AsSpan(3, 4));
+            Check.True(dummy99 is >= 0x7001u and <= 0x7EFFu);
+            Check.Equal(Client110ElvenmereModule.FloorClearDummyMonsterId, BinaryPrimitives.ReadUInt32LittleEndian(sent[1].Body.AsSpan(7, 4)));
+            Check.Equal((ushort)2014, sent[2].Opcode);
+            Check.Equal((byte)1, sent[2].Class);
+
+            // 3) 击杀普通波次小怪 (actor != dummy99) -> 必须下发 9B 空掉落 N38(deadActor) 驱动客户端销毁小怪
+            sent.Clear();
+            var mobKill = await Send(39, BuildC39(0x1001u), 3);
+            Check.Equal("Client110ElvenmereDynamicKillAccepted", mobKill.Outcome);
+            Check.Equal(1, sent.Count);
+            Check.Equal((byte)0, sent[0].Class);
+            Check.Equal((ushort)38, sent[0].Opcode);
+            Check.Equal(9, sent[0].Body.Length);
+            Check.Equal((ushort)0x1001, BinaryPrimitives.ReadUInt16LittleEndian(sent[0].Body.AsSpan(0, 2)));
+
+            // 4) 清完 99 层所有波次自动处决 dummy99 (109014526) -> 必须先发 9B N38(dummy99) 销毁假人开启传送门 109084535，再推 N2201(weekly=99, current=99)
+            sent.Clear();
+            var clear99 = await Send(39, BuildC39(dummy99), 4);
+            Check.Equal("Client110ElvenmereFloorCleared", clear99.Outcome);
+            Check.Equal(2, sent.Count);
+            Check.Equal((ushort)38, sent[0].Opcode);
+            Check.Equal((ushort)dummy99, BinaryPrimitives.ReadUInt16LittleEndian(sent[0].Body.AsSpan(0, 2)));
+            Check.Equal((ushort)2201, sent[1].Opcode);
+            Check.Equal((byte)99, sent[1].Body[1]);
+            Check.Equal((byte)99, sent[1].Body[2]);
+            Check.Equal((byte)1, sent[1].Body[3 + 98]); // 99 层每周奖励置 1
+            Check.Equal((byte)0, sent[1].Body[103 + 98]); // 99 层无赛季奖励
+
+            // 5) 走传送门进 100 层 -> N2201(100, weeklyRewards[99]=0, seasonRewards[99]=0) -> N2202(109014526) -> ACK2014
+            sent.Clear();
+            await Send(2014, BuildC2014(Client110ElvenmerePackets.TeleportModeAdvance), 5);
+            Check.Equal((byte)100, sent[0].Body[2]);
+            Check.Equal((byte)0, sent[0].Body[3 + 99]);
+            Check.Equal((byte)0, sent[0].Body[103 + 99]);
+            uint dummy100 = BinaryPrimitives.ReadUInt32LittleEndian(sent[1].Body.AsSpan(3, 4));
+
+            // 6) 处决第 100 层 dummy100 -> 先发 9B N38(dummy100)，再发 N2201(weekly=100, current=0xFF, 每周+赛季位均置 1) 驱动客户端切 state=2
+            sent.Clear();
+            var clear100 = await Send(39, BuildC39(dummy100), 6);
+            Check.Equal("Client110ElvenmereFloorCleared", clear100.Outcome);
+            Check.Equal(2, sent.Count);
+            Check.Equal((ushort)38, sent[0].Opcode);
+            Check.Equal((ushort)dummy100, BinaryPrimitives.ReadUInt16LittleEndian(sent[0].Body.AsSpan(0, 2)));
+            var n2201End = sent[1];
+            Check.Equal((ushort)2201, n2201End.Opcode);
+            Check.Equal((byte)100, n2201End.Body[1]);
+            Check.Equal((byte)0xFF, n2201End.Body[2]);
+            Check.Equal((byte)1, n2201End.Body[3 + 99]);
+            Check.Equal((byte)1, n2201End.Body[103 + 99]);
+
+            // 7) 客户端切 state=2 发 C2014(mode=1) 回等候室 -> 严格下发 N2202(109014527 FinalClearDummy) + ACK2014
+            sent.Clear();
+            var retWait = await Send(2014, BuildC2014(Client110ElvenmerePackets.TeleportModeReturnWaitingRoom), 7);
+            Check.Equal("Client110ElvenmereReturnWaitingRoom", retWait.Outcome);
+            Check.Equal(2, sent.Count);
+            Check.Equal((byte)0, sent[0].Class);
+            Check.Equal((ushort)2202, sent[0].Opcode);
+            uint finalClearDummy = BinaryPrimitives.ReadUInt32LittleEndian(sent[0].Body.AsSpan(3, 4));
+            Check.Equal(Client110ElvenmereModule.DungeonClearDummyMonsterId, BinaryPrimitives.ReadUInt32LittleEndian(sent[0].Body.AsSpan(7, 4)));
+            Check.Equal((byte)1, sent[1].Class);
+            Check.Equal((ushort)2014, sent[1].Opcode);
+
+            // 8) 玩家关闭 0x214 结算窗后客户端自动处决 109014527 上报 C39(finalClearDummy) -> 下发 9B N38 + 0B N31 通关通知
+            sent.Clear();
+            var bossClear = await Send(39, BuildC39(finalClearDummy), 8);
+            Check.Equal("Client110ElvenmereDungeonCleared", bossClear.Outcome);
+            Check.Equal(2, sent.Count);
+            Check.Equal((ushort)38, sent[0].Opcode);
+            Check.Equal((ushort)finalClearDummy, BinaryPrimitives.ReadUInt16LittleEndian(sent[0].Body.AsSpan(0, 2)));
+            Check.Equal((ushort)31, sent[1].Opcode);
+            Check.Equal(0, sent[1].Body.Length);
+
+            // 9) 模拟服务端重启（重建全新 Routes 实例共享持久化 store）：
+            //    - 同周内恢复 WeeklyClearFloor=100、WeeklyRewards[99]=1、SeasonRewards[99]=1；
+            //    - 跨过下周四 06:00 后重置每周进度，但 SeasonRewards[99]=1 永久保留，且战斗层 C40 阵亡自动推 N2201(0xFF) 回等候室结算！
+            routes = BuildRoutes();
+            var townAccount = account with { Selected = account.Selected! with { Town = 38, Area = 7 } };
+            await session.SubmitAsync(new SeedOnlyCommand([townAccount, run]));
+            sent.Clear();
+            await Send(36, new byte[12], 9);
+            var n2201Reloaded = sent.Single(p => p.Class == 0 && p.Opcode == 2201);
+            Check.Equal((byte)99, n2201Reloaded.Body[0]);
+            Check.Equal((byte)100, n2201Reloaded.Body[1]);
+            Check.Equal((byte)1, n2201Reloaded.Body[3 + 99]);
+            Check.Equal((byte)1, n2201Reloaded.Body[103 + 99]);
+
+            currentClock = currentClock.AddDays(7);
+            var nextWeekDef = def with { ChallengeStage = 1 };
+            var nextWeekRun = run with { Definition = nextWeekDef };
+            await session.SubmitAsync(new SeedOnlyCommand([townAccount, nextWeekRun]));
+            sent.Clear();
+            await Send(37, new byte[8], 10);
+            var n2201NextWeek = sent.Single(p => p.Class == 0 && p.Opcode == 2201);
+            Check.Equal((byte)1, n2201NextWeek.Body[0]);
+            Check.Equal((byte)0, n2201NextWeek.Body[1]);
+            Check.Equal((byte)0, n2201NextWeek.Body[3 + 99]);   // 每周奖励已重置
+            Check.Equal((byte)1, n2201NextWeek.Body[103 + 99]); // 赛季奖励跨周保留！
+
+            sent.Clear();
+            await Send(2014, BuildC2014(Client110ElvenmerePackets.TeleportModeAdvance), 11);
+            Check.Equal((byte)1, sent[0].Body[2]);
+
+            sent.Clear();
+            await Send(40, new byte[12], 12);
+            var n2201DeathEnd = sent.Single(p => p.Class == 0 && p.Opcode == 2201);
+            Check.Equal((byte)0xFF, n2201DeathEnd.Body[2]);
+        }
+        finally
+        {
+            await session.DisposeAsync();
+        }
+    }
+
+    private sealed record SeedOnlyCommand(ImmutableArray<IModuleState> States) : SessionCommand, IModuleOutcome
+    {
+        public string Status => "Seeded";
+        public ImmutableArray<IModuleState> StateChanges => States;
+    }
+
+    private sealed class SeedOnlyExecutor : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+            => command is SeedOnlyCommand seed
+                ? ValueTask.FromResult(new CommandEffect("Seed", seed))
+                : ValueTask.FromResult(new CommandEffect("Noop", new SeedOnlyCommand([])));
+    }
+
+    private sealed class PassThroughHandler : IFrameHandler
+    {
+        public ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+            => ValueTask.FromResult(new RouteResult("PassThrough"));
+    }
+
+    private static Task MallAvatar520GatesAndTownSentinelRules()
+    {
+        // 1. 110CN character slot kit accepts Client110SourceHash
+        var slotOffer = new LocalCashOffer(LocalCharacterSlots.Commodity, LocalCharacterSlots.TemplateId, 1, LocalCharacterSlots.Cera)
+        {
+            CharacterSlot = new(LocalCharacterSlots.Client110SourceHash)
+        };
+        LocalCharacterSlots.RequireOffer(slotOffer);
+
+        // 2. Avatar capacity reaches 65 stages / 520 extra slots across Game & Protocol
+        Check.Equal((ushort)520, LocalCashAvatarCapacityRules.MaximumExpansion);
+        Check.Equal((ushort)368, LocalCashAvatarCapacityRules.Target(106473, 490712533));
+        Check.Equal((ushort)520, LocalCashAvatarCapacityRules.Target(106522, 490713186));
+        Check.Equal((ushort)639, LocalSpecialAssetsRules.Bag(LocalSpecialItemKind.Avatar, 520).Last);
+        Check.Equal(5, Client110MallGiftPackets.AvatarBag188([], 520).Length);
+
+        // 3. NightmareCloister gate split from UnknownForest 358, and StormLane supports Gate 350
+        Check.True(LocalDungeonCatalog.NightmareCloisterGate != LocalDungeonCatalog.UnknownForestGate);
+        Check.True(LocalStormLaneRules.SupportedGate(182));
+        Check.True(LocalStormLaneRules.SupportedGate(350));
+
+        // 4. Town change accepts unset PreviousTown=uint.MaxValue sentinel
+        Check.True(LocalTownRules.ValidChangeFields(new LocalTownChangeCommand(166, 1, 100, 100, 5, uint.MaxValue, byte.MaxValue)));
+
+        return Task.CompletedTask;
+    }
+
     private static Task RealClient110PvfVerification()
     {
         if (!File.Exists(Client110PvfPath) || !File.Exists(Client110ProfilePath))
@@ -765,6 +1109,69 @@ internal static class Client110CloudAuditBatch6Tests
         templates.Prepare([10312154u]);
         var commTemplate = templates.Get(10312154u);
         Check.True(commTemplate is not null);
+
+        // 4. Mall systemic audit on real 110CN Script.pvf:
+        //    - 103660 character slot expansion kit prepared
+        //    - 105591 [avatar dye] prepared (flag1=0)
+        //    - 106522 stage 65 avatar expansion (520) prepared with TargetAvatarExpansion=520
+        //    - 106483 gold-only cash item prepared with Gold > 0, Cera == 0
+        //    - 106378 cargo-2 upgrade tool MUST NOT degrade into an ordinary bag item
+        var commerce = new LocalCommerceCatalog(provider);
+        commerce.Prepare();
+        var hero = CreateAccount().Selected!;
+        var slotCash = commerce.ResolveCash(hero, 103660u);
+        Check.True(slotCash.CharacterSlot is not null);
+        var dyeCash = commerce.ResolveCash(hero, 105591u);
+        Check.Equal(490704737u, dyeCash.TemplateId);
+        var avatar65 = commerce.ResolveCash(hero, 106522u);
+        Check.Equal((ushort)520, avatar65.TargetAvatarExpansion);
+        var goldCash = commerce.ResolveCash(hero, 106483u);
+        Check.Equal(0u, goldCash.Cera);
+        Check.Equal(2750000u, goldCash.Gold);
+        var cargo2Cash = commerce.ResolveCash(hero, 106378u);
+        Check.Equal(10333160u, cargo2Cash.TemplateId);
+        Check.Equal((ushort)40, cargo2Cash.TargetExtendedPersonalCargoCapacity);
+
+        // 5. Real 110CN town routes: content guide 140/2, Dungeon&Life 136/0, and event NPC 500000036 (Town 127/0)
+        var townRoutes = new TownRouteCatalog(provider) { RelaxedClient110QuestGates = true };
+        var seriaOrigin = new LocalTownPoint(38, 1, 560, 260, 5);
+        Check.True(townRoutes.AllowsSeriaWarp(hero, seriaOrigin, new(140, 2, 659, 285, 5), 5), "Content guide warp to Meister (140,2)");
+        Check.True(townRoutes.AllowsSeriaWarp(hero, seriaOrigin, new(136, 0, 500, 250, 5), 5), "Dungeon & Life farm warp (136,0)");
+        Check.True(townRoutes.AllowsNpcWarp(hero with { Town = 38, Area = 1, X = 560, Y = 260 }, seriaOrigin, new(127, 0, 500, 250, 5), 500000036u), "Event NPC warp to PubTycoon (127,0)");
+
+        // 6. Real 110CN Elvenmere (Gate 163 -> 100003126) & shared native gate 336 -> Meister 400001561
+        var dungeons = new LocalDungeonCatalog(provider);
+        Check.True(dungeons.AvailableForCharacter(163, hero).Contains(100003126u), "Gate 163 must expose Elvenmere 100003126");
+        var elvenDef = dungeons.GetForCharacter(163, 100003126u, hero, 0, [], 2);
+        Check.True(elvenDef is { Difficulty: 2, EntryFatigueCost: 0, RoomFatigueCost: 0, MaximumPartyMembers: 1 });
+        // 艾尔文泪湖仅 100007201_Start.map 含 [phase shift map]，进图 N29 必须始终保留 100007201，由客户端本地切 phase 到选区等候室与全部战斗层
+        foreach (ushort stage in new ushort[] { 1, 36, 61, 86 })
+        {
+            var stageDef = dungeons.GetForCharacter(163, 100003126u, hero, 0, [], 2, 0u, stage);
+            Check.True(stageDef is not null, $"Elvenmere stage {stage} must resolve");
+            Check.Equal(stage, stageDef!.ChallengeStage);
+            Check.Equal(100007201u, stageDef.Start.MapId);
+        }
+        Check.True(dungeons.GetForCharacter(163, 100003126u, hero, 0, [], 2, 0u, 101) is null);
+        // 校验 elvenmere.cos 定义的全部每周奖励(2种)与赛季奖励(20档)在真实 110CN Script.pvf 中 100% 合法可发放
+        var elvenmereRewardIds = new HashSet<uint>
+        {
+            Client110ElvenmereModule.LeafRewardItemId,
+            Client110ElvenmereModule.SeedRewardItemId
+        };
+        for (byte floor = 5; floor <= 100; floor += 5)
+        {
+            var (seasonItemId, seasonCount) = Client110ElvenmereModule.SeasonRewardForFloor(floor);
+            Check.True(seasonItemId != 0 && seasonCount > 0, $"Season reward empty at floor {floor}");
+            elvenmereRewardIds.Add(seasonItemId);
+        }
+        templates.Prepare(elvenmereRewardIds);
+        foreach (uint rewardId in elvenmereRewardIds)
+        {
+            var tpl = templates.Get(rewardId);
+            Check.True(tpl is not null && LocalItemRules.ValidTemplate(tpl), $"Elvenmere reward item {rewardId} invalid in real 110CN Script.pvf");
+        }
+        Check.True(dungeons.AvailableForCharacter(336, hero).Contains(400001561u), "Native Gate 336 must also expose Meister 400001561");
 
         return Task.CompletedTask;
     }

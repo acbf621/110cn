@@ -239,7 +239,7 @@ internal sealed partial class MySqlStateStore
                     c.town,c.area,c.x,c.y,c.direction,
                     SHA2(c.gameplay_json,256)=@expectedGameplaySha,
                     SHA2(c.stats_json,256)=@expectedStatsSha,
-                    {mailCheck}
+                    {mailCheck},c.extended_cargo_capacity
                 FROM local_entry_accounts a JOIN local_entry_characters c ON c.account=a.account {MailHeaderJoin}
                 WHERE a.account=@account AND c.id=@id
                 """);
@@ -251,7 +251,7 @@ internal sealed partial class MySqlStateStore
                 SELECT a.owner,a.epoch,a.phase,a.selected_id,a.asset_revision,c.revision,c.level,c.state,c.job,
                     c.bag_expansion,c.gold,c.coin,c.personal_capacity_100,a.cargo_capacity,
                     c.town,c.area,c.x,c.y,c.direction,
-                    c.gameplay_json,c.stats_json
+                    c.gameplay_json,c.stats_json,c.extended_cargo_capacity
                 FROM local_entry_accounts a
                 JOIN local_entry_characters c ON c.account=a.account
                 WHERE a.account=@account AND c.id=@id
@@ -335,6 +335,9 @@ internal sealed partial class MySqlStateStore
             && (reader.GetInt64(9) != assets.BagExpansion || reader.GetInt64(11) != assets.Coin))
             throw new LocalEntryLeaseException();
         if (containers.HasFlag(ScopedContainers.PersonalCargo) && reader.GetInt64(12) != assets.PersonalCargoCapacity)
+            throw new LocalEntryLeaseException();
+        int extendedCapOrdinal = usesDigest ? 22 : 21;
+        if (containers.HasFlag(ScopedContainers.ExtendedPersonalCargo) && reader.GetInt64(extendedCapOrdinal) != assets.ExtendedPersonalCargoCapacity)
             throw new LocalEntryLeaseException();
         if (containers.HasFlag(ScopedContainers.AccountCargo) && reader.GetInt64(13) != assets.AccountCargoCapacity)
             throw new LocalEntryLeaseException();
@@ -431,13 +434,14 @@ internal sealed partial class MySqlStateStore
                 selected = WithWornItem(selected, item);
             }
             if (!await reader.NextResultAsync(token)) throw new InvalidDataException("Scoped account premium projection is absent");
-            long conqueror = 0, skillMaster = 0, crystal = 0, growth = 0;
+            long conqueror = 0, skillMaster = 0, blackDiamond = 0, crystal = 0, growth = 0;
             while (await reader.ReadAsync(token))
             {
                 switch (reader.GetInt64(0))
                 {
                     case LocalPremiumRules.Conqueror: conqueror = reader.GetInt64(1); break;
                     case LocalPremiumRules.SkillMaster: skillMaster = reader.GetInt64(1); break;
+                    case LocalPremiumRules.BlackDiamond: blackDiamond = reader.GetInt64(1); break;
                     case LocalPremiumRules.Crystal: crystal = reader.GetInt64(1); break;
                     case LocalPremiumRules.Growth: growth = reader.GetInt64(1); break;
                     default: throw new InvalidDataException("Unimplemented saved account premium type");
@@ -445,6 +449,7 @@ internal sealed partial class MySqlStateStore
             }
             if (conqueror != account.Premium.ConquerorExpiresAt
                 || skillMaster != account.Premium.SkillMasterExpiresAt
+                || blackDiamond != account.Premium.BlackDiamondExpiresAt
                 || crystal != account.Premium.CrystalExpiresAt
                 || growth != account.Premium.GrowthExpiresAt)
                 throw new LocalEntryLeaseException();

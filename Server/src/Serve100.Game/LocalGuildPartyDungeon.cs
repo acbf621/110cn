@@ -24,7 +24,7 @@ public static class LocalGuildPartyDungeonCombatRules
     public static bool SharedOwner(LocalDungeonState run,LocalDungeonDeathCommand report)=>Member(run,report.ReportedOwnerKey)
         &&LocalDungeonCombatRules.BodyMatches(report);
     public static bool PeerCombat(LocalDungeonState run,LocalDungeonDeathCommand report,LocalCharacter character)
-        =>report.ReportedOwnerKey!=character.Id&&SharedOwner(run,report);
+        =>Member(run,character.Id)&&SharedOwner(run,report);
     public static bool DefeatedMember(LocalAccountSnapshot account,LocalAssetsSnapshot assets,LocalDungeonState run)
         =>account.Selected is {Gameplay.Progression.Hp:0} selected&&run.Current(account)&&Member(run,selected.Id)
             &&assets.BelongsTo(account)&&LocalRevivalRules.HasCommittedPlayerDeath(assets,run);
@@ -77,11 +77,12 @@ public static class LocalGuildPartyDungeonWriteRules
             ||members.Select(m=>m.Expected.OwnerGuid).Distinct().Count()!=members.Length||members.Select(m=>m.Character.Id).Distinct().Count()!=members.Length
             ||members.Any(m=>!plan.Roster.Members.Any(r=>r.Identity.Session.Id==m.Expected.OwnerGuid&&r.Identity.Character==m.Character.Id)))
             throw new InvalidDataException("Guild party write lacks its exact distinct real account cohort");
-        bool personal=plan.Command is LocalPlayerDeathCommand or LocalCoinRevivalCommand or LocalDeathExpiryCommand
+        bool peerAssist=plan.Command is LocalCoinRevivalCommand {IsPeerAssist:true};
+        bool personal=!peerAssist&&(plan.Command is LocalPlayerDeathCommand or LocalCoinRevivalCommand or LocalDeathExpiryCommand
             or LocalDungeonPickupCommand or LocalDungeonPickupBatchCommand or LocalDungeonFreeCardCommand or LocalDungeonPaidCardCommand
             or LocalDungeonCardTimeoutCommand or LocalDungeonCardScrollCommand or LocalDungeonCardLayoutCommand or LocalDungeonCardSkipCommand
-            or LocalDungeonSettlementExitCommand {Action:2} or LocalDungeonLuckTickCommand;
-        if(personal?members.Length!=1:members.Length!=plan.Roster.Members.Length)
+            or LocalDungeonSettlementExitCommand {Action:2} or LocalDungeonLuckTickCommand);
+        if(peerAssist?members.Length!=2:(personal?members.Length!=1:members.Length!=plan.Roster.Members.Length))
             throw new InvalidDataException("Guild party event must contain every shared participant or its sole personal owner");
         var next=current.Progress;bool changed=false;
         if(plan.Command is LocalGuildPartyDungeonReturnCommand expired)expired.Validate(members);

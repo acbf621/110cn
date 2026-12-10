@@ -32,7 +32,8 @@ internal static partial class MySqlSchemaMigrations
         }
         // Validate every old table before the first new DDL, never repair old
         // player facts or change their definitions as part of the raid step.
-        foreach(var table in MySqlSchemaDefinition.PreRaidLocalEntry.Select(MySqlSchemaDefinition.WithExtendedCargo))
+        var latestByName = MySqlSchemaDefinition.ForModule("local-entry").ToDictionary(t => t.Name, StringComparer.Ordinal);
+        foreach(var table in MySqlSchemaDefinition.PreRaidLocalEntry.Select(t => latestByName.TryGetValue(t.Name, out var latest) ? latest : t))
             if(!preparing||present.ContainsKey(table.Name))await MySqlSchemaValidator.ValidateTableAsync(db,table,token);
         if(preparing)return; // The common ordered CREATE loop first creates FK parents.
         foreach(var table in tables)

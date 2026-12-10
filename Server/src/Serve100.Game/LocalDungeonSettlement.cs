@@ -59,9 +59,18 @@ public sealed record LocalDungeonCardLayoutCommand : SessionCommand
 {
     public bool Client110Bridge { get; init; }
 }
-public sealed record LocalDungeonCardSkipCommand : SessionCommand;
-public sealed record LocalDungeonFreeCardCommand(byte Member=0,bool Automatic=false,ImmutableArray<byte> CompleteBody=default) : SessionCommand;
-public sealed record LocalDungeonCardTimeoutCommand(Guid RunId,long OpenedAt) : SessionCommand;
+public sealed record LocalDungeonCardSkipCommand : SessionCommand
+{
+    public bool Client110Bridge { get; init; }
+}
+public sealed record LocalDungeonFreeCardCommand(byte Member=0,bool Automatic=false,ImmutableArray<byte> CompleteBody=default) : SessionCommand
+{
+    public bool Client110Bridge { get; init; }
+}
+public sealed record LocalDungeonCardTimeoutCommand(Guid RunId,long OpenedAt) : SessionCommand
+{
+    public bool Client110Bridge { get; init; }
+}
 public sealed record LocalDungeonPaidCardCommand(byte Member,ImmutableArray<byte> CompleteBody) : SessionCommand;
 public sealed record LocalDungeonSettlementExitCommand(byte Action,byte Option,ImmutableArray<byte> CompleteBody) : SessionCommand;
 public enum LocalDungeonSettlementStatus { Entered,EntryReplay,Completed,ResultReplay,Scroll,Layout,FreeCard,EmptyPaidCard,ChoicePreview,Exited,ExitReplay,Rejected,LeaseLost,PersistenceFailure,ObjectConfirmed,PendingConfirmation,ConfirmationSkipped,PaidCard,ExitConfirmed,MovieCompleted,MovieReplay,CardTimeoutSkipped,RetiredWindow,NoResult,CardTimeoutBlocked,CardSkipObserved,WeiyangCompleted,ResultDeferred }
@@ -85,6 +94,8 @@ public sealed record LocalDungeonSettlementReceiptResult(uint ElapsedMillisecond
 
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public uint RankExperienceAward {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public uint BlackDiamondClearExperienceAward {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public uint RentalPointsAward {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]

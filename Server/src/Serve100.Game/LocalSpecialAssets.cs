@@ -133,7 +133,7 @@ public static class LocalSpecialAssetsRules
         || template.Kind==LocalSpecialItemKind.Avatar&&template.WornSlot==9&&slot==11);
     public static (byte List,ushort First,ushort Last) Bag(LocalSpecialItemKind kind,ushort expansion=0)
     {
-        if(expansion>360 || expansion%8!=0)throw new InvalidDataException("Avatar expansion is outside its native stages");
+        if(expansion>LocalCashAvatarCapacityRules.MaximumExpansion || expansion%8!=0)throw new InvalidDataException("Avatar expansion is outside its native stages");
         return kind switch
         {LocalSpecialItemKind.Avatar=>(1,0,checked((ushort)(119+expansion))),LocalSpecialItemKind.Pet=>(7,0,159),LocalSpecialItemKind.PetArtifact=>(7,160,215),
             LocalSpecialItemKind.RuneTotem=>(46,LocalRuneAssetsRules.FirstBagSlot,LocalRuneAssetsRules.LastBagSlot),
@@ -164,7 +164,7 @@ public static class LocalSpecialAssetsRules
     }
     public static void Validate(LocalSpecialAssetsState state,bool pending=false)
     {
-        if(state.AvatarExpansion>360 || state.AvatarExpansion%8!=0 || state.Items.IsDefault || state.Items.Length>LocalRuneAssetsRules.MaximumSpecialAssets)
+        if(state.AvatarExpansion>LocalCashAvatarCapacityRules.MaximumExpansion || state.AvatarExpansion%8!=0 || state.Items.IsDefault || state.Items.Length>LocalRuneAssetsRules.MaximumSpecialAssets)
             throw new InvalidDataException("Special asset containers or slots are invalid");
         var slots=new HashSet<(byte,ushort)>(state.Items.Length);
         var identities=new HashSet<Guid>(state.Items.Length*2);

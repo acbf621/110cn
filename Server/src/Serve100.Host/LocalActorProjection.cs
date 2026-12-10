@@ -8,6 +8,52 @@ public static class LocalActorProjection
 {
     internal static Func<LocalAccountSnapshot?, LocalCharacter, LocalAssetsSnapshot?, uint>? Client110FameResolver;
     internal static Func<ILocalClient110GrowthCatalog?>? Client110GrowthCatalogResolver;
+    internal static Func<ILocalPetHatchCatalog?>? Client110PetHatchCatalogResolver;
+
+    internal static (uint PocketGold, ushort AvatarCount, ushort CreatureCount) ComputeClient110PocketCounts(
+        LocalAccountSnapshot? account,
+        LocalCharacter character,
+        LocalAssetsSnapshot? assets,
+        ILocalPetHatchCatalog? petHatches,
+        long nowSec)
+    {
+        long totalGold = Math.Max(0L, assets?.Gold ?? 0L)
+            + Math.Max(0L, assets?.AccountCargoGold ?? account?.AccountCargoGold ?? 0L);
+        uint pocketGold = totalGold >= int.MaxValue ? (uint)int.MaxValue : (uint)totalGold;
+
+        int avatars = 0;
+        int creatures = 0;
+        foreach (var row in character.Gameplay.SpecialAssets.Items)
+        {
+            if (row.Attributes.ExpiresAt is { } exp && exp > 0 && exp <= nowSec)
+                continue;
+            if (row.Template.ResourceExpiration is { } resExp && resExp > 0 && resExp <= nowSec)
+                continue;
+
+            if (row.Avatar is not null && row.Location is 1 or 3)
+            {
+                avatars++;
+            }
+            else if (row.Pet is not null)
+            {
+                // 对齐 DNF.exe 0x144628850 (GetMyCreatureCountInMyPocket)：
+                // 穿戴槽 26 / 皮肤槽 33 直接计入；宠物栏 list=7 仅统计已孵化宠物（排除宠物蛋）。
+                if (row.Location == 3 && row.Slot is 26 or 33)
+                {
+                    creatures++;
+                }
+                else if (row.Location == 7 && (petHatches is null || petHatches.Get(row.Template.TemplateId) is null))
+                {
+                    creatures++;
+                }
+            }
+        }
+
+        return (
+            pocketGold,
+            (ushort)Math.Clamp(avatars, 0, short.MaxValue),
+            (ushort)Math.Clamp(creatures, 0, short.MaxValue));
+    }
 
     internal static uint ResolveClient110Fame(LocalAccountSnapshot? account, LocalCharacter character, LocalAssetsSnapshot? assets = null)
     {
@@ -143,9 +189,18 @@ public static class LocalActorProjection
             ?assets:null;
         if(character.Fame==0)
             character=character with {Fame=ResolveClient110Fame(account,account.Selected,currentAssets)};
+        var (pocketGold, pocketAvatars, pocketCreatures) = ComputeClient110PocketCounts(
+            account,
+            account.Selected,
+            currentAssets,
+            Client110PetHatchCatalogResolver?.Invoke(),
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         character=character with
         {
-            EquipmentSpecificity=ResolveClient110EquipmentSpecificity(account.Selected,currentAssets)
+            EquipmentSpecificity=ResolveClient110EquipmentSpecificity(account.Selected,currentAssets),
+            PocketGold=pocketGold,
+            PocketAvatarCount=pocketAvatars,
+            PocketCreatureCount=pocketCreatures
         };
         return currentAssets is not null
             ?LocalWeiyangProjection.Decorate(character,currentAssets):character;

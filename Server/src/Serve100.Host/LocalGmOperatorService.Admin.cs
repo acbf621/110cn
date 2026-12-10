@@ -574,7 +574,7 @@ public sealed partial class LocalGmOperatorService
         var frames = new List<byte[]>(8);
         var activeBatch = new List<(byte Type, ulong Remaining)>(4);
 
-        foreach (byte type in new[] { LocalPremiumRules.Conqueror, LocalPremiumRules.SkillMaster, LocalPremiumRules.Crystal, LocalPremiumRules.Growth })
+        foreach (byte type in new[] { LocalPremiumRules.Conqueror, LocalPremiumRules.SkillMaster, LocalPremiumRules.BlackDiamond, LocalPremiumRules.Crystal, LocalPremiumRules.Growth })
         {
             long beforeDeadline = LocalPremiumRules.Deadline(beforePremium, type);
             long deadline = LocalPremiumRules.Deadline(afterPremium, type);
@@ -592,6 +592,15 @@ public sealed partial class LocalGmOperatorService
 
         if (client110Bridge)
         {
+            byte vipTier = !duel && LocalPremiumRules.IsBlackDiamondActive(afterPremium, now)
+                ? LocalPremiumRules.BlackDiamondVipTier
+                : (byte)0;
+            if (vipTier > 0 || contractType == LocalPremiumRules.BlackDiamond
+                || beforePremium.BlackDiamondExpiresAt != afterPremium.BlackDiamondExpiresAt)
+            {
+                frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0,
+                    Client110MallGiftPackets.VipServiceNoticeOpcode, 0, Client110MallGiftPackets.VipServiceNoticeN487(vipTier)));
+            }
             frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0,
                 Client110MallGiftPackets.PremiumBatchNoticeOpcode, 0,
                 Client110MallGiftPackets.PremiumBatchNoticeN1755(activeBatch)));

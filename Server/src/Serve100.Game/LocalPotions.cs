@@ -260,11 +260,17 @@ public static class LocalPotionRules
     public static bool CanUse(LocalAccountSnapshot account,LocalDungeonState? run,LocalTownRecovery? recovery,
         LocalDungeonSettlementState? settlement,LocalChannelTownScene? townScene=null)
     {
+        if(!CanFeedPet(account,run,recovery,townScene))return false;
+        if(run is null||run.Phase==LocalDungeonPhase.Idle)return true;
+        return settlement?.Current(account,run)!=true;
+    }
+    public static bool CanFeedPet(LocalAccountSnapshot account,LocalDungeonState? run,LocalTownRecovery? recovery,
+        LocalChannelTownScene? townScene=null)
+    {
         if((!LocalChannelTownScene.ReadyTown(account,townScene)&&run?.Current(account)!=true)||account.Selected is not {Gameplay.Initialized:true} character
             ||recovery?.Current(account)==true||character.Gameplay.Progression.Hp==0)return false;
         if(run is null||run.Phase==LocalDungeonPhase.Idle)return true;
-        return LocalRevivalRules.Active(account,run)&&run.Death is null
-            &&settlement?.Current(account,run)!=true;
+        return LocalRevivalRules.Active(account,run)&&run.Death is null;
     }
     public static string Scene(LocalAccountSnapshot account,LocalDungeonState? run)
         =>$"{account.OwnerGuid:N}:{account.Epoch}:{account.Selected!.Id}:{account.Selected.Town}:{account.Selected.Area}:{run?.RunId:N}:{run?.Room?.X}:{run?.Room?.Y}:{run?.Definition?.Id}:{run?.Definition?.ResourceHash}";

@@ -261,7 +261,7 @@ public static class LocalGmQuestRules
         RequireBranch(character,quest);var state=character.Gameplay.Quests;
         if(state.Cleared.GetValueOrDefault(quest.Id)!=0)throw new InvalidDataException("Quest is already cleared");
         if(state.Active.TryGetValue(quest.Id,out var existing)){LocalQuestsRules.ValidateActive(quest,existing);return character;}
-        if(state.Active.Count>=20)throw new InvalidDataException("Active quest capacity is full");
+        if(state.Active.Count>=LocalQuestsRules.MaximumActiveWithGrowthGuide)throw new InvalidDataException("Active quest capacity is full");
         return character with {Gameplay=character.Gameplay with {Quests=state with {Active=state.Active.Add(quest.Id,LocalQuestsRules.InitialActive(quest))}}};
     }
     // Administrative clear flag only. It does not invent normal completion evidence or award EXP, materials, items or awakening.

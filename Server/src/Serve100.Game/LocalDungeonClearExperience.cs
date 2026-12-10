@@ -14,6 +14,8 @@ public sealed record LocalDungeonClearExperienceProof(string Policy,LocalDungeon
     public LocalDungeonRankExperienceRate? Rank {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public byte? GrowthBonusPercent {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public byte? BlackDiamondBonusPercent {get;init;}
 }
 public sealed record LocalDungeonRankExperienceRate(string ResourceHash,ImmutableArray<byte> Grades,ImmutableArray<decimal> Rates);
 
@@ -55,20 +57,42 @@ public static class LocalDungeonClearExperienceRules
         uint award=(uint)Math.Min(uint.MaxValue-basis,decimal.Truncate(basis*rate.Rates[index]));
         return (uint)Math.Min(award,ulong.MaxValue-before-basis);
     }
+    public static uint BlackDiamondAward(ImmutableArray<uint> totals,LocalDungeonClearExperienceRate rate,ulong before,
+        uint basisAndRankUsed,byte? blackDiamondBonusPercent)
+    {
+        if(blackDiamondBonusPercent is null)return 0;
+        if(blackDiamondBonusPercent!=LocalPremiumRules.BlackDiamondClearExpBonusPercent)
+            throw new InvalidDataException("Invalid clear experience black diamond bonus");
+        if(totals.IsDefault||totals.Length!=4||rate is null||rate.ResourceHash is not {Length:64}
+            ||rate.ResourceHash.Any(c=>!Uri.IsHexDigit(c))||rate.Multiplier<0||rate.Multiplier>1000)
+            throw new InvalidDataException("Invalid clear experience source");
+        decimal sum=totals.Aggregate(0m,(n,value)=>n+value);
+        uint baseAmount=(uint)Math.Min(uint.MaxValue,decimal.Truncate(sum*rate.Multiplier));
+        uint bonus=(uint)Math.Min((ulong)uint.MaxValue,(ulong)baseAmount*blackDiamondBonusPercent.Value/100UL);
+        ulong used=basisAndRankUsed;
+        ulong remaining=before>ulong.MaxValue-used?0:ulong.MaxValue-before-used;
+        return (uint)Math.Min(bonus,Math.Min(remaining,(ulong)uint.MaxValue-used));
+    }
     public static void Validate(LocalDungeonSettlementReceiptResult result,LocalDungeonState run)
     {
         if(result.ClearExperience is not {} proof)
         {
-            if(result.ClearExperienceAward!=0||result.RankExperienceAward!=0)throw new InvalidDataException("Clear experience lacks a permanent policy proof");
+            if(result.ClearExperienceAward!=0||result.RankExperienceAward!=0||result.BlackDiamondClearExperienceAward!=0)
+                throw new InvalidDataException("Clear experience lacks a permanent policy proof");
             return; // Legacy zero-award receipts stay zero, including on replay.
         }
         if(run.Definition is not {} definition||!Eligible(definition)||result.OculusReward is not null
             ||proof.Policy!=Policy||proof.After<proof.Before
             ||proof.GrowthBonusPercent is not (null or LocalDungeonCombatRules.GrowthContractBonusPercent)
-            ||proof.After-proof.Before!=(ulong)result.ClearExperienceAward+result.RankExperienceAward
+            ||proof.BlackDiamondBonusPercent is not (null or LocalPremiumRules.BlackDiamondClearExpBonusPercent)
+            ||proof.After-proof.Before!=(ulong)result.ClearExperienceAward+result.RankExperienceAward+result.BlackDiamondClearExperienceAward
             ||Award(result.MonsterExperienceTotals,proof.Rate,proof.Before,proof.GrowthBonusPercent)!=result.ClearExperienceAward)
             throw new InvalidDataException("Frozen clear experience conflicts with its source or restrictions");
         uint rank=proof.Rank is {} rate?RankAward(result.ClearExperienceAward,result.RankPoint,rate,proof.Before):0;
         if(rank!=result.RankExperienceAward)throw new InvalidDataException("Rank experience differs from its frozen resources and score");
+        uint blackDiamond=BlackDiamondAward(result.MonsterExperienceTotals,proof.Rate,proof.Before,
+            checked(result.ClearExperienceAward+result.RankExperienceAward),proof.BlackDiamondBonusPercent);
+        if(blackDiamond!=result.BlackDiamondClearExperienceAward)
+            throw new InvalidDataException("Black diamond clear experience differs from its frozen resources");
     }
 }

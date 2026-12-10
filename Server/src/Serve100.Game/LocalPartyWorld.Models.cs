@@ -77,8 +77,9 @@ public sealed record LocalPartyPreferences(byte KindRaw,byte TitleStyle,Immutabl
     public ushort SemiRaidMode {get;init;}
     public bool EvildomChallenge {get;init;}
     public bool AllowClient110OrdinarySemiRaid {get;init;}
+    public bool Client110UnknownForest {get;init;}
     public bool Valid=>KindRaw<=1&&TitleStyle<=7&&!TitleBytes.IsDefault&&TitleBytes.Length<=63
-        &&(TitleStyle==0||TitleBytes.IsEmpty)&&Capacity is >=1 and <=4&&Difficulty<=5&&DetailRaw8<=1&&(OptionsRaw&~7)==0
+        &&(TitleStyle==0||TitleBytes.IsEmpty)&&Capacity>=1&&Capacity<=(Client110UnknownForest&&SemiRaidType==16?6:4)&&Difficulty<=5&&DetailRaw8<=1&&(OptionsRaw&~7)==0
         &&(SemiRaidType switch
         {
             0=>SemiRaidMode==0&&(!EvildomChallenge||Capacity==4),
@@ -92,6 +93,7 @@ public sealed record LocalPartyPreferences(byte KindRaw,byte TitleStyle,Immutabl
     internal bool MatchesScope(LocalPartyIdentity identity)
     {
         if(!Valid||EvildomChallenge!=identity.EvildomChallenge)return false;
+        if(Client110UnknownForest&&(identity.RaidChannel!=87||identity.Channel!=87||SemiRaidType!=16))return false;
         if(identity.SemiRaidType==5)return identity.RaidChannel==0&&identity.Channel==54&&!EvildomChallenge&&SemiRaidType==5;
         if(identity.EvildomChallenge)return identity.RaidChannel==0&&identity.Channel==66&&identity.SemiRaidType==0&&SemiRaidType==0;
         if(identity.SemiRaidType!=0)return false;
@@ -114,7 +116,7 @@ public sealed record LocalPartyPreferences(byte KindRaw,byte TitleStyle,Immutabl
         &&TitleBytes.AsSpan().SequenceEqual(other.TitleBytes.AsSpan())&&Capacity==other.Capacity&&Difficulty==other.Difficulty
         &&DetailRaw6==other.DetailRaw6&&DetailRaw8==other.DetailRaw8&&Dungeon==other.Dungeon&&OptionsRaw==other.OptionsRaw
         &&SemiRaidType==other.SemiRaidType&&SemiRaidMode==other.SemiRaidMode&&EvildomChallenge==other.EvildomChallenge
-        &&AllowClient110OrdinarySemiRaid==other.AllowClient110OrdinarySemiRaid;
+        &&AllowClient110OrdinarySemiRaid==other.AllowClient110OrdinarySemiRaid&&Client110UnknownForest==other.Client110UnknownForest;
 }
 
 public sealed record LocalPartyMember(LocalPartyIdentity Identity,byte Slot);

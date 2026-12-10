@@ -174,6 +174,18 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
     }
     public bool IsMythology(LocalItemTemplate saved)=>saved.Kind==LocalItemKind.Equipment
         &&_mythologyResources.TryGetValue(saved.TemplateId,out var hash)&&hash==saved.ResourceHash;
+    public bool IsConsumableBagItem(LocalItemTemplate saved)
+    {
+        if(saved.Kind!=LocalItemKind.Stackable)return false;
+        var prepared=Get(saved.TemplateId)??GetGm(saved.TemplateId);
+        if(prepared is null&&_resources.BudgetPolicy.IsClient110&&_resources.TryResolve("stackable",saved.TemplateId) is not null)
+        {
+            try{PrepareGm(saved.TemplateId);prepared=GetGm(saved.TemplateId);}
+            catch(InvalidDataException){}
+        }
+        return prepared is {Kind:LocalItemKind.Stackable,FirstBagSlot:65,LastBagSlot:120}
+            &&prepared.ResourceHash==saved.ResourceHash;
+    }
     private void RememberMythology(LocalItemTemplate template,string definition)
     {
         if(template.Kind==LocalItemKind.Equipment&&CommerceResourceTexts.Section(definition,"rarity").Trim()=="7")

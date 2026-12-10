@@ -13,6 +13,9 @@ public sealed class LocalGmWalletOutbox(string root, Guid databaseId = default)
     private readonly string directory = databaseId == Guid.Empty
         ? Path.Combine(Path.GetFullPath(root), "runtime", "gm-wallet-outbox")
         : Path.Combine(Path.GetFullPath(root), "runtime", "gm-wallet-outbox", databaseId.ToString("N"));
+    private readonly object sync = new();
+    private readonly Dictionary<Guid, Entry> queuedIndex = new();
+    private readonly HashSet<Guid> terminalIndex = new();
     private string FilePath(Guid id) => Path.Combine(directory, id.ToString("N") + ".json");
     public static void Validate(LocalGmWalletGrantCommand intent)
     {
@@ -46,35 +49,77 @@ public sealed class LocalGmWalletOutbox(string root, Guid databaseId = default)
     public Entry Enqueue(LocalGmWalletGrantCommand intent)
     {
         Validate(intent);
-        using var lease = Lock();
-        if (Read(intent.OperationId) is { } previous)
+        lock (sync)
         {
-            if (previous.Intent != intent) throw new InvalidDataException("Wallet operation conflicts with its saved intent");
-            return previous;
+            using var lease = Lock();
+            if (Read(intent.OperationId) is { } previous)
+            {
+                if (previous.Intent != intent) throw new InvalidDataException("Wallet operation conflicts with its saved intent");
+                TrackLocked(previous);
+                return previous;
+            }
+            SyncPendingLocked();
+            if (queuedIndex.Count >= 1000) throw new InvalidDataException("Pending wallet intent limit is 1000");
+            var entry = new Entry(intent, "Queued", DateTimeOffset.UtcNow, DatabaseId: databaseId);
+            Save(entry, false);
+            TrackLocked(entry);
+            return entry;
         }
-        if (Pending().Take(1000).Count() >= 1000) throw new InvalidDataException("Pending wallet intent limit is 1000");
-        var entry = new Entry(intent, "Queued", DateTimeOffset.UtcNow, DatabaseId: databaseId);
-        Save(entry, false); return entry;
     }
     public IEnumerable<Entry> Pending()
     {
-        if (!Directory.Exists(directory)) yield break;
-        foreach (string path in Directory.EnumerateFiles(directory, "*.json"))
-            if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id) && Read(id) is { State: "Queued" } entry)
-                yield return entry;
+        lock (sync)
+        {
+            SyncPendingLocked();
+            return queuedIndex.Values.ToArray();
+        }
     }
     public void Complete(LocalGmWalletGrantCommand intent, string state, string result)
     {
         if (state is not ("Delivered" or "Rejected")) throw new InvalidDataException("Invalid terminal wallet state");
-        using var lease = Lock();
-        var previous = Read(intent.OperationId) ?? throw new InvalidDataException("Wallet intent is absent");
-        if (previous.Intent != intent) throw new InvalidDataException("Wallet operation conflicts with its saved intent");
-        if (previous.State != "Queued")
+        lock (sync)
         {
-            if (previous.State != state || previous.Result != result) throw new InvalidDataException("Wallet terminal result conflicts");
+            using var lease = Lock();
+            var previous = Read(intent.OperationId) ?? throw new InvalidDataException("Wallet intent is absent");
+            if (previous.Intent != intent) throw new InvalidDataException("Wallet operation conflicts with its saved intent");
+            if (previous.State != "Queued")
+            {
+                if (previous.State != state || previous.Result != result) throw new InvalidDataException("Wallet terminal result conflicts");
+                TrackLocked(previous);
+                return;
+            }
+            var updated = previous with { State = state, Result = result };
+            Save(updated, true);
+            TrackLocked(updated);
+        }
+    }
+    private void TrackLocked(Entry entry)
+    {
+        if (entry.State == "Queued")
+        {
+            terminalIndex.Remove(entry.Intent.OperationId);
+            queuedIndex[entry.Intent.OperationId] = entry;
+        }
+        else
+        {
+            queuedIndex.Remove(entry.Intent.OperationId);
+            terminalIndex.Add(entry.Intent.OperationId);
+        }
+    }
+    private void SyncPendingLocked()
+    {
+        if (!Directory.Exists(directory))
+        {
+            queuedIndex.Clear();
+            terminalIndex.Clear();
             return;
         }
-        Save(previous with { State = state, Result = result }, true);
+        foreach (string path in Directory.EnumerateFiles(directory, "*.json"))
+        {
+            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id)) continue;
+            if (terminalIndex.Contains(id) || queuedIndex.ContainsKey(id)) continue;
+            if (Read(id) is { } entry) TrackLocked(entry);
+        }
     }
     private void Save(Entry entry, bool overwrite)
     {

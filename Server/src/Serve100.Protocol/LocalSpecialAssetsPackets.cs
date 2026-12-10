@@ -44,7 +44,7 @@ public static class LocalSpecialAssetsPackets
     }
     public static byte[] AvatarBag(IReadOnlyList<LocalSpecialItemView> items,ushort expansion=0)
     {
-        if(expansion>360 || expansion%8!=0 || items.Count>120+expansion
+        if(expansion>520 || expansion%8!=0 || items.Count>120+expansion
             || items.Any(r=>r.Slot>=120+expansion || r.Avatar is null || r.Pet is not null) || items.Select(r=>r.Slot).Distinct().Count()!=items.Count)
             throw new ProtocolException("Avatar bag rows are invalid");
         var w=new PacketWriter(5+items.Count*(153+46)).U8(1).U16(expansion).U16((ushort)items.Count);foreach(var row in items.OrderBy(r=>r.Slot)){w.Raw(Core(row));AvatarSuffix(w,row.Avatar!);}return w.Bytes();

@@ -23,7 +23,8 @@ public static partial class LocalDungeonCombatRules
         if(input.Version==UnattributedVersion)
         {
             var body=Convert.FromBase64String(input.Body).ToImmutableArray();
-            var report=new LocalDungeonDeathCommand(input.Actor,ushort.MaxValue,body);
+            ushort reportedOwner=body.Length>=6?BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan()[4..]):ushort.MaxValue;
+            var report=new LocalDungeonDeathCommand(input.Actor,reportedOwner,body);
             var monster=new LocalDungeonMonster(input.Code,input.Level,input.Type,input.BlocksRoom){Dummy=input.Dummy,AiScriptIndex=input.AiScriptIndex};
             bool storyBoss=definition is not null&&room is not null
                 ?IsScriptedStoryBossDeath(report,room,index,definition)
@@ -65,6 +66,8 @@ public static partial class LocalDungeonCombatRules
     public const byte GrowthContractBonusPercent=20;
     public static bool HasGrowthContractBonus(LocalAccountSnapshot account,LocalChannelState? channel,DateTimeOffset now)
         =>!LocalSkillBuilds.IsDuel(channel)&&LocalPremiumRules.Remaining(account.Premium,LocalPremiumRules.Growth,now)>0;
+    public static bool HasBlackDiamondBonus(LocalAccountSnapshot account,LocalChannelState? channel,DateTimeOffset now)
+        =>!LocalSkillBuilds.IsDuel(channel)&&LocalPremiumRules.IsBlackDiamondActive(account.Premium,now);
     public static uint ApplyGrowthContractBonus(uint baseExperience)
         =>baseExperience==0?0:(uint)Math.Min((ulong)uint.MaxValue,(ulong)baseExperience*(100UL+GrowthContractBonusPercent)/100UL);
     public static bool SupportedDeathSource(LocalDungeonDeathReceiptInput input)=>input.EvildomParty is not null
@@ -202,19 +205,19 @@ public static partial class LocalDungeonCombatRules
     public static bool IsGaeBolgPhase4Dungeon(LocalDungeonDefinition? definition)
         =>definition is {Id:GaeBolgF4DungeonId,MazeIndex:1};
     /// <summary>
-    /// 代号：盖波加 F4 (100003325) 脚本自毁上报放行：
+    /// 代号：盖波加 F4 (100003325) 脚本自毁与战车载具击杀上报放行：
     /// 1) 1/2 阶段（Maze 0 map100008839）：赫兹 (109015883) 开局受 [HP LIMIT ON] 1 保护，击杀时由 e13_die_phase_01 / e14_die_phase_02
     ///    执行 [HP LIMIT OFF] + [DESTROY] 上报 owner=FFFF；
     /// 2) 3/4 阶段（Maze 1 map100008824）：赫兹 (109015883) 在 2Phase 末尾由 e15_die_phase_03 [DESTROY] 自毁上报 owner=FFFF；
     ///    Final_ClearDummy (109015736) 在检测到 109015730==0 后 100ms 通过 ACT [DESTROY] 自毁上报 owner=FFFF；
-    ///    盖波加本体 (109015730) 在四面脚本终结/同步清场时也可能以 owner=FFFF 上报。
+    ///    盖波加本体 (109015730) 在玩家驾驶战车击杀时会上报载具 ActorKey（非玩家 ID 也非 FFFF），或在四面脚本终结/同步清场时以 owner=FFFF 上报。
     /// 精确绑定副本/地图/模板码，按零奖励无归属移除放行并保持提交与回放校验完全一致。
     /// </summary>
     public static bool IsGaeBolgPhase4ScriptedKill(LocalDungeonDeathCommand report,LocalDungeonMonster monster,uint dungeonId,uint mapId)
         =>dungeonId==GaeBolgF4DungeonId
             &&(mapId==GaeBolgPhase4BossMapId&&monster.Code is 109015730u or 109015736u or GaeBolgHerzMonsterCode
                 ||mapId==GaeBolgPhase1To2BossMapId&&monster.Code==GaeBolgHerzMonsterCode)
-            &&!report.GmAuthorized&&BodyMatches(report)&&report.ReportedOwnerKey==ushort.MaxValue;
+            &&!report.GmAuthorized&&BodyMatches(report);
 
     /// <summary>
     /// 贵族机要（原版 400001974..400002065）与贵族机要：暮色（100003315）脚本自毁上报放行：
@@ -304,6 +307,7 @@ public static partial class LocalDungeonCombatRules
                 .Any(row=>row.m.Type==3&&row.m.BlocksRoom&&next.DeadActors.Contains(checked((ushort)(lotusFirst+row.i))));
         }
         if(LocalSkyTowerFinaleStory.Layer(next.Definition,room))return false;
+        if(next.InCinematicInterlude&&next.Room is {} birdieBase&&LocalWisdomStory.SolidarisBirdieSequence(next.Definition,birdieBase))return false;
         // 110CN 剧情本（如白云灯塔 100003344、白云溪谷 100003347、索利达里斯 100003384 等）：
         // 底座 Boss 房含过场 [cinematic][dummy][boss]（如 75099/109015750），而真正战斗怪/Boss
         // 位于同坐标 layered 层（layer.Monsters.Any(m => m.BlocksRoom)）。在未切入 layered 层前

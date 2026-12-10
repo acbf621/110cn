@@ -20,15 +20,18 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
     private readonly Dictionary<Guid,Deadline> _deadlines=[];
     private readonly HashSet<Deadline> _work=[];
     private readonly CancellationTokenSource _stop=new();
+    private Action<LocalPartyChange,RouteContext>? _partyPublisher;
     private Exception? _failure;
     private bool _disposed;
 
+    internal void BindPartyPublisher(Action<LocalPartyChange,RouteContext> publishParty)=>_partyPublisher=publishParty;
+
     public async ValueTask<RouteResult?> HandleAsync(WirePacket packet,RouteContext source,CancellationToken token,Action<LocalPartyChange,RouteContext>? publishParty=null)
     {
+        if(publishParty is not null)_partyPublisher??=publishParty;
         var identity=LocalPartyIdentity.CaptureSelection(source.Session,source.ChannelId);
         var roster=coordinator.ForSession(source.Session.Id)?.Roster??(identity is null?null:world.For(identity));
-        var leader=roster?.Members.FirstOrDefault(m=>m.Identity.Session.Id==roster.Leader)?.Identity.Session??source.Session;
-        var gate=LocalSessionProjectionGate.For(leader);
+        var gate=roster is not null?LocalSessionProjectionGate.ForParty(roster.Generation):LocalSessionProjectionGate.For(source.Session);
         await gate.WaitAsync(token);
         try{return await HandleCoreAsync(packet,source,token,publishParty);}
         finally{gate.Release();}
@@ -58,10 +61,76 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
             }
             finally
             {
-                if(departure.PartyChange is {} changed)publishParty?.Invoke(changed,source);
-                await ProjectAsync(departure,source,packet,CancellationToken.None);
+                bool departurePublished=false;
+                if(departure.PartyChange is {} changed&&publishParty is not null)
+                {
+                    publishParty(kick is not null?changed with {Status="Kicked"}:changed,source);
+                    departurePublished=true;
+                }
+                await ProjectAsync(departure,source,packet,CancellationToken.None,partyChangePublished:departurePublished);
             }
             return new("LocalPartyDungeon"+departure.Status,departure.Reason);
+        }
+        byte? retreatExitOption=null;
+        if(active&&source.Client110Bridge&&packet.Opcode==72&&coordinator.ForSession(source.Session.Id) is {} exitCohort)
+        {
+            LocalDungeonSettlementExit exit110;
+            try {exit110=Client110DungeonPackets.ReadExit110(packet.Body);}
+            catch(ProtocolException){return null;}
+            bool isLeader=exitCohort.Roster.Leader==source.Session.Id;
+            bool multiMember=exitCohort.Roster.Members.Length>1;
+            bool semiRaid=LocalPartyDungeonCoordinator.IsClient110AdvancedSemiRaidDungeon(exitCohort.Run.Definition?.Id??0u);
+            if(Client110DungeonModule.TryMatchUnsettledRetreat110(source.Session.Snapshot,exit110))
+            {
+                if(!isLeader&&multiMember&&semiRaid)
+                {
+                    await source.SendAsync(Frame(1,72,packet.Sequence,Client110DungeonPackets.ExitRejected110(exit110.Option)),token);
+                    await source.SendAsync(Frame(0,488,0,LocalServerNoticePackets.Announcement("当前处于高级地下城队伍中，请由队长带队撤退或返回等候区（如需单独离开可使用退队功能）。")),token);
+                    return new("LocalPartyDungeonExitDenied","Non-leader cannot retreat the whole semi-raid party");
+                }
+                retreatExitOption=exit110.Option;
+            }
+            else if(!isLeader&&multiMember)
+            {
+                if(exit110.Action==2)
+                {
+                    if(exit110.Option is 0 or 1)
+                    {
+                        await source.SendAsync(Frame(1,72,packet.Sequence,Client110DungeonPackets.ExitRejected110(exit110.Option)),token);
+                        return new("LocalPartyDungeonChoiceDenied","Only the current leader can rechallenge or select another dungeon");
+                    }
+                    return null;
+                }
+                if(exit110.Option is 0 or 1)
+                {
+                    await source.SendAsync(Frame(1,72,packet.Sequence,Client110DungeonPackets.ExitRejected110(exit110.Option)),token);
+                    await source.SendAsync(Frame(0,488,0,LocalServerNoticePackets.Announcement("只有队长可以选择再次挑战或切换地下城。")),token);
+                    return new("LocalPartyDungeonExitDenied","Only the current leader can rechallenge or select another dungeon");
+                }
+                if(!semiRaid&&LocalOperationHopeAdmission.IsOrdinaryPartyRun(exitCohort.Run))
+                {
+                    var actor=LocalPartyIdentity.CaptureSelection(source.Session,source.ChannelId);
+                    var departure=actor is not null?await coordinator.LeaveOrdinaryAsync(actor,null,token)
+                        :new LocalPartyDungeonResult(false,"Rejected","No active ordinary party selection",exitCohort.Roster,[]);
+                    if(!departure.Accepted)
+                    {
+                        await source.SendAsync(Frame(1,72,packet.Sequence,Client110DungeonPackets.ExitRejected110(exit110.Option)),token);
+                        return new("LocalPartyDungeon"+departure.Status,departure.Reason);
+                    }
+                    var publisher=publishParty??_partyPublisher;
+                    bool departurePublished=false;
+                    if(departure.PartyChange is {} changed&&publisher is not null)
+                    {
+                        publisher(changed,source);
+                        departurePublished=true;
+                    }
+                    await ProjectAsync(departure,source,packet,CancellationToken.None,partyChangePublished:departurePublished,exitOption:exit110.Option);
+                    return new("LocalPartyDungeon"+departure.Status,departure.Reason);
+                }
+                await source.SendAsync(Frame(1,72,packet.Sequence,Client110DungeonPackets.ExitRejected110(exit110.Option)),token);
+                await source.SendAsync(Frame(0,488,0,LocalServerNoticePackets.Announcement("请由队长带队返回城镇（如需单独离开可使用退队功能）。")),token);
+                return new("LocalPartyDungeonExitDenied","Only the current leader can return the whole special party to town");
+            }
         }
         LocalWeiyangDungeonCommand? compass=null;
         if(packet.Opcode==LocalWeiyangPackets.DungeonCommand&&(active||world.RequiresSharedAdmission(source.Session.Id)))
@@ -73,19 +142,21 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
             }
             catch(ProtocolException){return null;} // The native handler projects the malformed-request response.
         }
-        if(compass is null&&!admission&&!(active&&packet.Opcode is 37 or 45 or 191 or 42 or 132))return null;
+        if(compass is null&&retreatExitOption is null&&!admission&&!(active&&packet.Opcode is 37 or 45 or 191 or 42 or 132))return null;
         var identity=LocalPartyIdentity.CaptureSelection(source.Session,source.ChannelId);
         if(identity is null)throw new LocalEntryLeaseException();
-        SessionCommand command=(SessionCommand?)compass??packet.Opcode switch
-        {
-            15=>new LocalDungeonSelectCommand(LocalDungeonPackets.ReadSelector(packet.Body)),
-            16=>Enter(packet.Body,source.Client110Bridge),
-            37=>Loaded(packet.Body),
-            45=>Move(packet,source.Client110Bridge),
-            191=>Control(packet.Body),
-            132=>Return(packet.Body,true),
-            _=>Return(packet.Body,false)
-        };
+        SessionCommand command=(SessionCommand?)compass??(retreatExitOption is not null
+            ?new LocalDungeonReturnCommand()
+            :packet.Opcode switch
+            {
+                15=>new LocalDungeonSelectCommand(LocalDungeonPackets.ReadSelector(packet.Body)),
+                16=>Enter(packet.Body,source.Client110Bridge),
+                37=>Loaded(packet.Body),
+                45=>Move(packet,source.Client110Bridge),
+                191=>Control(packet.Body),
+                132=>Return(packet.Body,true),
+                _=>Return(packet.Body,false)
+            });
         if(packet.Opcode==45&&source.Client110Bridge&&coordinator.ForSession(source.Session.Id) is {} moveCohort)
         {
             foreach(var member in moveCohort.Roster.Members)
@@ -105,14 +176,20 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
         bool memberRequirement=rejected?.Rejection is LocalDungeonRejection.FatigueUnavailable or LocalDungeonRejection.LevelTooLow
             or LocalDungeonRejection.Client110FameUnavailable or LocalDungeonRejection.Client110DifficultyLocked
             or LocalDungeonRejection.OperationHopeCountUnavailable or LocalDungeonRejection.OperationHopeCountInvalid;
-        if(result.PartyChange is {} change)publishParty?.Invoke(change,source);
-        if(!entryCostRefused&&!memberRequirement)await ProjectAsync(result,source,packet,CancellationToken.None);
+        bool publishedByParty=false;
+        if(result.PartyChange is {} change&&publishParty is not null)
+        {
+            publishParty(change,source);
+            publishedByParty=true;
+        }
+        if(!entryCostRefused&&!memberRequirement)await ProjectAsync(result,source,packet,CancellationToken.None,partyChangePublished:publishedByParty,exitOption:retreatExitOption);
         if(!result.Accepted)
         {
             byte[] body=packet.Opcode switch
             {
                 1782=>LocalWeiyangPackets.Rejected(),16=>EntryFailure(result,source.Client110Bridge),
                 15=>source.Client110Bridge?Client110DungeonPackets.SelectRejected(4):LocalEntryPackets.Failure(4),
+                72 when retreatExitOption is {} opt=>Client110DungeonPackets.ExitRejected110(opt),
                 45=>[0,4,0],_=>[]
             };
             var frames=new List<byte[]>();
@@ -171,12 +248,83 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
         return new("LocalPartyDungeon"+result.Status,result.Reason);
     }
 
+    internal bool HasActiveCohort(Guid partyGeneration)=>coordinator.HasCohort(partyGeneration);
+
+    internal async ValueTask<(bool Accepted,string? Reason)> TryRejoinOrdinaryDungeonAsync(
+        LocalPartyIdentity rejoining,
+        ushort partyId,
+        Guid expectedGeneration,
+        byte preferredSlot,
+        Guid expectedRunId,
+        Guid originalFactOwner,
+        long originalFactEpoch,
+        System.Collections.Immutable.ImmutableDictionary<uint,LocalDungeonGroundDrop> originalGroundDrops,
+        RouteContext source,
+        ushort sequence,
+        Action<LocalPartyChange,RouteContext> publishPartyToActivePeers,
+        Action<LocalPartyRoster,RouteContext,LocalPartyIdentity> sendFullRosterToRejoiner,
+        CancellationToken token)
+    {
+        var gate=LocalSessionProjectionGate.ForParty(expectedGeneration);
+        await gate.WaitAsync(token);
+        try
+        {
+            var result=await coordinator.RejoinOrdinaryAsync(
+                rejoining,partyId,expectedGeneration,preferredSlot,expectedRunId,originalFactOwner,originalFactEpoch,originalGroundDrops,token);
+            if(!result.Accepted||result.Roster is not {} afterRoster)
+                return (false,result.Reason);
+
+            // 1) 先向重连者本人回 1B ACK1646([1]) 与完整名册/端点表
+            await source.SendAsync(Frame(1,Client110PartyPackets.RejoinPartyOpcode,sequence,Client110PartyPackets.RejoinPartyAccepted110()),token);
+            sendFullRosterToRejoiner(afterRoster,source,rejoining);
+
+            // 2) 向已在副本内的老队友发送增量加人序列（Mode0 + PeerMode1 + N11 + N9(kind=2) + N26 + N3 + N153）
+            if(result.PartyChange is {} changed)
+                publishPartyToActivePeers(changed,source);
+
+            // 3) 向重连者下发队友 PeerMode1 + N3 + N26 + 44B N27（将客户端从城镇 GameState=1 切换至副本 GameState=2），紧接 EntryResumed (N28 + N29 + N3)
+            var rejoinFrames=new List<byte[]>();
+            var capture=source with
+            {
+                SendAsync=(bytes,_)=>{rejoinFrames.Add(bytes);return ValueTask.CompletedTask;},
+                RecordResultAsync=(_,_)=>ValueTask.CompletedTask
+            };
+            var ctx110=Client110DungeonModule.WithBridgeFlag(capture);
+            foreach(var entry in afterRoster.Members)
+            {
+                var peer=Find(source,entry.Identity);
+                var character=peer?.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                if(peer is null||character is null)continue;
+                var view=LocalEntryModule.View(character);
+                await ctx110.SendAsync(Frame(0,2,0,LocalActorProjection.Client110Mode0(ctx110,peer.Session.Snapshot,view)),token);
+                if(peer.Session!=source.Session)
+                    await ctx110.SendAsync(Frame(0,2,0,LocalActorProjection.Client110PeerMode1(ctx110,peer.Session.Snapshot,peer.Session.Id,view)),token);
+            }
+            foreach(var member in afterRoster.Members)
+                await ctx110.SendAsync(Frame(0,3,0,LocalDungeonPackets.State(member.Identity.Character)),token);
+            byte hostSlot=afterRoster.Members.Single(m=>m.Identity.Session.Id==afterRoster.Leader).Slot;
+            await ctx110.SendAsync(Frame(0,26,0,LocalPartyP2pPackets.Host(hostSlot,afterRoster.Settings.Client110UnknownForest)),token);
+            await ctx110.SendAsync(Frame(0,27,0,Client110DungeonPackets.EmptyN27()),token);
+
+            if(result.Members.FirstOrDefault(m=>m.Identity==rejoining)?.Outcome is LocalDungeonOutcome resumed)
+            {
+                var synthetic=new WirePacket(TransportKind.Game,PacketDirection.ClientToServer,1,Client110PartyPackets.RejoinPartyOpcode,0,false,[],[]);
+                await SendClient110DungeonAsync(synthetic,resumed,capture,0,isRequester:false,partyChanged:true,afterRoster,source,token);
+            }
+            Queue(source,rejoinFrames,()=>rejoining.IsCurrent(false)&&coordinator.For(rejoining)?.Run.RunId==expectedRunId);
+            return (true,null);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     public async Task CloseAsync(RouteContext source,CancellationToken token,Action<LocalPartyChange,RouteContext>? publishParty=null)
     {
         var identity=LocalPartyIdentity.CaptureSelection(source.Session,source.ChannelId);
         var roster=coordinator.ForSession(source.Session.Id)?.Roster??(identity is null?null:world.For(identity));
-        var leader=roster?.Members.FirstOrDefault(m=>m.Identity.Session.Id==roster.Leader)?.Identity.Session??source.Session;
-        var gate=LocalSessionProjectionGate.For(leader);
+        var gate=roster is not null?LocalSessionProjectionGate.ForParty(roster.Generation):LocalSessionProjectionGate.For(source.Session);
         await gate.WaitAsync(token);
         try{await CloseCoreAsync(source,token,publishParty);}
         finally{gate.Release();}
@@ -184,18 +332,23 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
     private async Task CloseCoreAsync(RouteContext source,CancellationToken token,Action<LocalPartyChange,RouteContext>? publishParty)
     {
         var result=await coordinator.CloseAsync(source.Session.Id,token);
-        if(result.PartyChange is {} change)publishParty?.Invoke(change,source);
-        await ProjectAsync(result,source,null,CancellationToken.None);
+        bool publishedByParty=false;
+        if(result.PartyChange is {} change&&publishParty is not null)
+        {
+            publishParty(change,source);
+            publishedByParty=true;
+        }
+        await ProjectAsync(result,source,null,CancellationToken.None,partyChangePublished:publishedByParty);
     }
 
-    private async Task ProjectAsync(LocalPartyDungeonResult result,RouteContext source,WirePacket? request,CancellationToken token)
+    private async Task ProjectAsync(LocalPartyDungeonResult result,RouteContext source,WirePacket? request,CancellationToken token,bool partyChangePublished=false,byte? exitOption=null)
     {
         if(result.PartyChange?.Roster is {} remaining)
         {
             byte hostSlot=remaining.Members.Single(m=>m.Identity.Session.Id==remaining.Leader).Slot;
             foreach(var member in remaining.Members)
-                if(Find(source,member.Identity) is {} recipient)
-                    Queue(recipient,[Frame(0,26,0,LocalPartyP2pPackets.Host(hostSlot))],()=>
+                if(Find(source,member.Identity) is {} recipient&&!(partyChangePublished&&recipient.Client110Bridge))
+                    Queue(recipient,[Frame(0,26,0,LocalPartyP2pPackets.Host(hostSlot,remaining.Settings.Client110UnknownForest))],()=>
                         member.Identity.IsCurrent(false)&&world.For(member.Identity) is {} live&&live.Generation==remaining.Generation&&live.Version==remaining.Version);
         }
         foreach(var member in result.Members)
@@ -263,7 +416,7 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                         int index=frames.FindIndex(raw=>PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient).Opcode==27);
                         if(index<0)throw new InvalidDataException("Shared selector has no native preparation");
                         var prefix=roster.Members.Select(m=>Frame(0,3,sequence,LocalDungeonPackets.State(m.Identity.Character))).ToList();
-                        prefix.Add(Frame(0,26,sequence,LocalPartyP2pPackets.Host(roster.Members.Single(m=>m.Identity.Session.Id==roster.Leader).Slot)));
+                        prefix.Add(Frame(0,26,sequence,LocalPartyP2pPackets.Host(roster.Members.Single(m=>m.Identity.Session.Id==roster.Leader).Slot,roster.Settings.Client110UnknownForest)));
                         frames.InsertRange(index,prefix);
                     }
                 }
@@ -277,10 +430,15 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
             }
             else if(member.Outcome is LocalRevivalOutcome returned)
             {
+                ushort memberOpcode=recipient.Session==source.Session?(request?.Opcode??42):(ushort)42;
                 if(recipient.Client110Bridge)
-                    await SendClient110RevivalAsync(returned,capture,sequence,request?.Opcode??42,token);
+                {
+                    await SendClient110RevivalAsync(returned,capture,sequence,memberOpcode,token,exitOption);
+                    if(returned.Result==LocalRevivalStatus.Returned&&memberOpcode==72)
+                        await Client110DungeonModule.ProjectSpecialRewards110Async(capture,sequence,token);
+                }
                 else
-                    await LocalRevivalModule.SendAsync(returned,capture,sequence,request?.Opcode??42,token);
+                    await LocalRevivalModule.SendAsync(returned,capture,sequence,memberOpcode,token);
                 var recovery=returned.Recovery;
                 Queue(recipient,frames,()=>member.Identity.IsCurrent(false)
                     &&recipient.Session.Snapshot.Get<LocalTownRecovery>()==recovery);
@@ -365,13 +523,33 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
         try
         {
             await Task.Delay(LocalPartyDungeonCoordinator.LoadingTimeout,deadline.Cancellation.Token);
-            var gate=LocalSessionProjectionGate.For(deadline.Leader);
+            var gate=LocalSessionProjectionGate.ForParty(party);
             await gate.WaitAsync(deadline.Cancellation.Token);
             try
             {
                 var result=await coordinator.ExpireAsync(deadline.Run,deadline.Generation,deadline.Cancellation.Token);
-                await ProjectAsync(result,source,null,CancellationToken.None);
-                if(result.Status=="LoadingExpired"&&result.Roster is {} expiredRoster)
+                bool publishedByParty=false;
+                if(result.PartyChange is {} changed&&_partyPublisher is {} publish)
+                {
+                    publish(changed,source);
+                    publishedByParty=true;
+                }
+                await ProjectAsync(result,source,null,CancellationToken.None,partyChangePublished:publishedByParty);
+                if(result.Status=="LoadingSlowMemberEvicted")
+                {
+                    byte[] evictedNotice=Frame(0,488,0,LocalServerNoticePackets.Announcement("加载地下城超时，已自动退出队伍返回城镇。"));
+                    foreach(var departed in result.Members.Where(m=>m.Outcome is LocalRevivalOutcome {Result:LocalRevivalStatus.Returned}))
+                        if(Find(source,departed.Identity) is {} slowPeer)
+                            Queue(slowPeer,[evictedNotice],()=>departed.Identity.IsCurrent(false));
+                    if(result.Roster is {} survivingRoster)
+                    {
+                        byte[] continueNotice=Frame(0,488,0,LocalServerNoticePackets.Announcement("有队员加载地下城超时已自动离队，副本继续进行。"));
+                        foreach(var survivor in survivingRoster.Members)
+                            if(Find(source,survivor.Identity) is {} fastPeer)
+                                Queue(fastPeer,[continueNotice],()=>survivor.Identity.IsCurrent(false));
+                    }
+                }
+                else if(result.Status=="LoadingExpired"&&result.Roster is {} expiredRoster)
                 {
                     byte[] notice=Frame(0,488,0,LocalServerNoticePackets.Announcement("有队员加载地下城超时，队伍已自动返回城镇。"));
                     foreach(var member in expiredRoster.Members)
@@ -471,6 +649,7 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                 case 45:
                     await ctx110.SendAsync(Frame(1,45,sequence,[0,4,0]),token);
                     break;
+                case 37:
                 case 191:
                     break;
                 default:
@@ -500,9 +679,9 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                     // NEVER emit Mode1 for self here, as 110CN Mode1 clears own 38 worn slots when count==0).
                     foreach(var entry in roster.Members)
                     {
-                        var peer=Find(source,entry.Identity)??throw new InvalidDataException("Shared selector lost an actual participant");
-                        var character=peer.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected
-                            ??throw new InvalidDataException("Shared selector participant has no character");
+                        var peer=Find(source,entry.Identity);
+                        var character=peer?.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                        if(peer is null||character is null)continue;
                         var view=LocalEntryModule.View(character);
                         await ctx110.SendAsync(Frame(0,2,sequence,LocalActorProjection.Client110Mode0(ctx110,peer.Session.Snapshot,view)),token);
                         if(peer.Session!=ctx110.Session)
@@ -524,7 +703,7 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                     foreach(var member in roster.Members)
                         await ctx110.SendAsync(Frame(0,3,sequence,LocalDungeonPackets.State(member.Identity.Character)),token);
                     byte hostSlot=roster.Members.Single(m=>m.Identity.Session.Id==roster.Leader).Slot;
-                    await ctx110.SendAsync(Frame(0,26,sequence,LocalPartyP2pPackets.Host(hostSlot)),token);
+                    await ctx110.SendAsync(Frame(0,26,sequence,LocalPartyP2pPackets.Host(hostSlot,roster.Settings.Client110UnknownForest)),token);
                 }
                 await ctx110.SendAsync(Frame(0,27,sequence,Client110DungeonPackets.EmptyN27()),token);
                 if(outcome.RequiredEntryTickets>0)
@@ -567,9 +746,20 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                 break;
 
             case LocalDungeonStatus.RoomStarted:
+            {
+                ReadOnlyMemory<byte> roomExtension=default;
+                if(packet.Opcode==45&&packet.Body.Length>0)
+                {
+                    var move110=Client110DungeonPackets.ReadMoveRoom(packet.Body);
+                    if(move110.RoomExtension.Length==Client110DungeonPackets.RoomExtensionBytes)
+                        roomExtension=move110.RoomExtension.AsMemory();
+                }
                 await Client110DungeonModule.SendRoomAsync(outcome,ctx110,sequence,token,
-                    recipientSlot:roster?.Members.FirstOrDefault(m=>m.Identity.Session.Id==ctx110.Session.Id)?.Slot);
+                    recipientSlot:roster?.Members.FirstOrDefault(m=>m.Identity.Session.Id==ctx110.Session.Id)?.Slot,
+                    roomExtension:roomExtension,
+                    acknowledgeMove:isRequester);
                 break;
+            }
 
             case LocalDungeonStatus.RoomReplay:
                 await ctx110.SendAsync(Frame(1,45,sequence,[1]),token);
@@ -609,7 +799,15 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                     if(roster is {Members.Length:>=2})
                     {
                         foreach(var member in roster.Members)
+                        {
                             await ctx110.SendAsync(Frame(0,3,sequence,LocalDungeonPackets.State(member.Identity.Character)),token);
+                            if(member.Identity.Session!=ctx110.Session
+                                &&member.Identity.Session.Snapshot.Get<LocalDungeonState>() is {Death:not null} deadPeerRun
+                                &&deadPeerRun.RunId==outcome.Run.RunId)
+                            {
+                                await ctx110.SendAsync(Frame(0,32,0,LocalRevivalPackets.State(member.Identity.Character,alive:false)),token);
+                            }
+                        }
                     }
                     else
                     {
@@ -621,6 +819,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                 break;
 
             case LocalDungeonStatus.LoadReplay:
+                if(outcome.Run.Phase==LocalDungeonPhase.Ready&&outcome.Run.ReceiptOwner!=Guid.Empty)
+                    goto case LocalDungeonStatus.Loaded;
                 await ctx110.SendAsync(Frame(1,37,sequence,[1]),token);
                 break;
 
@@ -639,7 +839,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
         RouteContext context,
         ushort sequence,
         ushort opcode,
-        CancellationToken token)
+        CancellationToken token,
+        byte? exitOption=null)
     {
         await context.RecordResultAsync("Client110Revival"+outcome.Result,
             $"run={outcome.Run.RunId}; cycle={outcome.Run.DeathCycle}; reason={outcome.Reason}");
@@ -650,6 +851,13 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                 await context.SendAsync(Frame(1,41,sequence,Client110DungeonPackets.ReviveRejected()),token);
                 return;
             }
+            if(opcode==72)
+            {
+                await context.SendAsync(Frame(1,72,sequence,Client110DungeonPackets.ExitRejected110(exitOption??2)),token);
+                return;
+            }
+            if(opcode is 40 or 42 or 132)
+                return;
             throw new ProtocolException(outcome.Reason??"110CN shared dungeon action rejected");
         }
         if(outcome.Result==LocalRevivalStatus.Ignored)return;
@@ -683,6 +891,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                     await context.SendAsync(Frame(1,32,sequence,LocalQuestsPackets.Abandoned(outcome.AbandonedHopeMission)),token);
                 if(opcode==41)
                     await context.SendAsync(Frame(1,41,sequence,Client110DungeonPackets.ReviveRejected()),token);
+                else if(opcode==72)
+                    await context.SendAsync(Frame(1,72,sequence,LocalDungeonSettlementPackets.Exit(1,exitOption??2)),token);
                 var actor=LocalEntryModule.View(character);
                 if(context.Session.Snapshot.Get<LocalChannelState>() is {} raidChannel&&LocalRaidLobbyRules.TryGetType(raidChannel.Kind,out _))
                 {
@@ -692,7 +902,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                         Direction=raidPoint.Direction,AreaState=0};
                 }
                 else if(context.Session.Snapshot.Get<LocalChannelState>() is {Position:{} point} channel
-                    &&(channel.Kind==LocalChannelKind.Oculus||channel is {Kind:LocalChannelKind.SpecialLobby,SpecialChannelId:69 or 72 or 73 or 88}))
+                    &&(channel.Kind==LocalChannelKind.Oculus||channel.Kind==LocalChannelKind.SpecialLobby
+                        &&(channel.SpecialChannelId is 69 or 72 or 73 or 88||LocalSpecialChannelRules.IsClient110(channel.SpecialChannelId))))
                 {
                     actor=actor with {Town=checked((byte)point.Town),Area=checked((byte)point.Area),X=point.X,Y=point.Y,
                         Direction=point.Direction,AreaState=0};

@@ -200,6 +200,13 @@ public static class Client110QuestsCommerceModule
 
         if (unlockSpecialChannelQuests)
         {
+            // unknownforest.cos still checks this removed activity entry quest.
+            // Publish only its obsolete UI flag; never complete a current/active quest
+            // or write synthetic progression to the character's saved state.
+            if (character.Level >= 110 && quests is not null && quests.Get(21269) is null
+                && !character.Gameplay.Quests.Active.ContainsKey(21269))
+                ids.Add(21269u);
+
             foreach (uint unlockId in Client110QuestPackets.SpecialChannelUnlockQuestIds)
             {
                 if (unlockId < Client110QuestPackets.MaxClearedQuestId
@@ -225,7 +232,8 @@ public static class Client110QuestsCommerceModule
                     // side quests. Only absent legacy flags may supplement the saved state.
                     // The explicit special-channel compatibility list above is independent.
                     if (quests.Get((ushort)unlockId) is not null
-                        || Array.IndexOf(Client110QuestPackets.Client110MainlineEndpointQuestIds, unlockId) >= 0)
+                        || Array.IndexOf(Client110QuestPackets.Client110MainlineEndpointQuestIds, unlockId) >= 0
+                        || Array.IndexOf(Client110QuestPackets.ProtectedSpecialChannelQuestIds, unlockId) >= 0)
                         continue;
                     ids.Add(unlockId);
                 }
@@ -234,9 +242,18 @@ public static class Client110QuestsCommerceModule
 
         // 噩梦回廊（倒塌的记忆图书馆）DNF.exe 0x140435a26 硬编码校验的已下架前置任务 26533 (0x67a5)
         if (character.Level >= Serve100.Infrastructure.Resources.Client110NightmareTownRoutes.MinimumLevel
-            && 26533u < Client110QuestPackets.MaxClearedQuestId)
+            && 26533u < Client110QuestPackets.MaxClearedQuestId
+            && quests?.Get(26533) is null)
         {
             ids.Add(26533u);
+        }
+
+        // 国服每周任务系统（EventId=2548, etc/chn_weeklymissionsystem.etc）DNF.exe 0x141746003 硬校验的已下架前置任务 8734
+        if (character.Level >= 96
+            && 8734u < Client110QuestPackets.MaxClearedQuestId
+            && quests?.Get(8734) is null)
+        {
+            ids.Add(8734u);
         }
 
         foreach(ushort suppressed in LocalQuestNpcProjection.SuppressedQuests(character))ids.Remove(suppressed);
@@ -247,24 +264,17 @@ public static class Client110QuestsCommerceModule
 
     private static bool CanProjectSpecialChannelQuest(LocalCharacter character, uint questId, ILocalQuestCatalog? quests)
     {
-        // These are also native town [phase shift] switches. Synthesizing them changes
-        // nine towns, including the Sky Castle map required by the Q3160 storyline.
-        // Q12361/Q12422 also move or hide story NPCs. Only real saved completion
-        // may publish these flags; character level is not story progress.
-        if (questId is 6352 or 12312 or 12361 or 12422) return false;
-        // Matched 110CN enterablespecialchannel.cos + quest minimums. Do not expose
-        // high-level NPC/channel prerequisites to a new character through N342.
+        // N342 is also the native C31 acceptance guard (DNF.exe 0x3c5d405 -> 0x3c4abe0).
+        // Never synthesize completion for any quest that exists in the current quest catalog;
+        // players unlock channels by genuinely clearing their prerequisite quests.
+        // Only removed/absent client-hardcoded gate flags (currently 21268 for ch87) may be projected.
+        if (questId <= ushort.MaxValue && quests?.Get((ushort)questId) is not null)
+            return false;
         int minimum = questId switch
         {
-            12829 => 85,
-            2903 => 90,
-            8672 or 8935 => 95,
-            8718 or 8721 or 8751 or 12167 or 12361 or 12392 or 12422 => 100,
-            21245 or 21268 => 110,
+            21268 => 110,
             _ => int.MaxValue
         };
-        if (questId <= ushort.MaxValue && quests?.Get((ushort)questId) is { } quest)
-            minimum = Math.Max(minimum, quest.MinimumLevel);
         return character.Level >= minimum;
     }
 
@@ -286,7 +296,7 @@ public static class Client110QuestsCommerceModule
             && LocalQuestTicketRules.HasUsableUpperCoupon(assets);
 
         var ordinary = quests.ManualCandidates
-            .Where(q => !q.HiddenFromNpc && !state.Active.ContainsKey(q.Id) && LocalQuestsRules.AcceptanceIssue(character, q, quests) is null)
+            .Where(q => !q.HiddenFromNpc && !LocalQuestsRules.IsGrowthGuide(q) && !state.Active.ContainsKey(q.Id) && LocalQuestsRules.AcceptanceIssue(character, q, quests) is null)
             .Select(q => q.Id);
         var slots = tickets is null ? [] : LocalQuestTicketRules.EquipmentSlotCandidates(character, tickets);
         var dpl = tickets is null || assets is null ? [] : LocalQuestTicketRules.DplCandidates(character, tickets, upper);
@@ -298,6 +308,7 @@ public static class Client110QuestsCommerceModule
             .Concat(slots)
             .Concat(dpl)
             .Concat(owned)
+            .Where(id => !LocalQuestsRules.IsGrowthGuide(quests.Get(id)))
             .Where(id=>!LocalQuestNpcProjection.SuppressedQuests(character).Contains(id))
             .Where(id => id > 0 && id < Client110QuestPackets.MaxClearedQuestId)
             .Distinct()
@@ -312,7 +323,8 @@ public static class Client110QuestsCommerceModule
         ILocalQuestCatalog? quests,
         LocalAssetsSnapshot? assets,
         CancellationToken token,
-        bool unlockSpecialChannelQuests = false)
+        bool unlockSpecialChannelQuests = false,
+        bool triggerGrowthGuideScan = false)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(character);
@@ -325,9 +337,14 @@ public static class Client110QuestsCommerceModule
         if(!LocalQuestNpcProjection.SuppressedQuests(character).IsEmpty)
             await SendNoticeAsync(context, Client110QuestPackets.ActiveQuestsOpcode, sequence,
                 Client110QuestPackets.ActiveQuests([]), token);
-        await SendActiveQuestsAsync(context, sequence, character, quests, assets, token);
+        var growthGuideRows = await SendActiveQuestsAsync(context, sequence, character, quests, assets, token);
         await SendAvailableQuestsAsync(context, sequence, character, quests, assets, token);
         await SendClearedQuestsAsync(context, sequence, character, quests, token, unlockSpecialChannelQuests);
+        if (triggerGrowthGuideScan && growthGuideRows.Length > 0)
+        {
+            await SendNoticeAsync(context, Client110QuestPackets.GrowthGuideAcceptNoticeOpcode, sequence,
+                Client110QuestPackets.GrowthGuideAccepted(growthGuideRows), token);
+        }
     }
 
     private static ValueTask SendAvailableQuestsAsync(
@@ -347,7 +364,7 @@ public static class Client110QuestsCommerceModule
         return SendNoticeAsync(context, Client110QuestPackets.AvailableQuestsOpcode, sequence, body, token);
     }
 
-    private static ValueTask SendActiveQuestsAsync(
+    private static async ValueTask<(ushort QuestId, uint Remaining)[]> SendActiveQuestsAsync(
         RouteContext context,
         ushort sequence,
         LocalCharacter character,
@@ -355,9 +372,10 @@ public static class Client110QuestsCommerceModule
         LocalAssetsSnapshot? assets,
         CancellationToken token)
     {
-        var activeRows = BuildActiveQuestRows(context, character, quests, assets);
-        byte[] body = Client110QuestPackets.ActiveQuests(activeRows);
-        return SendNoticeAsync(context, Client110QuestPackets.ActiveQuestsOpcode, sequence, body, token);
+        var (primaryRows, growthGuideRows) = BuildActiveQuestGroups(context, character, quests, assets);
+        byte[] body = Client110QuestPackets.ActiveQuests(primaryRows, [], growthGuideRows);
+        await SendNoticeAsync(context, Client110QuestPackets.ActiveQuestsOpcode, sequence, body, token);
+        return growthGuideRows;
     }
 
     private static ValueTask SendClearedQuestsAsync(
@@ -373,7 +391,7 @@ public static class Client110QuestsCommerceModule
         return SendNoticeAsync(context, Client110QuestPackets.ClearedQuestsOpcode, sequence, body, token);
     }
 
-    private static (ushort QuestId, uint Remaining)[] BuildActiveQuestRows(
+    private static ((ushort QuestId, uint Remaining)[] Primary, (ushort QuestId, uint Remaining)[] GrowthGuide) BuildActiveQuestGroups(
         RouteContext context,
         LocalCharacter character,
         ILocalQuestCatalog? quests,
@@ -381,7 +399,7 @@ public static class Client110QuestsCommerceModule
     {
         var active = character.Gameplay.Quests.Active;
         if (active.IsEmpty)
-            return [];
+            return ([], []);
 
         assets ??= context.Session.Snapshot.Get<LocalAssetsSnapshot>();
         bool inDungeon = context.Session.Snapshot.Get<LocalDungeonState>() is
@@ -389,7 +407,8 @@ public static class Client110QuestsCommerceModule
             Phase: LocalDungeonPhase.Loading or LocalDungeonPhase.Ready
         };
 
-        var rows = new List<(ushort QuestId, uint Remaining)>(active.Count);
+        var primary = new List<(ushort QuestId, uint Remaining)>();
+        var growthGuide = new List<(ushort QuestId, uint Remaining)>();
         foreach (var entry in active.OrderBy(kvp => kvp.Key))
         {
             if(LocalQuestNpcProjection.SuppressedQuests(character).Contains(entry.Key))continue;
@@ -397,20 +416,39 @@ public static class Client110QuestsCommerceModule
                 continue;
 
             uint remaining = entry.Value.Remaining.IsDefaultOrEmpty ? 0u : entry.Value.Remaining[0];
-            if (quests is not null && assets is not null && quests.Get(entry.Key) is { } definition)
+            LocalQuestDefinition? definition = quests?.Get(entry.Key);
+            if (definition is not null && assets is not null)
             {
                 try
                 {
-                    remaining = LocalQuestsRules.Remaining(character, assets, definition, quests, inDungeon);
+                    remaining = LocalQuestsRules.Remaining(character, assets, definition, quests!, inDungeon);
                 }
                 catch (InvalidDataException)
                 {
                     // Fall back to persisted active counter when catalog/asset projection is partial.
                 }
             }
-            rows.Add((entry.Key, remaining));
+            if (LocalQuestsRules.IsGrowthGuide(definition))
+                growthGuide.Add((entry.Key, remaining));
+            else
+                primary.Add((entry.Key, remaining));
         }
-        return rows.ToArray();
+        return (primary.ToArray(), growthGuide.ToArray());
+    }
+
+    private static async ValueTask<(LocalCharacter Character, LocalAssetsSnapshot? Assets, bool Synced)> EnsureGrowthGuideSyncedAsync(
+        RouteContext context,
+        LocalCharacter character,
+        LocalAssetsSnapshot? assets,
+        ILocalQuestCatalog? quests,
+        CancellationToken token)
+    {
+        if (quests is null || !LocalQuestsRules.NeedsGrowthGuideSync(character, quests))
+            return (character, assets, false);
+        var refreshed = await context.Session.SubmitAsync(new LocalDailyQuestRefreshCommand(), token);
+        if (refreshed.Outcome is LocalGameplayOutcome { Result: LocalGameplayStatus.Initialized, Account.Selected: { } updated } outcome)
+            return (updated, outcome.Assets ?? assets, true);
+        return (character, assets, false);
     }
 
     private static LocalBagItemView[] BuildBagItems(LocalAssetsSnapshot assets)
@@ -497,7 +535,8 @@ public static class Client110QuestsCommerceModule
         }
 
         if (account.Phase == LocalEntryPhase.TownReady
-            && LocalQuestsRules.NeedsCrossVersionRebind(character, quests))
+            && (LocalQuestsRules.NeedsCrossVersionRebind(character, quests)
+                || LocalQuestsRules.NeedsGrowthGuideSync(character, quests)))
         {
             var rebound = await context.Session.SubmitAsync(new LocalDailyQuestRefreshCommand(), token);
             if (rebound.Outcome is LocalGameplayOutcome { Result: LocalGameplayStatus.Initialized, Account: { Selected: { } updated } refreshed })
@@ -508,7 +547,10 @@ public static class Client110QuestsCommerceModule
         }
 
         var assets = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
-        await ProjectQuestsInternalAsync(context, packet.Sequence, character, quests, assets, token, unlockSpecialChannelQuests);
+        // On ready town entry, also push N2437 when growth guide quests are active so the client
+        // runs 0x3c56160(0xe/0x20) and auto-reports C33 for client-evaluated items (insignia/talisman/buff-swap/custom/contract).
+        await ProjectQuestsInternalAsync(context, packet.Sequence, character, quests, assets, token, unlockSpecialChannelQuests,
+            triggerGrowthGuideScan: account.Phase == LocalEntryPhase.TownReady);
         var repurchaseEntries = RepurchaseLedgers.GetOrCreateValue(context.Session).Snapshot(account);
         await SendRepurchaseListAsync(context, packet.Sequence, repurchaseEntries, token);
     }
@@ -727,7 +769,9 @@ public static class Client110QuestsCommerceModule
                 await SendAckAsync(context, 33, packet.Sequence,
                     LocalQuestsPackets.Triggered(outcome.QuestId, outcome.Remaining), token);
                 Client110QuestTownArrival.RecordTriggered(context, outcome.Account, definition, outcome.Remaining);
-                if (character is not null && outcome.QuestReply == LocalQuestReply.FullProjection)
+                // Native ACK33 (0x3f9c673) already updates GrowthGuideManager (0x3e0f80) in place;
+                // skipping full N561 avoids C33 burst amplification and prevents Group1==0 from clearing QuestMgr+0x1b0.
+                if (character is not null && outcome.QuestReply == LocalQuestReply.FullProjection && !LocalQuestsRules.IsGrowthGuide(definition))
                     await SendActiveQuestsAsync(context, packet.Sequence, character, quests, outcome.Assets, token);
                 if (definition is { Kind: LocalQuestKind.Cinematic }
                     && context.Session.Snapshot.Get<LocalDungeonState>() is { Phase: LocalDungeonPhase.Ready, DungeonCleared: true })
@@ -777,7 +821,11 @@ public static class Client110QuestsCommerceModule
             await SendAckAsync(context, 34, packet.Sequence, completeBody, token);
 
             if (character is not null)
-                await ProjectQuestsInternalAsync(context, packet.Sequence, character, quests, outcome.Assets, token, unlockSpecialChannelQuests);
+            {
+                var (syncedChar, syncedAssets, growthSynced) = await EnsureGrowthGuideSyncedAsync(context, character, outcome.Assets, quests, token);
+                await ProjectQuestsInternalAsync(context, packet.Sequence, syncedChar, quests, syncedAssets, token, unlockSpecialChannelQuests,
+                    triggerGrowthGuideScan: growthSynced);
+            }
 
             if (outcome.Assets is { } completedAssets
                 && (priorAssets is null || !LocalItemRules.SameAssets(priorAssets, completedAssets)))
@@ -1424,7 +1472,9 @@ public static class Client110QuestsCommerceModule
                     await SendNoticeAsync(context, 2, packet.Sequence, LocalActorProjection.Mode1(context, actor, true, assets), token);
                     await Client110AssetsSkillsModule.ProjectAllWorn188Async(context, packet.Sequence, character, assets, token);
                     await LocalSkillsModule.ProjectAsync(context, packet.Sequence, character, token);
-                    await ProjectQuestsInternalAsync(context, packet.Sequence, character, quests, assets, token, unlockSpecialChannelQuests);
+                    var (syncedChar, syncedAssets, growthSynced) = await EnsureGrowthGuideSyncedAsync(context, character, assets, quests, token);
+                    await ProjectQuestsInternalAsync(context, packet.Sequence, syncedChar, quests, syncedAssets, token, unlockSpecialChannelQuests,
+                        triggerGrowthGuideScan: growthSynced);
                 }
 
                 await SendOrdinaryBagAsync(context, packet.Sequence, assets, token);
@@ -1668,8 +1718,10 @@ public static class Client110QuestsCommerceModule
                 await SendNoticeAsync(context, 2, packet.Sequence, LocalActorProjection.Mode1(context, actor, true, assets), token);
                 await Client110AssetsSkillsModule.ProjectAllWorn188Async(context, packet.Sequence, character, assets, token);
                 await LocalSkillsModule.ProjectAsync(context, packet.Sequence, character, token);
-                await ProjectQuestsInternalAsync(context, packet.Sequence, character, quests, assets, token, unlockSpecialChannelQuests);
-                await SendOrdinaryBagAsync(context, packet.Sequence, assets, token);
+                var (syncedChar, syncedAssets, growthSynced) = await EnsureGrowthGuideSyncedAsync(context, character, assets, quests, token);
+                await ProjectQuestsInternalAsync(context, packet.Sequence, syncedChar, quests, syncedAssets, token, unlockSpecialChannelQuests,
+                    triggerGrowthGuideScan: growthSynced);
+                await SendOrdinaryBagAsync(context, packet.Sequence, syncedAssets ?? assets, token);
             }
 
             await context.RecordResultAsync("Client110LevelTicket" + outcome.Result, JsonSerializer.Serialize(new
@@ -1754,7 +1806,9 @@ public static class Client110QuestsCommerceModule
                 }
 
                 await LocalSkillsModule.ProjectAsync(context, packet.Sequence, character, token);
-                await ProjectQuestsInternalAsync(context, packet.Sequence, character, quests, outcome.Assets, token, unlockSpecialChannelQuests);
+                var (syncedChar, syncedAssets, growthSynced) = await EnsureGrowthGuideSyncedAsync(context, character, outcome.Assets, quests, token);
+                await ProjectQuestsInternalAsync(context, packet.Sequence, syncedChar, quests, syncedAssets, token, unlockSpecialChannelQuests,
+                    triggerGrowthGuideScan: growthSynced);
 
                 if ((replacement || ticket) && outcome.Assets is { } assets)
                     await SendOrdinaryBagAsync(context, packet.Sequence, assets, token);

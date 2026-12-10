@@ -147,7 +147,7 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
                     }
                     if(cardDue)
                     {
-                        var result=await context.Session.SubmitAsync(new LocalDungeonCardTimeoutCommand(card!.RunId,card.FreeCardOpenedAt!.Value),token);
+                        var result=await context.Session.SubmitAsync(new LocalDungeonCardTimeoutCommand(card!.RunId,card.FreeCardOpenedAt!.Value){Client110Bridge=context.Client110Bridge},token);
                         if(result.Outcome is not LocalDungeonSettlementOutcome outcome)
                             throw new ProtocolException("Card timer has no current settlement owner");
                         if(outcome.Result==LocalDungeonSettlementStatus.FreeCard)

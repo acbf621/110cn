@@ -193,7 +193,7 @@ public static class Client110HostM6Tests
 
         var res = await harness.DispatchAsync(Client110MallGiftPackets.CashBuyOpcode, c64Padded, seq: 20);
         Check.Equal("Client110CashBuyCashBought", res.Outcome);
-        Check.True(harness.LastCommand is LocalCashBuyCommand { Commodity: FestivalCommodity });
+        Check.True(harness.LastCommand is LocalCashBuyCommand { Commodity: FestivalCommodity, AllowLivingDungeonPurchase: true });
 
         // ACK 64 carries 1 festival multi-buy bonus: 24 + 8 * 1 = 32B
         var ack64 = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 64);

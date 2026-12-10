@@ -1728,6 +1728,173 @@
         "0x3fd20e3",
         "0x879ec0"
       ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 2092,
+      "name_cn": "巴卡尔龙焰晶体属性二选一确认",
+      "name_en": "ENUM_CMDPACKET_BAKAL_WEAPON_RANDOM_OPTION_SET",
+      "domain": "bakal_legion",
+      "logical_len": "20B",
+      "server_status": "implemented",
+      "server_handler": "Client110GrowthModule.EquipmentBook.cs::BakalWeaponFlameApply2092Handler",
+      "wire_layout": "Raw(13)+U16(weaponSlot)+U32(itemId)+U8(keepCurrentFlag: 0=右按钮应用转换属性, 1=左按钮应用当前属性/关窗放弃) [20B]",
+      "notes": "极易踩反坑! DNF.exe 实证: 右按钮「应用转换属性」(+0x740)回调0x875bf0固定写byte[19]=0; 左按钮「应用当前属性」(+0x6f0)回调0x875af0->0x8761b0及直接关窗均固定写byte[19]=1",
+      "verified_source": "DNF.exe RVA 0x875bf0/0x875af0/0x8761b0 + LocalClient110Growth.EquipmentBook.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x875bf0",
+        "0x875af0",
+        "0x8761b0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 2092,
+      "name_cn": "巴卡尔龙焰晶体属性确认应答",
+      "name_en": "ENUM_CMDPACKET_BAKAL_WEAPON_RANDOM_OPTION_SET",
+      "domain": "bakal_legion",
+      "logical_len": "成功1B;失败3B",
+      "server_status": "implemented",
+      "server_handler": "Client110GrowthModule.EquipmentBook.cs::BakalWeaponFlameApply2092Handler",
+      "wire_layout": "成功:U8(1) [1B]; 失败:U8(0)+U16(err) [3B]",
+      "notes": "0x3f70550收到dl!=0时找0x60d调用0x876570刷新界面",
+      "verified_source": "DNF.exe RVA 0x3f70550/0x876570 + Client110EquipmentBookPackets.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x3f70550",
+        "0x876570"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 72,
+      "name_cn": "结算退出/撤退应答",
+      "name_en": "SettlementExitAck",
+      "domain": "dungeon_combat",
+      "logical_len": "3(成功)/4(拒绝)",
+      "server_status": "implemented",
+      "server_handler": "Client110DungeonPackets.ExitRejected110 / LocalDungeonSettlementPackets.Exit",
+      "wire_layout": "成功: U8(1)+U8(action)+U8(option)=3B；110CN拒绝解锁: U8(0)+U16(0x0085)+U8(option)=4B",
+      "notes": "【铁律】DNF.exe 0x143f4ef7b..0x143f4f01b 实证：ResultUI_SendChoice (0x14565c660) 发送 C72 前在 0x14565c869 立即写入 [ResultUI+0x1488] 上锁；ACK72 失败分支仅当 errorCode == 0x85 (133, 0x143f4efd0: cmp di, 0x85) 才调用 0x14565fa40(-1)/0x144658630(-1)/0x140729570(-1) 解锁按钮。若发 errorCode=4 会把结算返回/再挑战按钮永久锁死。110CN 桥接拒绝 C72 必须统一发 Client110DungeonPackets.ExitRejected110(option) ([0, 0x85, 0, option])。",
+      "verified_source": "DNF.exe 110CN RVA 0x3f4ece0/0x3f4ef7b/0x3f4efd0/0x565c660/0x565fa40; Client110DungeonPackets.cs; Client110DungeonModule.Settlement.cs; LocalGuildDungeonModule.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x3f4ece0",
+        "0x3f4ef7b",
+        "0x3f4efd0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1647,
+      "name_cn": "光环装扮徽章转移",
+      "name_en": "ENUM_CMDPACKET_AURA_AVATAR_EMBLEM_MOVE",
+      "domain": "inventory_assets",
+      "logical_len": "24",
+      "server_status": "implemented",
+      "server_handler": "LocalAuraEmblemMoveModule.cs::Routes110",
+      "wire_layout": "6xU32 [24B] (couponSlot, couponItemId, sourceSlot, sourceItemId, destSlot, destItemId), TweakedAnubis 16B块补零至32B, 无13B栈头",
+      "notes": "110CN PVF 除 490709660 外含 490713676(2023金秋)等 [action type] [emblem move] 转移券；成功后先推 188B N13 装扮包与普通包变更再回 ACK1647([1])。",
+      "verified_source": "DNF.exe RVA 0x2261ac0 + Cloud frames.jsonl (2026-12-09 17:31 UTC) + Script.pvf stackable/cash/chn_490713676.stk",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x2261ac0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 1647,
+      "name_cn": "光环装扮徽章转移应答",
+      "name_en": "ENUM_CMDPACKET_AURA_AVATAR_EMBLEM_MOVE",
+      "domain": "inventory_assets",
+      "logical_len": "1成功/3失败",
+      "server_status": "implemented",
+      "server_handler": "LocalAuraEmblemMoveModule.cs::Routes110",
+      "wire_layout": "成功 [1] (1B, 无尾部载荷); 失败 [0, errLo, errHi] (3B)",
+      "notes": "DNF.exe 0x22612f0 test dl,dl 成功分支不读任何尾部字节直接触发 0x918 UI 刷新。",
+      "verified_source": "DNF.exe RVA 0x22612f0",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x22612f0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 2055,
+      "name_cn": "国服回归任务活动2660上报",
+      "name_en": "ENUM_CMDPACKET_EVENT_RETURN_SYSTEM_CHN_MISSION",
+      "domain": "events_misc",
+      "logical_len": "25",
+      "server_status": "implemented",
+      "server_handler": "Client110BridgeModule.cs::ReturnSystemChnMissionHandler",
+      "wire_layout": "13B栈头 + I32 op + I32 missionIndex + I32 count [25B], Khazad 8B块补零至32B",
+      "notes": "对应活动 0xa64 (2660)，发包前置位 byte[entry+4]=1 请求锁，必须回 9B ACK2055 解除客户端锁。",
+      "verified_source": "DNF.exe RVA 0xcd18c0 + Cloud frames.jsonl (2026-12-10 01:18 UTC)",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0xcd18c0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 2055,
+      "name_cn": "国服回归任务活动2660应答",
+      "name_en": "ENUM_CMDPACKET_EVENT_RETURN_SYSTEM_CHN_MISSION",
+      "domain": "events_misc",
+      "logical_len": "9成功/3失败",
+      "server_status": "implemented",
+      "server_handler": "Client110BridgeModule.cs::ReturnSystemChnMissionHandler",
+      "wire_layout": "成功 [1] + U32 op + U32 missionIndex [9B]; 失败 [0, errLo, errHi] [3B]",
+      "notes": "DNF.exe 0xccf9a0 成功分支读两枚 U32 并清零 [rax+0x88] 对应 missionIndex 的 byte[+4] 请求中锁；失败分支直接 ret 不清锁。",
+      "verified_source": "DNF.exe RVA 0xccf9a0",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0xccf9a0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 783,
+      "name_cn": "周常副本通知配置",
+      "name_en": "ENUM_CMDPACKET_SET_WEEKLY_DUNGEON_INFO_CONFIG",
+      "domain": "dungeon_combat",
+      "logical_len": "8",
+      "server_status": "silent",
+      "server_handler": "Client110BridgeModule.cs::ObservedNoReplyOpcodes",
+      "wire_layout": "8B 配置位 (expects_ack=0)",
+      "notes": "单向客户端通知配置包，无 ACK，静默观测避免 UnsupportedOpcode 告警。",
+      "verified_source": "DNF.exe RVA 0x2a8b3e0 + Cloud frames.jsonl (2026-12-09 16:58 UTC)",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x2a8b3e0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1718,
+      "name_cn": "APC角色设置",
+      "name_en": "ENUM_CMDPACKET_APC_CHARAC_SETTING",
+      "domain": "dungeon_combat",
+      "logical_len": "variable",
+      "server_status": "silent",
+      "server_handler": "Client110BridgeModule.cs::ObservedNoReplyOpcodes",
+      "wire_layout": "可变长设置体 (expects_ack=0)",
+      "notes": "单向 APC 设置包，无 ACK，静默观测避免 UnsupportedOpcode 告警。",
+      "verified_source": "DNF.exe RVA 0x1c28e50 + Cloud frames.jsonl (2026-12-09 03:51 UTC)",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x1c28e50"
+      ]
     }
   ],
   "functions": [
@@ -2565,6 +2732,68 @@
         "ACK29",
         "C483",
         "N19"
+      ]
+    },
+    {
+      "rva": "0x1bb29e0",
+      "name": "Weiyang_ReserveAndExit",
+      "class_or_module": "Weiyang / MDP",
+      "domain": "weiyang",
+      "summary_cn": "110CN 未央幻境图内换票预约回城函数：由 0x141bcdc50 在 scene==3 时调用，发送 C72(1,1,1) 并立即置位 [mgr+0x1a90]=1, [mgr+0x1a94]=slot，待回城 TownInit 0x1458e88bf -> 0x141ba99b0 自动发 C1782(op=2) 进新票。",
+      "key_offsets": "mgr+0x1a90(reservedFlag=1), mgr+0x1a94(reservedCompassSlot)",
+      "verified_source": "DNF.exe 110CN RVA 0x1bcdc50/0x1bb29e0/0x1bce585/0x58e88bf/0x1ba99b0",
+      "related_opcodes": [
+        "C72",
+        "ACK72",
+        "C1782",
+        "N23",
+        "N24"
+      ]
+    },
+    {
+      "rva": "0x4628850",
+      "name": "GetMyCreatureCountInMyPocket",
+      "domain": "pet",
+      "summary": "计算角色穿戴与宠物栏内已孵化宠物总数（[my creature count in my pocket] 字节码 0x8a @ 0x3c80d5c 调用）。本地角色遍历宠物栏 0x14b498ef8（跳过 itemDetail+0x88==3、要求 type==0x1a && subType==0 排除宠物蛋）并加上穿戴槽 26/33；非本人角色读取 CUser+0x11b48+6 (I16)。",
+      "verified_source": "DNF.exe 110CN RVA 0x4628850 / 0x3c80d5c / 0x5ca0900"
+    },
+    {
+      "rva": "0x48a5600",
+      "name": "CUser::SetPocketCounts",
+      "domain": "entry_assets",
+      "summary": "由 N2 Mode 1/3 (0x3fca5c4 ReadBytes(8)) 写入 CUser+0x11b48 8B 口袋计数结构：+0 I32 金币总数(0x3c7dda6)、+4 I16 装扮数(0x3c753c9)、+6 I16 已孵化宠物数(0x4628a50)，供跨端队友/查看角色触发逆流之魂灵珠/时装裤子/金币项链词条。",
+      "verified_source": "DNF.exe 110CN RVA 0x3fca5b3..0x3fca5d0 / 0x48a5600 / 0x4855260 + Client110EntryPackets.cs"
+    },
+    {
+      "rva": "0x4b93dd0",
+      "name": "COcularSpectrumAppendage::Draw",
+      "domain": "dungeon_combat",
+      "summary": "110CN ocular spectrum 附属效果(4992 = 400_Creature_Spectrum.apd, RGB 255,255,160 黄色剪影)渲染入口；首行受全局特效画质 0x14bd897a8 != 0 与 CUser+0x52d0 != 0 门控，画质为 0(低) 时直接跳过绘制。",
+      "verified_source": "DNF.exe 110CN RVA 0x4b93dd0 / 0x4b94490 / 0x38378d0 + Script.pvf 400_creature_spectrum.apd"
+    },
+    {
+      "rva": "0xe708b0",
+      "name": "SolidarisManager::ResolveCurrentStageByRoomCoord",
+      "class_or_module": "SolidarisManager",
+      "domain": "advanced_dungeon",
+      "summary_cn": "遍历 N2424 的 11 个飞船节点×3 个子槽，匹配当前房间坐标 (GridX, GridY) 并更新当前阶段索引 [rdi+0x2e8]。",
+      "key_offsets": "[rdi+0x2e8]=currentStageIndex(0..10)",
+      "verified_source": "DNF.exe RVA 0xe708b0 反汇编 + Server/src/Serve100.Protocol/Client110AdvancedDungeonPackets.cs",
+      "related_opcodes": [
+        "N2424",
+        "C45"
+      ]
+    },
+    {
+      "rva": "0xe71780",
+      "name": "SolidarisManager::DeserializeN2424ShipNodes",
+      "class_or_module": "SolidarisManager",
+      "domain": "advanced_dungeon",
+      "summary_cn": "反序列化 N2424 11 个节点×3 子槽；0xe718d1 判定空子槽的条件为 GridX==-1 || GridY==-1。",
+      "key_offsets": "0xe718d1: cmp GridX,-1 / GridY,-1",
+      "verified_source": "DNF.exe RVA 0xe71780/0xe718d1 反汇编 + Client110CloudLogFixesTests",
+      "related_opcodes": [
+        "N2424"
       ]
     }
   ],
@@ -3806,9 +4035,9 @@
     {
       "flow_id": "bakal_flame_cube_c1903_ack2091_flow",
       "domain": "bakal_legion",
-      "title": "巴卡尔龙焰晶体(0x60d)点击属性变更走C1903+ACK2091双应答驱动二选一铁律",
-      "sequence_summary": "0x60d点属性变更(+0x6d0) -> 打开0x9f4排除窗 -> 确认(0x879580)发C1903(335B,subType=1,kind=2,80xU32排除池)并关闭0x9f4 -> 服务端仅扣1个晶体、不改武器Raw119、存PendingBakalRoll -> 按序回发N14(晶体槽)+ACK2091(8B)+ACK1903(7B) -> ACK2091(0x3f702a0->0x8762b0)渲染0x60d右侧变更后属性并启用双应用按钮 -> 玩家点应用发C2092(apply=0/1)落盘",
-      "pitfalls": "1)仅回ACK1903绝不会刷新0x60d右侧属性或点亮双应用按钮,因为ACK1903(0x3f58b20)只找已关闭的0x9f4,唯一写0x60d[+0x5c8]的是ACK2091(0x3f702a0->0x8762b0);2)C1903(1,2)不能一次扣光晶体循环连洗也不能直接覆写武器Raw119,必须单次扣1晶体并保留PendingBakalRoll由C2092落盘",
+      "title": "巴卡尔龙焰晶体(0x60d)点击属性变更走C1903+ACK2091双应答与C2092二选一(0应用新/1保留旧)铁律",
+      "sequence_summary": "0x60d点属性变更(+0x6d0) -> 打开0x9f4排除窗 -> 确认(0x879580)发C1903(335B,subType=1,kind=2,80xU32排除池)并关闭0x9f4 -> 服务端仅扣1个晶体、不改武器Raw119、存PendingBakalRoll -> 按序回发N14(晶体槽)+ACK2091(8B)+ACK1903(7B) -> ACK2091(0x3f702a0->0x8762b0)渲染0x60d右侧变更后属性并启用双应用按钮 -> 点右按钮「应用转换属性」(0x875bf0)发C2092(byte[19]=0)正式落盘新词条; 点左按钮「应用当前属性」(0x875af0->0x8761b0)或关窗发C2092(byte[19]=1)保留原词条",
+      "pitfalls": "1)仅回ACK1903绝不会刷新0x60d右侧属性或点亮双应用按钮,唯一写0x60d[+0x5c8]的是ACK2091(0x3f702a0->0x8762b0);2)C1903(1,2)单次扣1晶体且不直接覆写Raw119;3)C2092 byte[19]语义与直觉相反: 0=应用转换后的新属性, 1=应用当前旧属性(取消/放弃新属性)",
       "verified_source": "DNF.exe 静态反汇编 + Client110GrowthModule.EquipmentBook.cs + LocalClient110Growth.EquipmentBook.cs",
       "related_opcodes": [
         "C1903",
@@ -3822,12 +4051,16 @@
       ],
       "related_rvas": [
         "0x875027",
+        "0x875af0",
+        "0x875bf0",
         "0x875fe0",
+        "0x8761b0",
         "0x8762b0",
         "0x878c40",
         "0x879580",
         "0x3f58b20",
         "0x3f702a0",
+        "0x3f70550",
         "0x3fd1f50"
       ]
     },
@@ -3850,6 +4083,288 @@
         "0x446560",
         "0x440950",
         "0x43db8e"
+      ]
+    },
+    {
+      "flow_id": "settlement_buttons_unlock_n261_and_ack72_0x85",
+      "domain": "dungeon_combat",
+      "title": "110CN 结算返回/再挑战按钮全本 N261 补发、ACK72(0x85) 解锁与 0 疲劳免疲劳通行证放行",
+      "sequence_summary": "1) C70(Layout)/C71(FreeCard)/自动超时翻牌/C1426(CardSkip) 任一结算节点在 110CN 桥接下统一计算 LocalDungeonSettlementRules.Rechallenge(..., client110Bridge: true) 并下发 N261，驱动客户端 N261 消费者 0x3fd5530 刷新 F10/F12 并调用 0x565c5c0 清零 ResultUI+0x1488 选择锁。2) C72 任一拒绝分支在 110CN 桥接下统一发 [0, 0x85, 0, option] 解锁按钮。3) 0 疲劳且持有 MaterialEntryCost 免疲劳通行证时，ExitAsync 与 ExitWisdomAsync 放行 C72(1,0) 再次挑战。",
+      "pitfalls": "1) 不可把 110CN 翻牌后补发 N261 限制在少数白名单副本，否则风暴逆鳞普通等副本在翻牌前预选按钮后不会触发 0x565c5c0 解锁。2) 110CN ACK72 拒绝绝对不能发 errorCode=4，必须发 0x85 (133)。3) 100 级基线须保持 client110Bridge=false 与原有 ACK72 错误码不变。",
+      "verified_source": "DNF.exe 110CN RVA 0x3fd5530/0x565c5c0/0x565c660/0x3f4ef7b..0x3f4f01b; LocalDungeonSettlement.Rules.cs; LocalDungeonSettlement.Executor.cs; Client110DungeonPackets.cs; Client110SettlementGaeBolgWeiyangFixesTests",
+      "related_opcodes": [
+        "C70",
+        "ACK70",
+        "C71",
+        "ACK71",
+        "C1426",
+        "N261",
+        "C72",
+        "ACK72"
+      ],
+      "related_rvas": [
+        "0x3fd5530",
+        "0x565c5c0",
+        "0x565c660",
+        "0x3f4ef7b",
+        "0x3f4efd0",
+        "0x565fa40"
+      ]
+    },
+    {
+      "flow_id": "weiyang_110cn_in_dungeon_ticket_swap_reservation",
+      "domain": "weiyang",
+      "title": "110CN 未央幻境图内换票预约回城再入场机制与 Boss 后破箱校验",
+      "sequence_summary": "1) 图内(scene==3) 打开司南窗放新票发 C1782(op=0, slot=new_slot) 预览；2) 点击进入地下城时 DNF.exe 0x141bcdc50 判定 scene==3 不直接发 C1782(op=2)，而是调用 Weiyang_ReserveAndExit (0x141bb29e0) 发 C72(action=1, option=1, flag=1) 并立即置位 [mgr+0x1a90]=1, [mgr+0x1a94]=new_slot；3) 服务端 ExitWisdomAsync 校验 LocalWeiyangCompletion.RequireClear 后执行回城并回 ACK72([1,1,1]) + N23(126,2) + N24(126,2)；4) 客户端回城 TownInit (0x1458e76b0 -> 0x1458e88bf) 调用 checkReservationRequestEnterMDPDungeon (0x141ba99b0) 自动发 C1782(op=2, slot=new_slot) 进入新司南。",
+      "pitfalls": "1) 若 C72(1,1,1) 被拒，[mgr+0x1a90]=1 已置位且 WeiyangWin_CallPreview (0x141bce585) 禁止再次预览，叠加旧错误码 4 会永久卡死在图内。2) LocalWeiyangCompletion.RequireClear 的 lastDeathRevision 必须仅按 BlocksRoom==true 的阻塞怪统计，禁止把 Boss 死后 DrainCleanup/打破的非阻塞静态宝箱纳入最后死亡版本，否则必误拒 C72(1,1,1)。3) ExitWisdomAsync 需内置 old.Exited 幂等重放与 [1,3,1] 外层确认保护。",
+      "verified_source": "DNF.exe 110CN RVA 0x1bcdc50/0x1bb29e0/0x1bce585/0x58e76b0/0x58e88bf/0x1ba99b0; LocalWeiyangCompletion.cs; LocalDungeonSettlement.Executor.cs; Client110SettlementGaeBolgWeiyangFixesTests",
+      "related_opcodes": [
+        "C1782",
+        "ACK1782",
+        "C72",
+        "ACK72",
+        "N23",
+        "N24"
+      ],
+      "related_rvas": [
+        "0x1bcdc50",
+        "0x1bb29e0",
+        "0x1bce585",
+        "0x58e76b0",
+        "0x58e88bf",
+        "0x1ba99b0"
+      ]
+    },
+    {
+      "flow_id": "gaebolg_f4_vehicle_kill_and_suppress_n31",
+      "domain": "advanced_dungeon",
+      "title": "代号：盖波加 F4 (100003325) 战车载具击杀放行、抑制 N31 与 C1645 退回等候区幂等",
+      "sequence_summary": "1) Script.pvf gaebolg_hangar_f4.dgn 声明 [ignore default dungeon clear]，codenamegaebolg.cos 声明 [success movie ani] 为空且 difficulty 2/3 [last clear dungeon]=100003325 109015736；2) 3/4 阶段 map 100008824 驾驶战车击杀 109015730 时，C39 上报载具 ActorKey（非玩家 ID 也非 0xFFFF），服务端 IsGaeBolgPhase4ScriptedKill 按零奖励无归属提交且 RequireActorRewardShape 从 body[4..6] 还原真实 owner 保持回放对称；3) SuppressDungeonClearNoticeN31 抑制 100003325 默认 N31 防止冻结副本时钟，由 N2361(state=3, subState=1) 触发客户端 0x140a93a76 自动发 C1645(1)；4) C1645(1) 共享退图兼容 LocalPartyDungeonCloseReplay 及解散回退，稳定切回等候区并推 N2361(state=5, subState=1) + N2362。",
+      "pitfalls": "1) RequireActorRewardShape 校验 UnattributedVersion 时不能硬编码 ushort.MaxValue，必须从 body[4..6] 读真实 ReportedOwnerKey 否则载具归属回放必抛异常。2) 不可对 100003325 下发 N31，会暂停 Dungeon+0x148 计时器导致 Final_ClearDummy proc.act 停表。3) 玩家本体或队友直接击杀仍走正常玩家归属，仅非玩家/非队友载具与 0xFFFF 走 UnattributedVersion。",
+      "verified_source": "Script.pvf (gaebolg_hangar_f4.dgn, 100008824_f_gaebolg.map, codenamegaebolg.cos, final_cleardummy/action/proc.act); DNF.exe RVA 0xa93a76..0xa93b2f; LocalDungeonCombat.Rules.cs; LocalDungeonCombat.Executor.cs; Client110DungeonModule.Combat.cs; Client110AdvancedDungeonModule.cs",
+      "related_opcodes": [
+        "C39",
+        "N31",
+        "N2361",
+        "N2362",
+        "C1645",
+        "N1660"
+      ],
+      "related_rvas": [
+        "0xa93a76",
+        "0xa93b2f",
+        "0x3fb7080",
+        "0x5a14dc0"
+      ]
+    },
+    {
+      "flow_id": "n2_mode1_mode3_pocket_counts_and_ocular_spectrum",
+      "domain": "pet",
+      "title": "110CN N2 Mode1/3 8B口袋计数与逆流之魂灵珠(100353842)光谱效果链路",
+      "mechanism": "1) 100353842.equ 固定词条 399 (newrandomoption_p_399.etc) 在地下城内每 500ms 检测 [my creature count in my pocket] >= 20 (字节码 0x8a @ 0x3c80d5c -> 0x4628850)，达标后挂载 appendage 4992 (400_Creature_Spectrum.apd, ocular spectrum 亮黄色残影 RGB 255,255,160) 与 2337 (400_Cooltime.apd) 并附加 +15% 三速 / +7% 技攻。2) N2 Mode 1 (0x3fca5c4) 与 Mode 3 紧跟护石符文后的 8B 字段由 0x48a5600 写入 CUser+0x11b48：[0..3] I32 口袋金币(背包+账号金库)、[4..5] I16 未过期装扮数、[6..7] I16 已孵化且未过期宠物数(穿戴26/33 + 宠物栏排除宠物蛋)。",
+      "pitfalls": "1) 若 N2 Mode1/3 将该 8B 留零，组队队友或查看他人信息时 0x4628a50/0x3c753c9 永远读到 0，导致逆流之魂灵珠光谱、时装裤子等词条跨端失效；2) 客户端触发前提：仅地下城/修炼场执行 [if][time]，宠物须已孵化(subType==0 非宠物蛋)且未过期，且游戏特效画质 0x14bd897a8 不可为 0(低)，否则 COcularSpectrumAppendage::Draw (0x4b93e01) 直接跳过渲染。",
+      "related_packets": [
+        "N2",
+        "N13",
+        "N14",
+        "N105"
+      ],
+      "related_rvas": [
+        "0x3fca5c4",
+        "0x48a5600",
+        "0x4855260",
+        "0x4628850",
+        "0x3c80d5c",
+        "0x3c753c9",
+        "0x3c7dda6",
+        "0x38378d0",
+        "0x4b93dd0",
+        "0x4b94490"
+      ],
+      "verified_source": "DNF.exe 110CN 反汇编 + Script.pvf (100353842.equ / newrandomoption_p_399.etc / 400_creature_spectrum.apd) + Client110EntryPackets.cs + LocalActorProjection.cs"
+    },
+    {
+      "flow_id": "client110_event368_auto_mail_level_rewards",
+      "domain": "events_attendance",
+      "title": "110CN 成长支援活动 368 首登与 12 档等级达成奖励全自动直发邮件箱链路",
+      "mechanism": "Event 368 (event/levelupandspecevent.evt) 的 UI 0x978 (0x2b2e4f0) 为纯客户端提示弹窗，点击确定仅关窗并开邮箱 UI 0x83 不发 C680/C681。服务端在 Client110GrowthSupportRules.CollectPendingLevelup368Rewards 中统一处理：1) 进城 Sync (AutoClaimFirstLogin368=true)、城镇内指定 368/851 联动角色、以及角色游戏内升级(Client110GrowthSupportModule.WrapLevelUp 覆盖副本战斗/结算、任务提交/跳过、升级券/经验书/消耗品)均自动扫描首登礼盒 490033767 与全部 12 档等级礼盒(10..110级 490033771..490033794)；2) Event 368 全部奖励通过 ForceMail=true 直接投递角色邮件箱并下发 N1588+N1589+N99。",
+      "pitfalls": "1) 不可把 368 礼盒优先塞入背包，否则与界面「奖励将发送至邮件箱」冲突且不会触发 N99；2) 必须同时覆盖进城补发与 WrapLevelUp 升级实时发奖，避免升级后必须重登才能领奖；3) 选角界面(Selected==null)指定仅落库绑定关系，待首次进城统一发邮并当次下发 FirstLoginClaimed=0 弹一次 UI 0x978，此后恒为 1。",
+      "related_packets": [
+        "N1588",
+        "N1589",
+        "N99",
+        "C680",
+        "C681"
+      ],
+      "related_rvas": [
+        "0x21c5270",
+        "0x21c537e",
+        "0x21c5ba0",
+        "0x2b2e4f0"
+      ],
+      "verified_source": "DNF.exe 110CN RVA 0x21c5270..0x21c5ba0 / 0x2b2e4f0 + Script.pvf event/levelupandspecevent.evt + Client110GrowthSupport.cs + Client110GrowthSupportModule.cs + Client110GrowthSupportTests.cs"
+    },
+    {
+      "flow_id": "client110_no_synthetic_special_channel_n342_and_strict_prereq_gates",
+      "domain": "quest_adventure",
+      "title": "110CN N342 严禁伪造任何真实特殊频道前置任务（含未央 8718/8721）并取消服务端免前置直进",
+      "sequence_summary": "110CN Script.pvf 实测：etc/enterablespecialchannel.cos 与 .etc 中 14 个老团本/特殊频道/未央前置任务（2903/6352/8672/8718/8721/8751/8935/12167/12312/12361/12392/12422/12829/21245）均为真实可接任务（inManual=True, unsupported=none），仅 21268（ch87 未知之森）与 26533（噩梦回廊）已从 110CN PVF 下架删除。向 N342 合成 8718/8721 等真实任务会导致 N21 下发可接而 DNF.exe 0x3c5d405 查完成表 0x3c4abe0 命中从而本地拦截 C31（点接受无反应）。",
+      "pitfalls": "1) SpecialChannelUnlockQuestIds 仅允许保留 PVF 已下架的 21268（配合 26533 均须检查 quests?.Get(id) is null）；2) 14 个真实前置任务须纳入 ProtectedSpecialChannelQuestIds，防止部分目录场景下经由 TownUnlockQuestIdsResolver 旁路偷渡写入 N342；3) 服务端同步取消 LocalSpecialChannelRules.Eligible、LocalWeiyangEntry.Freeze(8718)、LocalOculusLobbyRules.Eligible(12167) 与 LocalRaidLobbyRules.Eligible 的免前置绕过（保留 Lv>=MinimumLevel 以兼容 Lv110）；4) 原生 N342 完成表内存中只增不减，修复上线后玩家须完全退出游戏重登清空旧缓存。",
+      "verified_source": "2026-12-09 云服日志(1cc0da43058a4320b85f714381117ad5/events.jsonl) + 110CN Script.pvf 实测(enterablespecialchannel.cos/.etc + LocalQuestCatalog) + Client110QuestPackets.cs + Client110QuestsCommerceModule.cs + LocalSpecialChannelRules.cs + LocalWeiyangEntry.cs + LocalOculusLobbyRules.cs + LocalRaids.cs + Client110QuestClearedProjectionTests(full 3/3 24567 assertions)",
+      "related_opcodes": [
+        "N342",
+        "N21",
+        "C31"
+      ],
+      "related_rvas": [
+        "0x3fd1a50",
+        "0x3c2e030",
+        "0x3c4abe0",
+        "0x3c5d405",
+        "0x3ebbf20"
+      ]
+    },
+    {
+      "flow_id": "client110_weiyang_story_8720_backtick_me_and_thunder_cloud_kill",
+      "domain": "weiyang",
+      "title": "110CN 未央 4/5 任务 8720 (400000186/400000708) ACT 反引号 ME 语法与雷云秒杀结算修复",
+      "sequence_summary": "1) 110CN PVF 中 Story_CMT_01_03.act / Story_CMT_01_04.act 的触发器使用反引号 ME 0 而非 100 级的 [ME] 0，此前 LocalDungeonCinematicBindings.Prepare/WeiyangTerminal 正则仅匹配 \\[ME\\]，导致 Bind 捕获 InvalidDataException 静默回退为空数组，使 400000708 终结层与 400000714 逃跑房 CinematicDestroys 全部为 0，正常过场(owner=0xFFFF,74B)亦被拒；2) 110 级角色雷云等自动技能在过场中直接打空 Lv95 穷奇(407000676)血量时，C39 上报 owner=player、88B、reason=0（非 movie400000065 DESTROY 的 reason=7）。",
+      "pitfalls": "1) LocalDungeonCinematicBindings.cs (DelayedEntryBehavior/WeiyangTerminal/Prepare) 及 LocalDungeonCatalog.FrostGate.cs 所有 [DO BEHAVIOR]/[DELAY DO BEHAVIOR] 触发器必须统一兼容 (?:ME|\\[ME\\])；2) 仅在 110CN Client110RelaxedStory=true 下放行 400000186/400000708 穷奇的玩家击杀(owner=player, reason∈{0,5,6,7})与无归属销毁(owner=0xFFFF, 74B, reason∈{0,5,6,7})，并在 LocalScriptTerminalProof 持久化 Client110WeiyangKill=true 保持 ValidateCommitted 冷重读一致，100 级基线零改动。",
+      "verified_source": "2026-12-09 云服日志 d4c21ef20fa943ebb4c7adcaf0281161 (13:03:56 owner=49 101B + 13:06:50 owner=65535 93B) + 110CN Script.pvf Story_CMT_01_03.act / Story_CMT_01_04.act 实测 + LocalDungeonCinematicBindings.cs + LocalDungeonCinematicDestroy.cs + Client110HostWeiyangTests Case 11 PASS",
+      "related_opcodes": [
+        "C39",
+        "N38",
+        "N115",
+        "N31",
+        "C33",
+        "N561"
+      ],
+      "related_rvas": [
+        "0x4740a90",
+        "0x3fb7080"
+      ]
+    },
+    {
+      "flow_id": "client110_c64_living_dungeon_cash_mall_purchase",
+      "domain": "mall_cash",
+      "title": "110CN 副本内存活已加载房间商城 C64 购买放行（不依赖德丽拉/清怪）",
+      "sequence_summary": "Client110MallGiftModule.CashShop 在 Client110Bridge=true 时给 LocalCashBuyCommand 设置 AllowLivingDungeonPurchase=true；LocalCommerceExecutor 仅对非 deathCoin、非特殊大厅(townScene is null) 且 run.Current(account) && run.Phase is not (Idle or Selecting) 的副本场景走 LocalDungeonCommerceRules.LoadedRoom 校验并跳过 NPC 商店/德丽拉资格检查，重放键绑定 dungeon:{Owner}:{Epoch}:{CharId}:{RunId}:{DungeonId}:{Maze}:{X}:{Y}:{MapId}:{ResourceHash}；组队副本同步在 LocalPartyDungeonGuardExecutor.PersonalAction 与 LocalCommerceExecutor 双重校验 CurrentSharedScene + LoadedRoom。",
+      "pitfalls": "1) 绝不能直接用 townScene is null && run.Phase != Idle 判定副本商城，否则会误杀普通城镇选图界面(Selecting)与切角色后残留非当前 run 时的城镇商城购买，必须附加 run.Current(account) && run.Phase != Selecting；2) 死亡倒计时复活币购买(!deathCoin)保持独立通道；3) AllowLivingDungeonPurchase 默认 false，100 级与普通 NPC 买卖/分解/修理资格完全不变。",
+      "verified_source": "GitHub dev110cn/110cn PR #3 + 本地 Selecting/旧run 边界修正 + LocalCommerceExecutor.cs + LocalPartyDungeonGuardExecutor.cs + Client110MallGiftModule.CashShop.cs + DungeonCommerceTests(20/20, 901 assertions) + Client110HostM6Tests C64(1/1)",
+      "related_opcodes": [
+        "C64",
+        "ACK64"
+      ]
+    },
+    {
+      "flow_id": "raid_ticket_boxes_and_traded_compass_box_110cn",
+      "domain": "inventory_assets",
+      "title": "110CN 团本/高级本门票礼盒解析规则与已交易账绑司南礼盒开启",
+      "sequence_summary": "1) 希洛克/奥兹玛 110级金币版门票礼盒(10329188/10329189/10329190/10329191)在官方 PVF 中含两次相同 [value] 0，LocalPvfItemTemplates.NormalizeGmFields 标量去重集合须含 value(冲突值仍拒绝)；2) LocalPvfGiftBoxCatalog.AllowedSourceField 在 isClient110 下放行 variable need material(再战安徒恩 490014757)、upgrade ticket group no(贵族机要暮色 10339658~10339660)及自选礼盒的 raid booster item(如 10309961/10328270)，并将 110CN 缓存键升至 gift-template-v8；3) 已交易 1 次后账绑的司南/商城/随机/装扮/魔盒礼盒(TradeState.Completed=1<=Limit)须使用 LocalItemRules.OrdinaryUsable(基于 LocalItemTradeRules.IsValidState)替代 OrdinaryNew。",
+      "pitfalls": "1) 仅当重复标量字段值完全一致时去重，严禁放行冲突 [value]；2) 100 级契约须与 isClient110 严格隔离，不可放宽 100 级白名单；3) 修改 NormalizeGmFields 影响 LocalPvfGiftBoxCatalog 模板解析时须递增 gift-template-v* 磁盘缓存版本防止云服命中旧缓存。",
+      "verified_source": "110CN Script.pvf (stackable/10329001/10329188..10329191.stk, 10339658..10339660.stk, 490014757.stk, 10309961.stk, 10328270.stk) + 云服 frames.jsonl + LocalPvfItemTemplates.Gm.cs + LocalPvfGiftBoxCatalog.cs + LocalItemTradeState.cs + Client110ResourceCompatibilityTests.RaidTicketBoxes110CompatibilityContract",
+      "related_opcodes": [
+        "C160",
+        "ACK160",
+        "C510",
+        "C21"
+      ]
+    },
+    {
+      "flow_id": "elvenmere_c16_start_floor_admission_and_waiting_maps",
+      "domain": "dungeon_pve",
+      "title": "110CN 艾尔文泪湖(Gate 163 / 100003126) C16 Field5 选区起始层准入、4 区域等候室映射与 N2201/C2014 联动",
+      "sequence_summary": "1) 玩家在 Town 38/7 走 Gate 163 打开选图(C15)或经 C34/C36 进入 38/7 时，Client110ElvenmereModule 均下发 203B N2201(currentFloor=0xFF)；2) 点击进入艾尔文泪湖时客户端发 21B C16，其中 Dungeon=100003126、Difficulty=2、Field5(ChallengeStage)=选区起始层号(1=0x01 / 36=0x24 / 61=0x3D / 86=0x56)；3) Client110DungeonModule.SupportedOptions110 仅对 100003126 放行 Field5<=100；4) LocalDungeonCatalog.GetForCharacter 在 AdvancedDungeons 分支对 ElvenmereDungeonId 放行 challengeStage<=100、写回 ChallengeStage 并按 elvenmere.cos 将 1..35/36..60/61..85/86..100 映射至对应等候室地图 100007201/100007203/100007205/100007207；5) 进图 C37 加载完下发 N2201(0xFF) 触发 C2014(mode=1)，ResolveStartFloor 优先按 BattleGroupType(0..3) 与 run.Definition.ChallengeStage 切入所选起始层。",
+      "pitfalls": "1) 艾尔文泪湖 100003126 注册在 LocalDungeonCatalog.AdvancedDungeons 而非 Client110NormalDungeons，修改放行分支时切勿改错位置；2) LocalDungeon.cs:1365 强校验 enter.ChallengeStage==definition.ChallengeStage，GetForCharacter 放行后必须返回 with { ChallengeStage = challengeStage }；3) 不可用纯内存 SeasonMaxFloor==0 强行把玩家选的 36/61/86 层打回第 1 层。",
+      "verified_source": "云服 frames.jsonl (cloud:92 char=88 Gate 163 C16 hex 36EDF505 02 01/24/3D) + Script.pvf (Elvenmere.dgn, elvenmere.cos, 100007201/203/205/207_Start.map) + Client110DungeonModule.Flow.cs + LocalDungeonCatalog.cs + Client110ElvenmereModule.cs + Client110CloudAuditBatch6Tests",
+      "related_opcodes": [
+        "C15",
+        "C16",
+        "ACK16",
+        "C34",
+        "C36",
+        "C37",
+        "C2014",
+        "ACK2014",
+        "N2201"
+      ]
+    },
+    {
+      "flow_id": "solidaris_n2424_empty_slot_sentinel",
+      "domain": "advanced_dungeon",
+      "title": "索利达里斯 N2424 空子槽必须为 (-1, -1) 避免起始房 C45 (0,0) 死锁",
+      "sequence_summary": "进图 100003318 起始房 (0,0) -> N2424(483B) 下发 11 节点×3 子槽 -> 客户端 0xe708b0 顺序扫描匹配当前房坐标 -> 玩家跳船发 C45(targetX, targetY)",
+      "pitfalls": "C# readonly record struct 的 new Client110SolidarisSubSlot() 会调用默认清零构造导致空槽写成 (0,0) 而非 (-1,-1)；客户端 0xe718d1 仅认 -1 为空槽，导致起始房 (0,0) 被后续单槽节点（直至 Node 10）一路覆盖误判为最终节点，跳船永远连发 C45(0,0) 死锁。必须显式定义无参构造置 GridX=-1, GridY=-1。",
+      "verified_source": "DNF.exe RVA 0xe71780/0xe718d1/0xe708b0 + 云服抓包日志 + Client110CloudLogFixesTests",
+      "related_opcodes": [
+        "N2424",
+        "C45"
+      ],
+      "related_rvas": [
+        "0xe708b0",
+        "0xe71780",
+        "0xe718d1"
+      ]
+    },
+    {
+      "flow_id": "client110_mail_c94_shared_crystal_space36",
+      "domain": "social_mail",
+      "title": "110CN 玩家邮件 C94 晶体共享槽 Space=36 (0x24) 映射",
+      "sequence_summary": "玩家从背包晶体栏拖入附件发 C94 (Space=0x24, Slot=363..374, TemplateId=12种共享晶体之一) -> 服务端归一化为 Location=0, Slot=363..374 -> 扣减并投递附件",
+      "pitfalls": "Space=36 (0x24) 不是账号公共材料栏 CommonInventory(Space=45)，而是 12 种共享晶体固定槽（如 367=无色小晶块 3037）。必须校验 LocalSharedMaterialRules.TrySlot(TemplateId, out slot) && input.Slot == slot 才映射至 Location=0。",
+      "verified_source": "云服日志抓包(Space=0x24, Slot=0x016F, TemplateId=3037) + Server/src/Serve100.Game/LocalPlayerMail.cs",
+      "related_opcodes": [
+        "C94",
+        "ACK94"
+      ]
+    },
+    {
+      "flow_id": "client110_special_dungeon_c72_retreat_preview",
+      "domain": "dungeon",
+      "title": "110CN 多人特殊副本(流放者/黑鸦/洞察)撤退面板 C72 预览帧 (02 02 01)",
+      "sequence_summary": "玩家在流放者山脉/黑鸦之境/洞察之眼副本内点击撤退选项 -> 客户端先发 C72 (Action=2, Option=2, Body=02 02 01) -> 服务端返回 ChoicePreview + ACK72(2, 2) 不重推整包 -> 玩家确认后再发 C72 (Action=1, Option=2, Body=01 02 01) 执行撤退",
+      "pitfalls": "旧版 100 级仅认 Action=1, Option=2，110CN 点击撤退面板会先发 Action=2, Option=2 (02 02 01) 预览帧；直接拒绝会导致界面卡顿或刷屏异常日志。",
+      "verified_source": "云服异常日志 + LocalExileCoordinator.cs + LocalBlackPurgatoryCoordinator.cs + LocalOculus.cs",
+      "related_opcodes": [
+        "C72",
+        "ACK72"
+      ]
+    },
+    {
+      "flow_id": "client110_town_c36_airship_sentinel_and_special_kind5",
+      "domain": "town_channel",
+      "title": "110CN 城镇 C36 回城哨兵 (0xFFFF,0xFF)、内容引导全分组直飞与特殊频道 TransitionKind=5",
+      "sequence_summary": "1) 比拉谢尔号 76/0 等飞艇区回赛丽亚房发 C36(Town=65535, Area=255, Kind=0) -> 服务端解析至赛丽亚房 (38, 1); 2) 110CN 特殊频道(如幽暗岛 91/178, 机械崛起 83/146)同城切区发 C36(TransitionKind=5); 3) 内容引导 DungeonListGuideInfo.cos 所有分组卡片点击移动均发 C36(Kind=5, Dir=5)",
+      "pitfalls": "LocalTownRules.ValidChangeFields 此前限制 Town<=255 导致回城哨兵 (65535,255) 在到达 TownRouteCatalog 前即被拒绝(Status=16)；TownRouteCatalog.GuideMoves 此前仅解析 category 10/12/13 漏掉机械七战神 140/2 等分组。",
+      "verified_source": "云服异常日志 + 110CN Script.pvf DungeonListGuideInfo.cos + Client110CloudLogFixesTests",
+      "related_opcodes": [
+        "C36",
+        "ACK36"
+      ]
+    },
+    {
+      "flow_id": "meister_party_c2062_skip_and_bidding_guard_20261210",
+      "domain": "advanced_dungeon",
+      "title": "机械七战神组队 C2062 跳过一阶段禁提前 CloseAsync 与组队副本竞拍守卫铁律",
+      "sequence_summary": "1) 多人进入机械七战神 1 阶段 (400001561) 共享副本后，队长发 C2062 跳过一阶段时严禁调用 LocalPartyDungeonCoordinator.CloseAsync(sessionId)（其走 playerReturn=false->DepartOrdinaryAsync 会把队长单人踢出队伍与共享副本且绕过 Host.ProjectAsync 不发回城包，同时清掉队长 LocalDungeonState 导致后续 C1645 命中 beforeDungeonId==0 跳过回城）；2) C2062 保持全队完整的 400001561 共享副本并广播 N2181(0,3)+N2181(1,2)，客户端收到 N2181(0,3) 后关闭战车 UI 并拉起全屏过场窗 0x642，约 3s 后（播完/ESC）任意队员发出 C1645(1)；3) 首个 C1645(1) 广播 N1660(0B) 关电影窗，经 sharedReturn(C42) 命中 advancedSemiRaidReturn==true 不拆队同步送全队回 Town 140/2（发 N24），再补推 N2181(1,2) 切换 Gate 323 到二阶段 400001392；4) LocalPartyDungeonGuardExecutor 必须覆盖全局中间件 LocalRaidBiddingModule 提交的 LocalRaidBiddingClaimNextCommand（返回 None）与 LocalRaidBiddingBidCommand（返回 Rejected），且 ClaimAsync 须在副本 Loading/Ready 阶段跳过探查，防止组队副本内每 1s 抛 LocalSharedDungeonCommandRejectedException 弹 N488 公告并拦截队友 C1645。",
+      "pitfalls": "1) 业务模块绝不可绕过 LocalPartyDungeonHost.ProjectAsync 直接调用 coordinator.CloseAsync；2) 任意全局路由包装器（如 BattlePass/RaidRewards/RaidBidding）新增自动提交的 SessionCommand 时，必须在 LocalPartyDungeonGuardExecutor 显式处理，否则组队副本内所有包均会触发 N488 弹窗并中断当前帧处理。",
+      "verified_source": "Cloud run aecd76ad0fdc41769ef7df836aa416be (2026-12-10 01:06 UTC) + Client110AdvancedDungeonModule.cs + LocalPartyDungeonGuardExecutor.cs + LocalRaidBiddingModule.cs + MeisterSkip/PartyGuard tests",
+      "related_opcodes": [
+        "C2062",
+        "C1645",
+        "C1989",
+        "C191",
+        "C42",
+        "N2181",
+        "N1660",
+        "N24",
+        "N488"
+      ],
+      "related_rvas": [
+        "0xd2df40",
+        "0x15e55a0",
+        "0x15e5955",
+        "0x39a8f70"
       ]
     }
   ]

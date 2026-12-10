@@ -73,9 +73,10 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
         if(transport!=TransportKind.Game)return;
         var (kind,type)=context.ChannelId switch
         {
-            19=>(LocalChannelKind.Town,(byte)1),
+            // 110CN DNF.exe 0x3f2bf2 等 9 处地区频道功能严格要求 ACK1 channelType == 22 (0x16)，与频道脚本 Type=22 一致
+            19=>(LocalChannelKind.Town,context.Client110Bridge?(byte)22:(byte)1),
             _ when LocalChannelCatalog.IsTownChannel(context.ChannelId)&&_channels?.Entries.Any(row=>row.Id==context.ChannelId)==true
-                =>(LocalChannelKind.Town,context.ChannelId==LocalChannelCatalog.AuctionTradeId?(byte)36:(byte)1),
+                =>(LocalChannelKind.Town,context.ChannelId==LocalChannelCatalog.AuctionTradeId?(byte)36:context.Client110Bridge?(byte)22:(byte)1),
             LocalChannelCatalog.FreeDuelId when _channels!=null=>(LocalChannelKind.FreeDuel,(byte)13),
             252 when _channels!=null=>(LocalChannelKind.RankedDuel,(byte)8),
             63 when _channels?.Entries.Any(row=>row.Id==LocalChannelCatalog.OculusId&&row.Type==63)==true
@@ -176,6 +177,12 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
         // Taking it transfers its reference to this cleanup operation.
         var admission=TakeClosingAdmission(session);
         try {await store.ReleaseOwnerAsync(session.Id,CancellationToken.None);}
+        catch(Exception error) when (error is LocalEntryPersistenceException or InvalidOperationException
+            || error.GetType().FullName=="MySqlConnector.MySqlException")
+        {
+            // 断线释放租约遇到瞬态持久化故障时不再向上抛出导致 ConnectionFailed；
+            // 下次登录的 PreparePriorityLoginAsync 会原子递增 epoch 接管该账号。
+        }
         finally
         {
             if(admission!=null)
@@ -537,11 +544,13 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                 &&(command is LocalPositionCommand posOut&&(posOut.X>short.MaxValue||posOut.Y>short.MaxValue)
                     ||command is LocalMotionCommand movOut&&LocalTownRules.ValidMotion(movOut)&&(movOut.X>short.MaxValue||movOut.Y>short.MaxValue)))
                 return new("LocalEntryTownBoundaryMovementIgnored",outcome.Status.ToString());
+            var channelPos=context.Session.Snapshot.Get<LocalChannelState>()?.Position;
             var evidence = new
             {outcome.Status,outcome.FailurePhase,outcome.State.Account,outcome.State.Epoch,outcome.State.Phase,
                 ExitOption=command is LocalExitCommand exitRequest?(byte?)exitRequest.Option:null,Character=outcome.State.Selected?.Id,
                 CharacterRevision=outcome.State.Selected?.Revision,X=outcome.State.Selected?.X,Y=outcome.State.Selected?.Y,
                 Town=outcome.State.Selected?.Town,Area=outcome.State.Selected?.Area,Direction=outcome.State.Selected?.Direction,
+                ChannelTown=channelPos?.Town,ChannelArea=channelPos?.Area,
                 RequestedX=command is LocalPositionCommand rp?(ushort?)rp.X:command is LocalMotionCommand rm?rm.X:command is LocalTownChangeCommand rtc?(ushort?)rtc.X:null,
                 RequestedY=command is LocalPositionCommand rp2?(ushort?)rp2.Y:command is LocalMotionCommand rm2?rm2.Y:command is LocalTownChangeCommand rtc2?(ushort?)rtc2.Y:null,
                 RequestedTown=command is LocalTownChangeCommand rtc3?(ushort?)rtc3.Town:null,
@@ -635,8 +644,10 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                     await Roster();
                     break;
                 case LocalEntryStatus.Selected:
+                    var selectNow=DateTimeOffset.UtcNow;
                     if(state.Selected is {Gameplay.Initialized:true} loginCharacter
-                        &&loginCharacter.Gameplay.Progression.FatigueDay<LocalProgressionRules.DayKey(DateTimeOffset.UtcNow))
+                        &&(loginCharacter.Gameplay.Progression.FatigueDay<LocalProgressionRules.DayKey(selectNow)
+                            ||loginCharacter.Gameplay.Progression.FatigueLimit!=LocalPremiumRules.EffectiveFatigueLimit(state.Premium,selectNow)))
                         state=(await LocalFatigueItemModule.HeartbeatAsync(context,loginCharacter.Id,token)).State;
                     var selected=View(state.Selected!);
                     var selectedChannel=context.Session.Snapshot.Get<LocalChannelState>();
@@ -648,14 +659,15 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                         // Completed31 immediately opens town UI inside ACK4.
                         // Its area lookup needs the selected resource-backed town before C120.
                         _=>state.Selected!.Gameplay.Tutorial is {Completed:true}?selected.Town:0U};
-                    ulong conqRem=initialTown==10?0:LocalPremiumRules.Remaining(state.Premium,DateTimeOffset.UtcNow);
-                    ulong skillRem=initialTown==10?0:LocalPremiumRules.Remaining(state.Premium,LocalPremiumRules.SkillMaster,DateTimeOffset.UtcNow);
-                    ulong growthRem=initialTown==10?0:LocalPremiumRules.Remaining(state.Premium,LocalPremiumRules.Growth,DateTimeOffset.UtcNow);
-                    ulong crystalRem=LocalPremiumRules.Remaining(state.Premium,LocalPremiumRules.Crystal,DateTimeOffset.UtcNow);
+                    ulong conqRem=initialTown==10?0:LocalPremiumRules.Remaining(state.Premium,selectNow);
+                    ulong skillRem=initialTown==10?0:LocalPremiumRules.Remaining(state.Premium,LocalPremiumRules.SkillMaster,selectNow);
+                    ulong blackDiamondRem=initialTown==10?0:LocalPremiumRules.Remaining(state.Premium,LocalPremiumRules.BlackDiamond,selectNow);
+                    ulong growthRem=initialTown==10?0:LocalPremiumRules.Remaining(state.Premium,LocalPremiumRules.Growth,selectNow);
+                    ulong crystalRem=LocalPremiumRules.Remaining(state.Premium,LocalPremiumRules.Crystal,selectNow);
                     bool nativeOpen=state.Selected!.Gameplay.Tutorial is not null;
                     var qNotifs=state.Selected.Gameplay.QuestNotifications??[];
                     await Reply(4,context.Client110Bridge
-                        ?Client110EntryPackets.Select(selected,initialTown,conqRem,skillRem,crystalRem,nativeOpen,qNotifs,growthRem)
+                        ?Client110EntryPackets.Select(selected,initialTown,conqRem,skillRem,crystalRem,nativeOpen,qNotifs,growthRem,blackDiamondRem)
                         :LocalEntryPackets.Select(selected,initialTown,conqRem,skillRem,crystalRem,nativeOpen,qNotifs));
                     await Notice(1378,context.Client110Bridge?Client110EntryPackets.ConvenienceWarpgateReset():LocalEntryPackets.Level(selected));
                     if(context.Client110Bridge&&selected.TutorialDone)

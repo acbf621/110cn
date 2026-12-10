@@ -96,6 +96,50 @@ internal static partial class NpcPurchaseTests
         Check.Equal((ushort)5,sold.ValorTraceCounts.MedalsUsed);
         Check.Equal(31u,LocalItemRules.All(sold.Assets).Single(item=>item.Template.TemplateId==10).Count);
         Check.True(LocalItemRules.SameAssets(sold.Assets,await fixture.AssetsStore.ReadAssetsAsync(sold.Account,default)));
+        fixture.Account = sold.Account;
+        fixture.Assets = sold.Assets;
+
+        // 实机坑点回归：客户端 UI 0x18e 打开过任意 NPC 商店后，C22 会携带残留 ShopId（如本 NPC 奖章商店 2 或赛丽亚商店 15）而非 uint.MaxValue；
+        // 必须仍路由至光迹兑金并正常加金币与计入周限额，严禁跌落普通出售按 0 金币吞材料！
+        foreach (uint residualShop in new uint[] { 2u, 15u })
+        {
+            long beforeResidualGold = fixture.Assets.Gold;
+            ushort beforeResidualUsed = ready.ValorTraceTrade.Counts(fixture.Assets, now).GoldUsed;
+            uint beforeResidualCount = LocalItemRules.All(fixture.Assets).Single(item => item.Template.TemplateId == 10).Count;
+            var residualSale = new LocalSellCommand(checked((ushort)(42 + residualShop)), 1, residualShop, [new(0, source.Slot, 2)]);
+            var residualEffect = await executor.ExecuteAsync(residualSale, fixture.Context(), default);
+            using var residualPrepared = residualEffect.Prepared
+                ?? throw new InvalidOperationException($"Residual-shop ({residualShop}) valor trace sale failed: {(residualEffect.Outcome as LocalCommerceOutcome)?.Reason}");
+            Check.True(residualPrepared.Commit() is null);
+            var residualSold = (LocalCommerceOutcome)residualPrepared.Success.Outcome!;
+            Check.Equal(LocalCommerceStatus.Sold, residualSold.Result);
+            Check.Equal(beforeResidualGold + 150000, residualSold.Assets!.Gold);
+            Check.Equal(checked((ushort)(beforeResidualUsed + 2)), residualSold.ValorTraceCounts!.GoldUsed);
+            Check.Equal(beforeResidualCount - 2, LocalItemRules.All(residualSold.Assets).Single(item => item.Template.TemplateId == 10).Count);
+            fixture.Account = residualSold.Account;
+            fixture.Assets = residualSold.Assets;
+        }
+
+        // 无期限（ExpiresAt == null）勇者光迹同样允许兑金，已过期光迹拒绝
+        var timelessTrace = LocalItemRules.All(fixture.Assets).Single(item => item.Template.TemplateId == 10) with
+        {
+            Attributes = new LocalItemAttributes(0, 0)
+        };
+        var timelessAssets = LocalItemRules.WithItems(fixture.Assets,
+            LocalItemRules.All(fixture.Assets).Select(item => item.InstanceId == timelessTrace.InstanceId ? timelessTrace : item));
+        var timelessPlan = LocalValorTraceTrade.PlanGold(fixture.Account, timelessAssets,
+            new(new LocalSellCommand(60, 1, 2, [new(0, timelessTrace.Slot, 1)]), now, null), ready);
+        Check.Equal(timelessAssets.Gold + 75000, timelessPlan.Assets.Gold);
+        var expiredTrace = timelessTrace with { Attributes = new LocalItemAttributes(0, 0) { ExpiresAt = now.ToUnixTimeSeconds() - 1 } };
+        var expiredAssets = LocalItemRules.WithItems(fixture.Assets,
+            LocalItemRules.All(fixture.Assets).Select(item => item.InstanceId == expiredTrace.InstanceId ? expiredTrace : item));
+        Check.Throws<InvalidDataException>(() => LocalValorTraceTrade.PlanGold(fixture.Account, expiredAssets,
+            new(new LocalSellCommand(61, 1, 2, [new(0, expiredTrace.Slot, 1)]), now, null), ready));
+
+        // 严禁在普通 NPC 商店以普通出售卖出勇者光迹（防止 0 金吞材料）
+        var ordinaryReject = await executor.ExecuteAsync(new LocalSellCommand(62, 2, 15, [new(0, source.Slot, 1)]), fixture.Context(), default);
+        Check.Equal(LocalCommerceStatus.Rejected, ((LocalCommerceOutcome)ordinaryReject.Outcome!).Result);
+
         var wire = Client110CommercePackets.ValorTraceCounts(1,4,5);
         Check.True(wire.SequenceEqual(new byte[]{1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,5,0,4,0}));
         var goldCap = sold.Assets with {CashPurchases=sold.Assets.CashPurchases.SetItem(

@@ -98,14 +98,29 @@ public static class LocalAssetsModule
             {
                 var import=await context.Session.SubmitAsync(new LocalSharedMaterialImportCommand(),token);
                 if(import.Outcome is not LocalAssetsOutcome {Result:LocalAssetsStatus.Projected})
-                    throw new ProtocolException("Asset import could not prove the current character lease");
+                {
+                    var failed=import.Outcome as LocalAssetsOutcome;
+                    if(failed?.Result==LocalAssetsStatus.LeaseLost)
+                        throw new ProtocolException($"Asset import LeaseLost: {failed.Reason}");
+                    throw new ProtocolException($"Asset import failed ({failed?.Result}): {failed?.Reason ?? "could not prove the current character lease"}");
+                }
                 var runeImport=await context.Session.SubmitAsync(new LocalLegacyRuneImportCommand(),token);
                 if(runeImport.Outcome is not LocalAssetsOutcome {Result:LocalAssetsStatus.Projected})
-                    throw new ProtocolException("Legacy rune import could not prove the current character lease");
+                {
+                    var failed=runeImport.Outcome as LocalAssetsOutcome;
+                    if(failed?.Result==LocalAssetsStatus.LeaseLost)
+                        throw new ProtocolException($"Legacy rune import LeaseLost: {failed.Reason}");
+                    throw new ProtocolException($"Legacy rune import failed ({failed?.Result}): {failed?.Reason ?? "could not prove the current character lease"}");
+                }
             }
             var projection=await context.Session.SubmitAsync(readOnly?(SessionCommand)new LocalAssetsReadCommand():new LocalInventoryExpiryCommand(),token);
             if(projection.Outcome is not LocalAssetsOutcome {Result:LocalAssetsStatus.Projected,Assets:{} assets} outcome)
-                throw new ProtocolException("Asset projection could not prove the current character lease");
+            {
+                var failed=projection.Outcome as LocalAssetsOutcome;
+                if(failed?.Result==LocalAssetsStatus.LeaseLost)
+                    throw new ProtocolException($"Asset projection LeaseLost: {failed.Reason}");
+                throw new ProtocolException($"Asset projection failed ({failed?.Result}): {failed?.Reason ?? "could not prove the current character lease"}");
+            }
             await ProjectGameplayAsync(context,packet.Sequence,outcome.Account,assets,token);
             return result;
         }

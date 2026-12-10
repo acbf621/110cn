@@ -1190,12 +1190,13 @@ public sealed class TcpServer : IAsyncDisposable
                     &&LocalEntryRules.Owns(account,_session.Id))
                 {
                     long today=LocalProgressionRules.DayKey(now);
+                    bool fatigueLimitChanged=activeChar.Gameplay.Progression.FatigueLimit!=LocalPremiumRules.EffectiveFatigueLimit(account.Premium,now);
                     if(_observedDailyFatigue is not {} obs||obs.Account!=account.Account||obs.Epoch!=account.Epoch||obs.Character!=activeChar.Id)
                     {
                         _observedDailyFatigue=(account.Account,account.Epoch,activeChar.Id,today);
                         _nextDailyFatigueRetryStamp=null;
                     }
-                    else if(today>obs.DayKey)
+                    else if(today>obs.DayKey||fatigueLimitChanged)
                     {
                         if(_nextDailyFatigueRetryStamp is null||stamp>=_nextDailyFatigueRetryStamp.Value)
                         {
@@ -1219,6 +1220,12 @@ public sealed class TcpServer : IAsyncDisposable
                     else
                     {
                         var untilReset=LocalProgressionRules.TimeUntilNextDailyReset(now);
+                        if(account.Premium.BlackDiamondExpiresAt>0)
+                        {
+                            var blackDiamondRemaining=DateTimeOffset.FromUnixTimeSeconds(account.Premium.BlackDiamondExpiresAt)-now;
+                            if(blackDiamondRemaining>TimeSpan.Zero&&blackDiamondRemaining<untilReset)
+                                untilReset=blackDiamondRemaining+TimeSpan.FromMilliseconds(50);
+                        }
                         dailyResetDelay=untilReset>TimeSpan.FromHours(1)?TimeSpan.FromHours(1):untilReset;
                     }
                 }

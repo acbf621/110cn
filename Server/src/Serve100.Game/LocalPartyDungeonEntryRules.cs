@@ -6,10 +6,14 @@ namespace Serve100.Game;
 // Room costs and the unqualified cost API retain their original strict contract.
 public static class LocalPartyDungeonEntryRules
 {
+    public static int MaximumMembers(LocalDungeonDefinition? definition)
+        =>definition is {Id:100003392u or 100003393u,MaximumPartyMembers:>=6}?6:4;
     public static void Validate(LocalPartyRoster roster,LocalDungeonEnterCommand command,
         ImmutableArray<LocalGuildPartyDungeonMemberCommit> members)
     {
-        if(roster.Generation==Guid.Empty||roster.Members.Length is <2 or >4||members.IsDefault
+        int maximum=roster.Settings.Client110UnknownForest&&!members.IsDefaultOrEmpty
+            &&members.All(m=>MaximumMembers(m.NextRun.Definition)==6)?6:4;
+        if(roster.Generation==Guid.Empty||roster.Members.Length<2||roster.Members.Length>maximum||members.IsDefault
             ||members.Length!=roster.Members.Length||!command.NormalOptions
             ||members.Select(member=>member.Expected.Account).Distinct(StringComparer.Ordinal).Count()!=members.Length
             ||members.Select(member=>member.Character.Id).Distinct().Count()!=members.Length)

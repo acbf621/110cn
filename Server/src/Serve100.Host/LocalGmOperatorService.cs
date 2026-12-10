@@ -19,6 +19,8 @@ public sealed record LocalGmOperatorReply(string Status,Guid OperationId,string?
     LocalGmMailAuditResult? MailGrant=null,int ClearedQuests=0);
 public sealed record LocalGmMailBatchCommand(LocalGmMailGrantCommand[] Items);
 public sealed record LocalGmMailBatchReply(LocalGmOperatorReply[] Replies);
+public sealed record LocalGmWalletBatchCommand(LocalGmWalletGrantCommand[] WalletItems);
+public sealed record LocalGmWalletBatchReply(LocalGmOperatorReply[] Replies);
 
 /// <summary>Same-OS-user IPC submits to serial session owners or the current writer's offline grant contract.</summary>
 public sealed partial class LocalGmOperatorService(string root,LocalGmPolicy policy,ILogger<LocalGmOperatorService> log,
@@ -123,6 +125,15 @@ public sealed partial class LocalGmOperatorService(string root,LocalGmPolicy pol
                     using var batchTimeout=CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     batchTimeout.CancelAfter(TimeSpan.FromSeconds(120));
                     var batchReply=await GrantMailBatchAsync(batch,batchTimeout.Token);
+                    await WriteFrameAsync(pipe,JsonSerializer.SerializeToUtf8Bytes(batchReply,Json),MaximumResponseFrame,batchTimeout.Token);
+                    continue;
+                }
+                if(document.RootElement.TryGetProperty("WalletItems",out _))
+                {
+                    var batch=JsonSerializer.Deserialize<LocalGmWalletBatchCommand>(body,Json)??throw new InvalidDataException("Wallet batch intent is absent");
+                    using var batchTimeout=CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                    batchTimeout.CancelAfter(TimeSpan.FromSeconds(120));
+                    var batchReply=await GrantWalletBatchAsync(batch,batchTimeout.Token);
                     await WriteFrameAsync(pipe,JsonSerializer.SerializeToUtf8Bytes(batchReply,Json),MaximumResponseFrame,batchTimeout.Token);
                     continue;
                 }

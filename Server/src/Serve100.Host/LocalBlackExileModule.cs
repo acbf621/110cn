@@ -181,7 +181,7 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
             (LocalDungeonState Run,byte[] Frame)? peerLife=null;
             var capture=recipient with {SendAsync=(bytes,_)=>{frames.Add(bytes);return ValueTask.CompletedTask;},RecordResultAsync=(_,_)=>ValueTask.CompletedTask};
             if(accepted&&requester&&request?.Opcode==72)
-                frames.Add(Frame(1,72,sequence,LocalDungeonSettlementPackets.Exit(1,2)));
+                frames.Add(Frame(1,72,sequence,LocalDungeonSettlementPackets.Exit(status=="ChoicePreview"?(byte)2:(byte)1,2)));
             if(requester&&request?.Opcode is 1816 or 1851 or 1735)
                 frames.Add(Frame(1,request.Opcode,sequence,accepted?LocalExilePackets.CommandAccepted():LocalExilePackets.CommandRejected()));
             if(!accepted)
@@ -281,7 +281,7 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
                     var confirmation=LocalDungeonSettlementPackets.ReadBossConfirmation(request.Body);
                     frames.Add(Frame(0,115,sequence,LocalDungeonSettlementPackets.BossConfirmed(confirmation.Actor)));
                 }
-                if(state(recipient) is {} snapshot)
+                if(status!="ChoicePreview"&&state(recipient) is {} snapshot)
                 {
                     if(requester&&deathNotice is not null)
                         frames.Add(Frame(0,LocalChatPackets.PrivateOpcode,sequence,LocalChatPackets.Private(1,0,"[系统 黑鸦之境]",deathNotice)));

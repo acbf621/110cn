@@ -506,7 +506,7 @@ public static class Client110GrowthSupportRules
         long nowSec = now.ToUnixTimeSeconds();
         long nextSeq = checked(current.OperationSequence + 1);
 
-        var rewards = new List<(Client110GrowthRewardGrant Grant, string MailTitle, string MailBody, string KeySuffix)>();
+        var rewards = new List<(Client110GrowthRewardGrant Grant, string MailTitle, string MailBody, string KeySuffix, bool ForceMail)>();
         var nextState = current;
         var nextCharacter = character;
         var nextAssets = before;
@@ -519,23 +519,15 @@ public static class Client110GrowthSupportRules
             case Client110GrowthSupportOperation.Sync:
             {
                 // DNF.exe 0x1421c5392..0x1421c53b2 & 0x142b2e4f0 实证：
-                // UI 0x978（升级支援首登奖励提示框）为纯客户端通知弹窗，点击“确定”不发任何 C680/C681 包；
-                // 只要 N1589 下发 Enabled=1 && FirstLoginClaimed=0 就会反复弹窗。
-                // 因此在已指定 368 角色首次进城同步（AutoClaimFirstLogin368=true）时由服务端自动发放首登礼盒 490033767
-                // 并立即落库 FirstLoginClaimed=true，通过 AckValue0=1 通知调用方仅本次下发 FirstLoginClaimed=false 提示一次。
-                if (request.AutoClaimFirstLogin368
-                    && character is not null
-                    && catalog.Levelup368 is { FirstLoginReward: { } autoFirstReward }
-                    && current.Levelup368.DesignatedCharacterId == character.Id
-                    && !current.Levelup368.FirstLoginClaimed)
+                // UI 0x978（升级支援首登/等级奖励提示框）为纯客户端通知弹窗，点击“确定”仅关窗并打开邮箱 UI 0x83，不发任何 C680/C681 包；
+                // 因此在已指定 368 角色进城同步或游戏内升级同步（AutoClaimFirstLogin368=true）时，
+                // 由服务端统一自动结算首登礼盒 490033767 与所有已达标未领取的 12 档等级达成礼盒（490033771..490033794）直发邮件箱。
+                if (request.AutoClaimFirstLogin368 && character is not null)
                 {
-                    rewards.Add((autoFirstReward, LevelupMailTitle, LevelupMailBody, $"growth368:first:{nextSeq}"));
-                    nextState = current with
-                    {
-                        Levelup368 = current.Levelup368 with { FirstLoginClaimed = true },
-                        OperationSequence = nextSeq
-                    };
-                    ackValue0 = 1;
+                    nextState = CollectPendingLevelup368Rewards(
+                        current, character, catalog.Levelup368, nextSeq, rewards, out bool justClaimedFirst);
+                    if (justClaimedFirst)
+                        ackValue0 = 1;
                 }
                 break;
             }
@@ -558,6 +550,11 @@ public static class Client110GrowthSupportRules
                     },
                     OperationSequence = nextSeq
                 };
+                if (character is not null && target.Id == character.Id)
+                {
+                    nextState = CollectPendingLevelup368Rewards(
+                        nextState, character, cfg, nextSeq, rewards, out _);
+                }
                 ackValue0 = checked((int)target.Id);
                 break;
             }
@@ -572,7 +569,7 @@ public static class Client110GrowthSupportRules
                 if (cfg.FirstLoginReward is not { } firstReward)
                     throw new InvalidDataException("未配置活动角色指定礼盒");
 
-                rewards.Add((firstReward, LevelupMailTitle, LevelupMailBody, $"growth368:first:{nextSeq}"));
+                rewards.Add((firstReward, LevelupMailTitle, LevelupMailBody, $"growth368:c{character.Id}:first:{nextSeq}", true));
                 nextState = current with
                 {
                     Levelup368 = current.Levelup368 with { FirstLoginClaimed = true },
@@ -610,7 +607,9 @@ public static class Client110GrowthSupportRules
                 if (current.Levelup368.ClaimedLevels.Contains(tier.RequiredLevel))
                     throw new InvalidDataException($"Lv.{tier.RequiredLevel} 达成礼盒已领取");
 
-                rewards.Add((tier.Reward, LevelupMailTitle, LevelupMailBody, $"growth368:lv{tier.RequiredLevel}:{nextSeq}"));
+                rewards.Add((tier.Reward, LevelupMailTitle,
+                    $"恭喜达到 Lv.{tier.RequiredLevel}！您的成长支援升级礼盒已送达邮件箱，请查收。",
+                    $"growth368:c{activeChar.Id}:lv{tier.RequiredLevel}:{nextSeq}", true));
                 nextState = current with
                 {
                     Levelup368 = current.Levelup368 with
@@ -671,10 +670,16 @@ public static class Client110GrowthSupportRules
                     changed = true;
                 }
 
-                // 若指定的就是当前已选角色，立刻刷新一次名望与登录任务进度
+                // 若指定的就是当前已选角色，立刻刷新名望/登录进度并自动发放 368 已达标礼盒至邮件箱
                 nextState = changed && character is not null && target.Id == character.Id
                     ? NormalizeForCharacter(updatedState, character, catalog, now, request.CurrentFame)
                     : updatedState;
+                if (character is not null && target.Id == character.Id
+                    && nextState.Levelup368.DesignatedCharacterId == character.Id)
+                {
+                    nextState = CollectPendingLevelup368Rewards(
+                        nextState, character, catalog.Levelup368, nextSeq, rewards, out _);
+                }
                 ackValue0 = checked((int)target.Id);
                 break;
             }
@@ -696,7 +701,7 @@ public static class Client110GrowthSupportRules
                     throw new InvalidDataException($"成长任务 {missionIndex} 尚未达成 ({progress}/{mission.GoalCount})");
 
                 var grant = designated.IsBuffer ? mission.BufferReward : mission.NormalReward;
-                rewards.Add((grant, SongMailTitle, SongMailBody, $"growth851:c{activeChar.Id}:m{missionIndex}:{nextSeq}"));
+                rewards.Add((grant, SongMailTitle, SongMailBody, $"growth851:c{activeChar.Id}:m{missionIndex}:{nextSeq}", false));
 
                 var map = cp.MissionProgress!.ToBuilder();
                 var claimed = cp.ClaimedMissions.ToBuilder();
@@ -832,7 +837,7 @@ public static class Client110GrowthSupportRules
                     ?? IsBufferCharacter(activeChar, catalog.SongOfBlade851);
                 uint grantCount = node.BufferDoubleReward && isBuffer ? checked(node.Reward.Count * 2) : node.Reward.Count;
                 rewards.Add((new Client110GrowthRewardGrant(node.Reward.TemplateId, grantCount),
-                    RoadmapMailTitle, RoadmapMailBody, $"growth619:node{nodeIndex}:{nextSeq}"));
+                    RoadmapMailTitle, RoadmapMailBody, $"growth619:node{nodeIndex}:{nextSeq}", false));
 
                 string nodeKey = nodeIndex.ToString(CultureInfo.InvariantCulture);
                 nextState = current with
@@ -856,47 +861,111 @@ public static class Client110GrowthSupportRules
             var activeChar = nextCharacter ?? throw new InvalidDataException("Selected character is absent");
             var beforeAssets = before ?? throw new InvalidDataException("Character assets are absent");
             var activeAssets = nextAssets ?? beforeAssets;
-            var grants = new List<LocalAssetGrant>(rewards.Count);
+            var resolved = new List<(LocalAssetGrant Grant, string MailTitle, string MailBody, string KeySuffix, bool ForceMail)>(rewards.Count);
             foreach (var r in rewards)
             {
                 var template = catalog.GetRewardTemplate(r.Grant.TemplateId)
                     ?? fallbackTemplates?.Get(r.Grant.TemplateId)
                     ?? throw new InvalidDataException($"成长支援奖励道具模板 {r.Grant.TemplateId} 不可用");
-                grants.Add(LocalGiftBoxRules.Grant(template, r.Grant.Count, now));
+                resolved.Add((LocalGiftBoxRules.Grant(template, r.Grant.Count, now), r.MailTitle, r.MailBody, r.KeySuffix, r.ForceMail));
             }
 
-            try
+            var workingCharacter = activeChar;
+            void DeliverByMail(LocalAssetGrant grant, string mailTitle, string mailBody, string keySuffix)
             {
-                nextAssets = LocalAssetMutations.PlanGrant(account, activeAssets, grants.ToArray());
-                (nextAssets, _) = LocalContractActivation.ActivateNewInventoryContracts(beforeAssets, nextAssets, now);
-                assetsChanged = true;
-            }
-            catch (InvalidDataException)
-            {
-                var workingCharacter = activeChar;
-                for (int i = 0; i < rewards.Count; i++)
+                var draft = new LocalSystemMailDraft(MailSender, mailTitle, mailBody, 0, [grant]);
+                var delivery = LocalMailboxRules.Deliver(
+                    workingCharacter.Id,
+                    workingCharacter.Gameplay.Mailbox,
+                    keySuffix,
+                    draft,
+                    checked((uint)nowSec));
+                workingCharacter = workingCharacter with
                 {
-                    var r = rewards[i];
-                    var draft = new LocalSystemMailDraft(MailSender, r.MailTitle, r.MailBody, 0, [grants[i]]);
-                    var delivery = LocalMailboxRules.Deliver(
-                        workingCharacter.Id,
-                        workingCharacter.Gameplay.Mailbox,
-                        r.KeySuffix,
-                        draft,
-                        checked((uint)nowSec));
-                    workingCharacter = workingCharacter with
-                    {
-                        Gameplay = workingCharacter.Gameplay with { Mailbox = delivery.Next }
-                    };
-                    if (delivery.Created)
-                        mailDelivered = true;
-                }
-                nextCharacter = workingCharacter;
+                    Gameplay = workingCharacter.Gameplay with { Mailbox = delivery.Next }
+                };
+                if (delivery.Created)
+                    mailDelivered = true;
             }
+
+            var bagEntries = new List<(LocalAssetGrant Grant, string MailTitle, string MailBody, string KeySuffix)>();
+            foreach (var item in resolved)
+            {
+                if (item.ForceMail)
+                    DeliverByMail(item.Grant, item.MailTitle, item.MailBody, item.KeySuffix);
+                else
+                    bagEntries.Add((item.Grant, item.MailTitle, item.MailBody, item.KeySuffix));
+            }
+
+            if (bagEntries.Count > 0)
+            {
+                try
+                {
+                    nextAssets = LocalAssetMutations.PlanGrant(account, activeAssets, bagEntries.Select(x => x.Grant).ToArray());
+                    (nextAssets, _) = LocalContractActivation.ActivateNewInventoryContracts(beforeAssets, nextAssets, now);
+                    assetsChanged = true;
+                }
+                catch (InvalidDataException)
+                {
+                    foreach (var entry in bagEntries)
+                        DeliverByMail(entry.Grant, entry.MailTitle, entry.MailBody, entry.KeySuffix);
+                }
+            }
+
+            nextCharacter = workingCharacter;
         }
 
         return new Client110GrowthSupportPlan(
             request, previous, nextState, nextCharacter, nextAssets, nowSec, assetsChanged, mailDelivered, ackValue0);
+    }
+
+    private static Client110GrowthSupportState CollectPendingLevelup368Rewards(
+        Client110GrowthSupportState state,
+        LocalCharacter character,
+        Client110Levelup368Config? cfg,
+        long nextSeq,
+        List<(Client110GrowthRewardGrant Grant, string MailTitle, string MailBody, string KeySuffix, bool ForceMail)> rewards,
+        out bool justClaimedFirstLogin)
+    {
+        justClaimedFirstLogin = false;
+        if (cfg is null || state.Levelup368.DesignatedCharacterId != character.Id)
+            return state;
+
+        bool firstClaimed = state.Levelup368.FirstLoginClaimed;
+        bool anyAdded = false;
+        if (cfg.FirstLoginReward is { } autoFirstReward && !firstClaimed)
+        {
+            rewards.Add((autoFirstReward, LevelupMailTitle, LevelupMailBody, $"growth368:c{character.Id}:first:{nextSeq}", true));
+            firstClaimed = true;
+            justClaimedFirstLogin = true;
+            anyAdded = true;
+        }
+
+        var claimedLevels = state.Levelup368.ClaimedLevels.ToBuilder();
+        foreach (var tier in cfg.LevelRewards)
+        {
+            if (character.Level >= tier.RequiredLevel && !claimedLevels.Contains(tier.RequiredLevel))
+            {
+                rewards.Add((tier.Reward, LevelupMailTitle,
+                    $"恭喜达到 Lv.{tier.RequiredLevel}！您的成长支援升级礼盒已送达邮件箱，请查收。",
+                    $"growth368:c{character.Id}:lv{tier.RequiredLevel}:{nextSeq}", true));
+                claimedLevels.Add(tier.RequiredLevel);
+                anyAdded = true;
+            }
+        }
+
+        if (!anyAdded)
+            return state;
+
+        return state with
+        {
+            Levelup368 = (state.Levelup368 with
+            {
+                FirstLoginClaimed = firstClaimed,
+                ClaimedLevels = claimedLevels.ToImmutable()
+            }).Normalize(),
+            OperationSequence = nextSeq
+        };
     }
 
     public static bool HasClaimableReward(

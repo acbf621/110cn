@@ -23,6 +23,7 @@ public enum LocalFatigueItemStatus { Used,Replay,Rejected,LeaseLost,PersistenceF
 public enum LocalFatigueItemDiagnosticCode { ValidationRejected,SourceSlotEmpty,CatalogDefinitionUnavailable }
 public sealed record LocalFatigueItemDiagnostic(uint? ItemKeyId,uint Action,bool? DefinitionPresent,LocalFatigueItemDiagnosticCode Code)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? SubReason { get; init; }
 }
 public sealed record LocalFatigueItemReplay(string Scene,LocalFatigueItemCommand Request,long Revision,long AccountRevision) : IModuleState;
@@ -144,10 +145,10 @@ public static class LocalFatigueItemRules
             throw new InvalidDataException("Saved consumable cooldown state is invalid");
         if(definition.CooldownMilliseconds>0&&cooldowns.GetValueOrDefault(key)>now)
             throw new InvalidDataException("Fatigue item cooldown has not elapsed");
-        // Refresh the existing daily owner before applying the native fixed-156
-        // eligibility check. A rollover cannot turn a full bar into a paid use.
-        var progression=LocalProgressionRules.RefreshFatigue(c.Gameplay.Progression,DateTimeOffset.FromUnixTimeMilliseconds(now));
-        uint cap=Math.Min((uint)NativeMaximum,progression.FatigueLimit);
+        // Refresh the existing daily owner and sync black-diamond effective fatigue limit
+        // before applying the eligibility check. A rollover cannot turn a full bar into a paid use.
+        var progression=LocalProgressionRules.SyncFatigue(c.Gameplay.Progression,before.Premium,DateTimeOffset.FromUnixTimeMilliseconds(now));
+        uint cap=Math.Min((uint)LocalPremiumRules.BlackDiamondFatigueLimit,progression.FatigueLimit);
         uint restored=(uint)progression.Fatigue+definition.Amount;
         bool refillToCap=template.TemplateId==490000031u
             &&definition is {Amount:NativeMaximum,DailyLimit:0,CooldownMilliseconds:0}
@@ -158,7 +159,7 @@ public static class LocalFatigueItemRules
                 throw new InvalidDataException("Fatigue item would exceed the native maximum or saved fatigue limit");
             restored=cap;
         }
-        else if(restored>NativeMaximum||restored>progression.FatigueLimit)
+        else if(restored>cap||restored>progression.FatigueLimit)
             throw new InvalidDataException("Fatigue item would exceed the native maximum or saved fatigue limit");
         var uses=c.Gameplay.FatigueItemUses;
         if(definition.DailyLimit>0)
@@ -209,13 +210,16 @@ public sealed class LocalFatigueItemExecutor(ILocalAssetsStore store,ILocalFatig
             return await inner.ExecuteAsync(heartbeat,context,token);
         var now=DateTimeOffset.FromUnixTimeMilliseconds(Now());
         var progression=character.Gameplay.Progression;
-        if(progression.FatigueDay>=LocalProgressionRules.DayKey(now))
+        bool limitOutOfSync=progression.FatigueLimit!=LocalPremiumRules.EffectiveFatigueLimit(account.Premium,now);
+        if(progression.FatigueDay>=LocalProgressionRules.DayKey(now)&&!limitOutOfSync)
             return await inner.ExecuteAsync(heartbeat,context,token);
 
         var cached=context.Snapshot.Get<LocalAssetsSnapshot>();
         var before=await store.ReadAssetsAsync(account,cached?.BelongsTo(account)==true?cached:null,token);
-        var restored=character with {Gameplay=character.Gameplay with
-            {Progression=LocalProgressionRules.RefreshFatigue(progression,now)}};
+        var synced=LocalProgressionRules.SyncFatigue(progression,before.Premium,now);
+        if(synced==progression)
+            return await inner.ExecuteAsync(heartbeat,context,token);
+        var restored=character with {Gameplay=character.Gameplay with {Progression=synced}};
         var write=await store.PrepareGameplayChangeAsync(account,before,restored,before,token);
         try
         {
@@ -267,8 +271,10 @@ public sealed class LocalFatigueItemExecutor(ILocalAssetsStore store,ILocalFatig
                 throw new InvalidDataException("Fatigue item resource is unavailable or requires another action owner");
             }
             long now=Now();
+            var nowUtc=DateTimeOffset.FromUnixTimeMilliseconds(now);
             diagnostic=diagnostic with {SubReason=LocalFatigueItemRules.SourceQualificationFailure(source,assets,definition,now)};
-            refreshDay=account.Selected!.Gameplay.Progression.FatigueDay<LocalProgressionRules.DayKey(DateTimeOffset.FromUnixTimeMilliseconds(now));
+            refreshDay=account.Selected!.Gameplay.Progression.FatigueDay<LocalProgressionRules.DayKey(nowUtc)
+                ||account.Selected.Gameplay.Progression.FatigueLimit!=LocalPremiumRules.EffectiveFatigueLimit(assets.Premium,nowUtc);
             var plan=LocalFatigueItemRules.Plan(account,assets,use,definition,towns,now,run,recovery,townScene);
             var write=townScene is null?await store.PrepareGameplayChangeAsync(account,assets,plan.Character,plan.Assets,token)
                 :await store.PrepareTownSceneGameplayChangeAsync(account,assets,plan.Character,plan.Assets,townScene,token);

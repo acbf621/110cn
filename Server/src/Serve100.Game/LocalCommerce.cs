@@ -11,6 +11,8 @@ public interface ILocalItemTemplates
     LocalItemTemplate? Get(uint template);
     // A matching prepared resource can classify legacy saved templates without rewriting them.
     bool IsMythology(LocalItemTemplate saved)=>Get(saved.TemplateId) is {MythologyHash:not null} prepared&&prepared.ResourceHash==saved.ResourceHash;
+    // 旧版曾把部分 `[etc]` 道具误落为材料栏 (121..176)；通过权威 PVF 模板确认其实际属于消耗品栏 (65..120)。
+    bool IsConsumableBagItem(LocalItemTemplate saved)=>Get(saved.TemplateId) is {Kind:LocalItemKind.Stackable,FirstBagSlot:65,LastBagSlot:120} prepared&&prepared.ResourceHash==saved.ResourceHash;
 }
 public sealed record LocalMailAttachment(long ClaimId,LocalItemAsset Asset,bool Claimed=false);
 public sealed record LocalMail(long MailId,string DeliveryKey,string Fingerprint,string Sender,string Title,string Body,uint Gold,uint Created,

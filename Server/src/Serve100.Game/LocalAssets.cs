@@ -41,6 +41,7 @@ public sealed partial record LocalAssetsSnapshot(Guid Owner, long Epoch, ushort 
     public uint RentalPoints { get; init; }
     public ImmutableDictionary<uint,LocalCashPurchaseCount> CashPurchases { get; init; } = ImmutableDictionary<uint,LocalCashPurchaseCount>.Empty;
     public ushort PersonalCargoCapacity { get; init; } = 152;
+    public ushort ExtendedPersonalCargoCapacity { get; init; } = LocalItemRules.ExtendedPersonalCargoCapacity;
     public ushort AccountCargoCapacity { get; init; }
     public ushort BagExpansion { get; init; } = 24;
     [System.Text.Json.Serialization.JsonIgnore]
@@ -354,6 +355,7 @@ public static partial class LocalAssetsRules
             &&assets.Weapons==validatedSameInventory.Weapons
             &&assets.Items==validatedSameInventory.Items
             &&assets.PersonalCargoCapacity==validatedSameInventory.PersonalCargoCapacity
+            &&assets.ExtendedPersonalCargoCapacity==validatedSameInventory.ExtendedPersonalCargoCapacity
             &&assets.AccountCargoCapacity==validatedSameInventory.AccountCargoCapacity
             &&assets.BagExpansion==validatedSameInventory.BagExpansion
             &&selected.Job==validatedSameCharacter.Job
@@ -385,7 +387,7 @@ public static partial class LocalAssetsRules
         }
         if(assets.UniqueAvatarGauge is <0 or >1000 || assets.Gold is <0 or >uint.MaxValue || assets.Coin is <0 or >uint.MaxValue || assets.Cera is <0 or >int.MaxValue
             || assets.AccountCargoGold is <0 or >int.MaxValue || assets.AccountCargoGold!=account.AccountCargoGold
-            || assets.Cera!=account.Cera || assets.Mileage!=account.Mileage || assets.Summer2021!=account.Summer2021 || assets.AccountRevision!=account.AssetRevision || assets.PersonalCargoCapacity>264
+            || assets.Cera!=account.Cera || assets.Mileage!=account.Mileage || assets.Summer2021!=account.Summer2021 || assets.AccountRevision!=account.AssetRevision || assets.PersonalCargoCapacity>264 || assets.ExtendedPersonalCargoCapacity is <8 or >264
             || assets.AccountCargoCapacity>256 || assets.BagExpansion is not (0 or 8 or 16 or 24)
             || assets.RentalPoints>400 || assets.TreasureGauge>int.MaxValue || assets.Items.IsDefault)throw new InvalidDataException("Asset wallet, gauge or capacity is invalid");
         if(assets.Equipped!=selected.Weapon)throw new InvalidDataException("Actor weapon and asset position disagree");
@@ -490,9 +492,12 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
         bool dungeonCargoSort=account.Phase==LocalEntryPhase.Selected&&preDungeonOwlCargo
             &&(command is LocalClient110PermutationSortCommand {List:2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation}
                 or LocalInventorySortCommand {List:2 or 12});
+        var channelState=context.Snapshot.Get<LocalChannelState>();
         if(!LocalAssetsRules.CanProject(account)
             &&townScene is null&&!dungeonMove&&!dungeonCargoSort
-            &&!(command is LocalAssetsReadCommand&&LocalSpecialChannelRules.CanProjectAssets(account,context.Snapshot.Get<LocalChannelState>())))
+            &&!(command is LocalAssetsReadCommand
+                &&(LocalSpecialChannelRules.CanProjectAssets(account,channelState)
+                    ||account.Phase==LocalEntryPhase.Selected&&channelState is {Kind:LocalChannelKind.FreeDuel or LocalChannelKind.RankedDuel})))
             return Result(LocalAssetsStatus.Rejected,"Selected character is not loaded");
         try
         {
@@ -666,9 +671,8 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
                     !LocalSkillBuilds.IsDuel(context.Snapshot.Get<LocalChannelState>()),templates);
             }
             catch(InvalidDataException ex) when(ex.Message==LocalAssetsRules.MoveSnapshotMismatch
-                &&request is {SourceList:0 or 2 or 3 or 12 or LocalItemRules.ExtendedPersonalCargoLocation,
-                    DestinationList:0 or 2 or 3 or 12 or LocalItemRules.ExtendedPersonalCargoLocation,
-                    DestinationSlot:not ushort.MaxValue})
+                &&request is {SourceList:0 or 1 or 2 or 3 or 7 or 12 or 46 or 47 or 48 or LocalItemRules.ExtendedPersonalCargoLocation,
+                    DestinationList:0 or 1 or 2 or 3 or 7 or 12 or 46 or 47 or 48 or LocalItemRules.ExtendedPersonalCargoLocation})
             {
                 // Rejected moves can have planned against the cached owner snapshot without
                 // starting a write. Fence it before correcting either client endpoint.

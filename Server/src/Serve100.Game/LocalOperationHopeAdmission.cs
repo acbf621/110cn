@@ -35,7 +35,7 @@ public static class LocalOperationHopeAdmission
         &&OrdinaryPartyDefinition(definition,run.PartyMemberCount)&&HasCombatRoster(run,allowDepartures:true);
 
     internal static bool OrdinaryPartyDefinition(LocalDungeonDefinition definition,int members)
-        =>members is >=2 and <=4&&definition.MaximumPartyMembers>=members&&OrdinaryDungeonDefinition(definition);
+        =>members>=2&&members<=LocalPartyDungeonEntryRules.MaximumMembers(definition)&&definition.MaximumPartyMembers>=members&&OrdinaryDungeonDefinition(definition);
 
     internal static bool OrdinaryDungeonDefinition(LocalDungeonDefinition definition)
         =>definition.UsesOrdinaryRewards
@@ -50,11 +50,11 @@ public static class LocalOperationHopeAdmission
     public static bool IsSharedCombatRun(LocalDungeonState? run)=>IsPartyRun(run)||IsWisdomPartyRun(run)||IsWeiyangPartyRun(run)||IsOrdinaryPartyRun(run)
         ||run is {Gate:LocalStormLaneRules.Gate,Definition:{} dungeon}&&LocalStormLaneRules.Supported(dungeon.Id)&&HasCombatRoster(run);
 
-    private static bool HasCombatRoster(LocalDungeonState run,bool allowDepartures=false)=>run.SharedPartyGeneration!=Guid.Empty&&run.RunId!=Guid.Empty&&run.PartyMemberCount is >=2 and <=4
+    private static bool HasCombatRoster(LocalDungeonState run,bool allowDepartures=false)=>run.SharedPartyGeneration!=Guid.Empty&&run.RunId!=Guid.Empty&&run.PartyMemberCount>=2&&run.PartyMemberCount<=LocalPartyDungeonEntryRules.MaximumMembers(run.Definition)
         &&!run.PartyCombatMembers.IsDefaultOrEmpty&&run.PartyCombatMembers.Length<=run.PartyMemberCount
         &&(allowDepartures||run.PartyCombatMembers.Length==run.PartyMemberCount)
         &&!run.PartyCombatSlots.IsDefault&&run.PartyCombatSlots.Length==run.PartyCombatMembers.Length
-        &&run.PartyCombatSlots.All(slot=>slot<4)&&run.PartyCombatSlots.Distinct().Count()==run.PartyCombatMembers.Length
+        &&run.PartyCombatSlots.All(slot=>slot<LocalPartyDungeonEntryRules.MaximumMembers(run.Definition))&&run.PartyCombatSlots.Distinct().Count()==run.PartyCombatMembers.Length
         &&run.PartyCombatMembers.Contains(run.CharacterId)
         &&run.PartyCombatMembers.All(id=>id is >0 and <ushort.MaxValue)
         &&run.PartyCombatMembers.Distinct().Count()==run.PartyCombatMembers.Length;

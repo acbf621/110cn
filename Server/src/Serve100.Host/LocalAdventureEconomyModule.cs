@@ -20,11 +20,24 @@ internal static class LocalAdventureEconomyModule
                 ? (context.Client110Bridge ? packet.Body.Length is 0 or 1 or 8 or 16 : packet.Body.Length==0)
                 : packet.Body.Length is 9 or 16 && packet.Body.AsSpan(9).IndexOfAnyExcept((byte)0)<0;
             if(!validLength)
-                throw new ProtocolException("Invalid adventure shop or capsule request length");
+            {
+                if(!context.Client110Bridge)
+                    throw new ProtocolException("Invalid adventure shop or capsule request length");
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,packet.Opcode,packet.Sequence,[0,3,0]),token);
+                return new("LocalAdventurePurchaseInvalidLength",$"opcode={packet.Opcode}; len={packet.Body.Length}");
+            }
             var command=capsule?new LocalAdventurePurchaseCommand(true,0,0,0,packet.Sequence):
                 new(false,packet.Body[0],BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(1)),
                     BinaryPrimitives.ReadUInt32LittleEndian(packet.Body.AsSpan(5)),packet.Sequence);
-            var effect=await context.Session.SubmitAsync(command with {Position=context.NativeRequestPosition,IsNew=context.NativeRequestIsNew},token);
+            SessionResult effect;
+            try
+            {
+                effect=await context.Session.SubmitAsync(command with {Position=context.NativeRequestPosition,IsNew=context.NativeRequestIsNew},token);
+            }
+            catch(LocalEntryLeaseException)
+            {
+                throw new ProtocolException("Adventure economy owner LeaseLost");
+            }
             if(effect.Outcome is not LocalAdventurePurchaseOutcome outcome)throw new ProtocolException("Unexpected adventure purchase outcome");
             byte[] ack=outcome.Error==0?[1]:[0,(byte)outcome.Error,(byte)(outcome.Error>>8)];
             async ValueTask Send(byte kind,ushort op,byte[] body,bool compressed=false)=>

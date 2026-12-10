@@ -35,6 +35,20 @@ public static class LocalProgressionRules
         long day=DayKey(now);ushort value=before.FatigueDay!=0 && day>before.FatigueDay ? before.FatigueLimit : before.Fatigue;
         return before with {FatigueDay=Math.Max(day,before.FatigueDay),Fatigue=value};
     }
+    public static LocalProgressionState SyncFatigue(LocalProgressionState before,LocalAccountPremium premium,DateTimeOffset now)
+    {
+        if(before.Fatigue>before.FatigueLimit || before.FatigueDay<0)throw new InvalidDataException("Invalid saved fatigue");
+        ushort targetLimit=LocalPremiumRules.EffectiveFatigueLimit(premium,now);
+        long day=DayKey(now);
+        if(before.FatigueDay!=0 && day>before.FatigueDay)
+            return before with {FatigueDay=day,FatigueLimit=targetLimit,Fatigue=targetLimit};
+        ushort value=before.Fatigue;
+        if(targetLimit>before.FatigueLimit)
+            value=checked((ushort)Math.Min(targetLimit,(int)before.Fatigue+(targetLimit-before.FatigueLimit)));
+        else if(targetLimit<before.FatigueLimit)
+            value=Math.Min(targetLimit,before.Fatigue);
+        return before with {FatigueDay=Math.Max(day,before.FatigueDay),FatigueLimit=targetLimit,Fatigue=value};
+    }
     public static LocalProgressionState ChargeFatigue(LocalProgressionState before,DateTimeOffset now,bool entry,bool exempt=false,ushort cost=1,
         ILocalDungeonLuckPolicy? luck=null)
     {

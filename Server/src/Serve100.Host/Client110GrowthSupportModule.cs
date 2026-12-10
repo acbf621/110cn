@@ -66,6 +66,28 @@ public static class Client110GrowthSupportModule
         Func<DateTimeOffset> clock)
         => new GameplayActionProgressHandler(inner, catalog, festival, clock);
 
+    public static IFrameHandler WrapLevelUp(
+        IFrameHandler inner,
+        Client110GrowthSupportCatalogData catalog,
+        Client110FestivalCatalog festival,
+        Func<DateTimeOffset> clock)
+        => new LevelUpRewardHandler(inner, catalog, festival, clock);
+
+    public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> LevelRewardRoutes(
+        IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> routes,
+        Client110GrowthSupportCatalogData catalog,
+        Client110FestivalCatalog festival,
+        Func<DateTimeOffset> clock)
+    {
+        foreach (var route in routes)
+        {
+            yield return route.Key is { Transport: TransportKind.Game, Direction: PacketDirection.ClientToServer, Class: 1 }
+                ? new(route.Key, LocalItemActionModule.Wrap(route.Value,
+                    inner => new LevelUpRewardHandler(inner, catalog, festival, clock)))
+                : route;
+        }
+    }
+
     public static IFrameHandler WrapRosterSync(
         IFrameHandler inner,
         Client110GrowthSupportCatalogData catalog,
@@ -1121,6 +1143,68 @@ public static class Client110GrowthSupportModule
                         packet.Sequence,
                         ToSongOfBladeProgressNotice2100(outcome.State, catalog.SongOfBlade851, ch),
                         token);
+                }
+            }
+            catch (NotSupportedException) { }
+
+            return result;
+        }
+    }
+
+    private sealed class LevelUpRewardHandler(
+        IFrameHandler inner,
+        Client110GrowthSupportCatalogData catalog,
+        Client110FestivalCatalog festival,
+        Func<DateTimeOffset> clock) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            var beforeAcc = context.Client110Bridge ? context.Session.Snapshot.Get<LocalAccountSnapshot>() : null;
+            ushort beforeCharId = beforeAcc?.Selected?.Id ?? 0;
+            byte beforeLevel = beforeAcc?.Selected?.Level ?? 0;
+
+            var result = await inner.HandleAsync(packet, context, token);
+            if (!context.Client110Bridge || catalog.Levelup368 is null || beforeCharId == 0)
+                return result;
+
+            var afterAcc = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+            if (afterAcc?.Selected is not { } afterChar
+                || beforeAcc is null
+                || beforeAcc.OwnerGuid != afterAcc.OwnerGuid
+                || beforeAcc.Epoch != afterAcc.Epoch
+                || afterChar.Id != beforeCharId
+                || afterChar.Level <= beforeLevel
+                || !LocalEntryRules.Owns(afterAcc, context.Session.Id))
+                return result;
+
+            if (!festival.GetActiveEventIds().Contains(Client110GrowthSupportPackets.LevelupEventId))
+                return result;
+
+            try
+            {
+                var now = clock();
+                int addSec = ConsumeOnlineSeconds(context.Session, afterAcc, afterChar, now);
+                uint fame = ResolveFame(context.Session, afterAcc, afterChar);
+                var effect = await context.Session.SubmitAsync(
+                    new Client110GrowthSupportCommand(
+                        packet.Sequence,
+                        Client110GrowthSupportOperation.Sync,
+                        AddOnlineSeconds: addSec,
+                        CurrentFame: fame,
+                        AutoClaimFirstLogin368: true),
+                    token);
+                if (effect.Outcome is Client110GrowthSupportOutcome { Accepted: true } outcome
+                    && outcome.State.Levelup368.DesignatedCharacterId == afterChar.Id)
+                {
+                    var latestAcc = outcome.Account ?? context.Session.Snapshot.Get<LocalAccountSnapshot>() ?? afterAcc;
+                    var latestChar = latestAcc.Selected ?? afterChar;
+                    var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(2);
+                    AddLevelup368Notices(frames, outcome.State, catalog.Levelup368, latestAcc, latestChar,
+                        showFirstLoginPopupOnce: outcome.AckValue0 == 1);
+                    if (frames.Count > 0)
+                        await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, frames, token);
+                    if (outcome.MailDelivered)
+                        await TrySendMailAlarmAsync(context, packet.Sequence, token);
                 }
             }
             catch (NotSupportedException) { }

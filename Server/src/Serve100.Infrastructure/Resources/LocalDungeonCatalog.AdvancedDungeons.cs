@@ -8,6 +8,8 @@ namespace Serve100.Infrastructure.Resources;
 
 public sealed partial class LocalDungeonCatalog
 {
+    internal const int ElvenmereGate = 163;
+    internal const uint ElvenmereDungeonId = 100003126u;
     internal const int MeisterLaboratoryGate = 323;
     internal const int NoblesseCodeGate = 325;
     internal const int DestroyedCastleOfDeadGate = 328;
@@ -46,6 +48,8 @@ public sealed partial class LocalDungeonCatalog
 
     private static readonly (int Gate, uint[] DungeonIds)[] Client110AdvancedDungeonGateMap =
     [
+        // 艾尔文泪湖（Town 38 Area 7, Gate 163）: 100 层单人爬塔副本
+        (ElvenmereGate, [ElvenmereDungeonId]),
         // 机械七战神实验室（Town 140 Area 2, Gate 323）: 1阶段 + 2阶段
         (MeisterLaboratoryGate, [400001561u, 400001392u]),
         // 贵族机要原版 4 人棋盘（ch80, Town 141, Gate 325）: 全 35 张棋盘副本
@@ -65,7 +69,14 @@ public sealed partial class LocalDungeonCatalog
         // 索利达里斯（Town 168 Area 7, Gate 357）
         (SolidarisGate, [100003318u]),
         // 未知之森（ch87, Town 183 Area 2, 逻辑 Gate 358）: 未知之林 (100003392) + 隐秘之林 (100003393)
-        (UnknownForestGate, [100003392u, 100003393u])
+        (UnknownForestGate, [100003392u, 100003393u]),
+        // 普通频道原生城镇门共享高级本权限（避免门口先发 C15(0) 落入原生 Gate 后再进高级本被拒）
+        (336, [400001561u, 400001392u]), // Town 140/2 纳门洛斯原生门 <-> 机械七战神
+        (326, [100002627u]),             // Town 22/2 寂静城原生门 <-> 毁坏的寂静城
+        (329, [100003315u]),             // Town 137/1 贵族机要原生门 <-> 贵族机要：暮色
+        (352, [100003312u]),             // Town 168/5 白云溪谷原生门 <-> 白云溪谷
+        (354, [100003318u]),             // Town 168/7 索利达里斯原生门 <-> 索利达里斯
+        (351, [100003305u, 100003395u])  // WM 351 晴烟灯塔 <-> 均衡仲裁者
     ];
 
     internal const uint GaeBolgF4DungeonId = 100003325u;
@@ -174,6 +185,24 @@ public sealed partial class LocalDungeonCatalog
                 Difficulty = (byte)slot,
                 SelectableDifficulties = [(byte)slot],
                 Client110FameByDifficulty = fame
+            };
+        }
+        if (definition.Id == ElvenmereDungeonId)
+        {
+            return definition with
+            {
+                MinimumLevel = 17,
+                Difficulty = 2,
+                SelectableDifficulties = [2],
+                EntryFatigueCost = 0,
+                RoomFatigueCost = 0,
+                DisableDrops = true,
+                DisableClearReward = true,
+                DisableExperience = true,
+                UsesOrdinaryRewards = false,
+                UsesOrdinaryMonsterDrops = false,
+                ExperienceMultiplier = 0,
+                MaximumPartyMembers = 1
             };
         }
         if (definition.Id is >= 400001974u and <= 400002065u)

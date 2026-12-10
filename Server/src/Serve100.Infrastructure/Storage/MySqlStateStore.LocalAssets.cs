@@ -14,7 +14,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(next.AccountCargoGold!=before.AccountCargoGold||next.Gold!=before.Gold||next.Coin!=before.Coin||next.Cera!=before.Cera||next.Mileage!=before.Mileage||next.Summer2021!=before.Summer2021||!LocalBackgroundRules.Same(next.Backgrounds,before.Backgrounds)||next.Receipts!=before.Receipts||!LocalItemRules.SameCashPurchases(before,next)
             ||!LocalOculusGuideBindingRules.Same(before,next))
             throw new InvalidDataException("Inventory move cannot change a wallet or receipt");
-        if(next.PersonalCargoCapacity!=before.PersonalCargoCapacity || next.AccountCargoCapacity!=before.AccountCargoCapacity || next.BagExpansion!=before.BagExpansion)
+        if(next.PersonalCargoCapacity!=before.PersonalCargoCapacity || next.ExtendedPersonalCargoCapacity!=before.ExtendedPersonalCargoCapacity || next.AccountCargoCapacity!=before.AccountCargoCapacity || next.BagExpansion!=before.BagExpansion)
             throw new InvalidDataException("Inventory move must preserve container capacity");
         if(next.LastMove is {} movement&&LocalWeiyangMoveRules.Handles(movement.Request))
         {
@@ -22,7 +22,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             LocalWeiyangMoveRules.Validate(expected,before,plan);
             return PrepareGameplayChangeCore(expected,before,expected.Selected!,next,null,token,weiyangMove:plan);
         }
-        if(!LocalAssetsRules.ConservesMoveQuantities(expected,before,next))throw new InvalidDataException("Inventory move must conserve every frozen asset quantity");
+        if(!LocalAssetsRules.ConservesMoveQuantities(expected,before,next,_weaponTemplates))throw new InvalidDataException("Inventory move must conserve every frozen asset quantity");
         var action=next.LastMove is null?LocalInventoryAction.Sort:LocalInventoryAction.Move;
         var character=expected.Selected! with {Weapon=next.Equipped};
         return PrepareGameplayChangeCore(expected,before,character,next,null,token,
@@ -226,8 +226,10 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         LocalAccountStoryPlan? accountStory=null,LocalEpicBookSelection? epicBook=null,ILocalCommerceCatalog? epicBookCatalog=null,LocalCardUpgradePlan? cardUpgrade=null,
         LocalInventoryAction? inventoryAction=null,LocalMedalGemEquipPlan? medalGem=null,
         LocalClient110AccountFlagPlan? accountFlag=null,Client110AccountFlagCatalog? accountFlagCatalog=null,
-        bool allowAccountCargoUpgrade=false)
+        bool allowAccountCargoUpgrade=false,bool allowBattlePassUpdate=false)
     {
+        try
+        {
         LocalAssetsRules.Validate(before,expected);
         if(accountStory is not null)LocalAccountStoryRules.ValidatePlan(expected,before,accountStory);
         if(epicBook is not null)LocalEpicBookRules.Verify(expected,before,nextCharacter,next,epicBook,epicBookCatalog!);
@@ -410,7 +412,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(skillStyle is not null)verifiedCharacter=verifiedCharacter with {Gameplay=verifiedCharacter.Gameplay with {SkillStyles=expected.Selected!.Gameplay.SkillStyles}};
         if(tutorial is not null)verifiedCharacter=LocalTutorialRules.Restore(verifiedCharacter,expected.Selected!);
         if(cargoTransport is not null)verifiedCharacter=LocalCargoTransportRules.RestoreUsage(expected.Selected!,verifiedCharacter);
-        var verifiedAssets=skillStyle is null&&premium is null&&battlePass is null&&battlePassMission is null&&battlePassExperienceItem is null?next:next with {Premium=before.Premium};
+        var verifiedAssets=skillStyle is null&&premium is null&&battlePass is null&&battlePassMission is null&&battlePassExperienceItem is null&&!allowBattlePassUpdate?next:next with {Premium=before.Premium};
         if(mileageItem is not null||premium is not null||skillStyle is not null)verifiedAssets=verifiedAssets with {Mileage=before.Mileage};
         if(premium is not null||skillStyle is not null)verifiedAssets=verifiedAssets with {CashPurchases=before.CashPurchases};
         if(midsummer is not null)verifiedAssets=verifiedAssets with {Summer2021=before.Summer2021};
@@ -743,7 +745,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 if(teleport is not null)positionColumns+=",return_town=@returnTown,return_area=@returnArea,return_x=@returnX,return_y=@returnY,return_direction=@returnDirection";
                 update.Transaction=transaction;update.CommandText=$"""
                     UPDATE local_entry_characters SET revision=@nextRevision,level=@level{documentColumns},
-                        gold=@gold,coin=@coin,personal_capacity_100=@capacity,state=@state,bag_expansion=@bagExpansion{positionColumns}
+                        gold=@gold,coin=@coin,personal_capacity_100=@capacity,extended_cargo_capacity=@extendedCapacity,state=@state,bag_expansion=@bagExpansion{positionColumns}
                     WHERE id=@id AND account=@account AND revision=@revision
                     AND EXISTS(SELECT 1 FROM local_entry_accounts WHERE account=@account AND {ownerPredicate} AND epoch=@epoch
                         AND phase=@phase AND {selectedPredicate} AND asset_revision=@assetRevision AND cera=@oldCera);
@@ -815,6 +817,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                     CarryGameplayBlobDigest(current.Selected!.Gameplay,character.Gameplay);
                 update.Parameters.AddWithValue("@gold",materialized.Gold);update.Parameters.AddWithValue("@coin",materialized.Coin);
                 update.Parameters.AddWithValue("@capacity",materialized.PersonalCargoCapacity);
+                update.Parameters.AddWithValue("@extendedCapacity",materialized.ExtendedPersonalCargoCapacity);
                 update.Parameters.AddWithValue("@bagExpansion",materialized.BagExpansion);
                 update.Parameters.AddWithValue("@assetRevision",before.AccountRevision);update.Parameters.AddWithValue("@oldCera",before.Cera);AddLocalExpected(update,expected);
                 if(await update.ExecuteNonQueryAsync(token)!=1)throw new LocalEntryLeaseException();
@@ -933,6 +936,12 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             token.ThrowIfCancellationRequested();
             if (error is MySqlException)
                 throw new LocalEntryPersistenceException("AssetsPrepare", error);
+            throw;
+        }
+        }
+        catch (Exception error) when (sharedWrite is not null)
+        {
+            DisposeFailedLocalWrite(sharedWrite, error);
             throw;
         }
     }

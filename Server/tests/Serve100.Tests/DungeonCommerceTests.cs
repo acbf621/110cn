@@ -21,6 +21,7 @@ internal static partial class DungeonCommerceTests
         yield return("Dungeon commerce actual Infrastructure catalog requires clear-visible simple role shop binding and room placement",CatalogResources);
         yield return("Dynamic cleared boss Delilah sale uses prepared shop and preserves uncleared refusals",DynamicBossSale);
         yield return("Dungeon commerce cleared living owner gates and exact NPC shop scope reject without mutation",Gates);
+        yield return("110CN cash mall purchases in loaded dungeon preserve NPC gates rollback replay and owner scope",CashMallInDungeon);
         yield return("Dungeon personal discard and bag movement work before clear with exact replay rollback and scene fencing",PersonalDiscard);
         yield return("Placed dungeon merchants and party one-click repair use the current loaded room",PlacedAndPartyRepair);
         yield return("Shared dungeon merchant trades debit only personal assets and require a current cleared shop",SharedShop);
