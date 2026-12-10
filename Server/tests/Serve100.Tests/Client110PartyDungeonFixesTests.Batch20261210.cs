@@ -22,6 +22,49 @@ internal static partial class Client110PartyDungeonFixesTests
             TownRosterEmitsN26NonLeaderApplicationRedirectsAndCrossAreaGearSyncsMode0);
         yield return ("110CN Party 2026-12-10 P1-5: C166->N153 live HP% poll and N1662(13B)->C1646(4B)->ACK1646(1B/7B) mid-dungeon disconnect rejoin + clear",
             RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle);
+        yield return ("110CN Elvenmere LifecycleWrapper never re-acquires LocalSessionProjectionGate over already-serialized C15/C34/C36/C37/C39/C40/C46/C117 routes",
+            ElvenmereLifecycleWrapperNeverDeadlocksSerializedInnerRoutes);
+    }
+
+    private static async Task ElvenmereLifecycleWrapperNeverDeadlocksSerializedInnerRoutes()
+    {
+        var store = new LocalPartyDungeonCoordinatorTests.MemoryStore();
+        var p0 = await LocalPartyDungeonCoordinatorTests.Player.Create(1, store, channel: 19);
+        try
+        {
+            var sent = new List<WirePacket>();
+            var ctx = new RouteContext(
+                p0.Session,
+                (raw, _) =>
+                {
+                    sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                    return ValueTask.CompletedTask;
+                },
+                (_, _) => ValueTask.CompletedTask)
+            {
+                ChannelId = 19,
+                Client110Bridge = true
+            };
+
+            ushort[] wrappedOpcodes = [15, 34, 36, 37, 39, 40, 46, 117];
+            var innerSerialized = LocalSessionProjectionGate.Serialize(new StubInnerHandler());
+            var baseRoutes = wrappedOpcodes.Select(op => new KeyValuePair<RouteKey, IFrameHandler>(
+                new(TransportKind.Game, PacketDirection.ClientToServer, 1, op),
+                innerSerialized));
+            var routes = Client110ElvenmereModule.Routes(baseRoutes).ToDictionary(r => r.Key, r => r.Value);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            foreach (ushort op in wrappedOpcodes)
+            {
+                var res = await routes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, op)]
+                    .HandleAsync(ClientPacket(op, new byte[45], seq: op), ctx, cts.Token);
+                Check.Equal("StubInner", res.Outcome);
+            }
+        }
+        finally
+        {
+            await p0.Session.DisposeAsync();
+        }
     }
 
     // -------------------------------------------------------------------------

@@ -170,7 +170,7 @@ public static class Client110ElvenmereModule
                 }
                 if (route.Key.Opcode is 15 or 34 or 36 or 37 or 39 or 40 or 46 or 117)
                 {
-                    yield return new(route.Key, LocalSessionProjectionGate.Serialize(new LifecycleWrapper(route.Value, runtime)));
+                    yield return new(route.Key, new LifecycleWrapper(route.Value, runtime));
                     continue;
                 }
             }
@@ -632,76 +632,79 @@ public static class Client110ElvenmereModule
                 var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
                 if (run is { Phase: LocalDungeonPhase.Ready, Definition.Id: DungeonId } && account?.Selected is not null)
                 {
-                    uint killedActor;
-                    try
+                    return await LocalSessionProjectionGate.RunAsync(context, token, async () =>
                     {
-                        killedActor = Client110DungeonPackets.ReadMonsterDeath(packet.Body).ActorKey;
-                    }
-                    catch (ProtocolException)
-                    {
-                        return new("Client110ElvenmereDynamicKillIgnored");
-                    }
-
-                    // DNF.exe 0x3fc3690 -> 0x3fc71ac 铁律：110CN 怪物对象仅在收到 N38(deadActor) 时调用 vtable+0x140 Destroy(0) 移出场景列表；
-                    // ACK39(0x3f4e2a0) 成功分支为空 ret，若漏发 N38 则 109014526 永不销毁、0xeb9c10 永不跳入 0xebadde 开启传送门 109084535！
-                    if (killedActor is > 0 and < ushort.MaxValue)
-                        await SendEmptyDropNoticeAsync(context, packet.Sequence, (ushort)killedActor, token);
-
-                    var nowUtc = runtime.Clock();
-                    var state = await runtime.GetOrLoadAsync(account.Account, nowUtc, token);
-                    byte? floorCleared = null;
-                    bool finishedAllFloors = false;
-                    bool finalClearDummyExecuted = false;
-
-                    lock (state.SyncRoot)
-                    {
-                        if (killedActor != 0 && killedActor == state.PendingFloorDummyActorKey)
+                        uint killedActor;
+                        try
                         {
-                            state.PendingFloorDummyActorKey = 0;
-                            if (state.CurrentFloor is >= 1 and <= 100)
+                            killedActor = Client110DungeonPackets.ReadMonsterDeath(packet.Body).ActorKey;
+                        }
+                        catch (ProtocolException)
+                        {
+                            return new("Client110ElvenmereDynamicKillIgnored");
+                        }
+
+                        // DNF.exe 0x3fc3690 -> 0x3fc71ac 铁律：110CN 怪物对象仅在收到 N38(deadActor) 时调用 vtable+0x140 Destroy(0) 移出场景列表；
+                        // ACK39(0x3f4e2a0) 成功分支为空 ret，若漏发 N38 则 109014526 永不销毁、0xeb9c10 永不跳入 0xebadde 开启传送门 109084535！
+                        if (killedActor is > 0 and < ushort.MaxValue)
+                            await SendEmptyDropNoticeAsync(context, packet.Sequence, (ushort)killedActor, token);
+
+                        var nowUtc = runtime.Clock();
+                        var state = await runtime.GetOrLoadAsync(account.Account, nowUtc, token);
+                        byte? floorCleared = null;
+                        bool finishedAllFloors = false;
+                        bool finalClearDummyExecuted = false;
+
+                        lock (state.SyncRoot)
+                        {
+                            if (killedActor != 0 && killedActor == state.PendingFloorDummyActorKey)
                             {
-                                floorCleared = state.CurrentFloor;
-                                if (state.CurrentFloor >= 100)
+                                state.PendingFloorDummyActorKey = 0;
+                                if (state.CurrentFloor is >= 1 and <= 100)
                                 {
-                                    finishedAllFloors = true;
-                                    state.CurrentFloor = Client110ElvenmerePackets.ChallengeEndFloor;
+                                    floorCleared = state.CurrentFloor;
+                                    if (state.CurrentFloor >= 100)
+                                    {
+                                        finishedAllFloors = true;
+                                        state.CurrentFloor = Client110ElvenmerePackets.ChallengeEndFloor;
+                                    }
                                 }
                             }
+                            else if (killedActor != 0 && killedActor == state.PendingClearDummyActorKey)
+                            {
+                                state.PendingClearDummyActorKey = 0;
+                                state.CurrentFloor = Client110ElvenmerePackets.WaitingRoomFloor;
+                                finalClearDummyExecuted = true;
+                            }
                         }
-                        else if (killedActor != 0 && killedActor == state.PendingClearDummyActorKey)
+
+                        if (floorCleared is { } cleared)
                         {
-                            state.PendingClearDummyActorKey = 0;
-                            state.CurrentFloor = Client110ElvenmerePackets.WaitingRoomFloor;
-                            finalClearDummyExecuted = true;
+                            await AwardFloorRewardsAsync(context, packet.Sequence, runtime, account.Account, state, cleared, nowUtc, token);
+                            await SendInfoNoticeAsync(
+                                context,
+                                packet.Sequence,
+                                state,
+                                token,
+                                finishedAllFloors ? Client110ElvenmerePackets.ChallengeEndFloor : cleared);
+                            string clearDetail = $"floor={cleared}; finished={finishedAllFloors}";
+                            await context.RecordResultAsync("Client110ElvenmereFloorCleared", clearDetail);
+                            return new("Client110ElvenmereFloorCleared", clearDetail);
                         }
-                    }
 
-                    if (floorCleared is { } cleared)
-                    {
-                        await AwardFloorRewardsAsync(context, packet.Sequence, runtime, account.Account, state, cleared, nowUtc, token);
-                        await SendInfoNoticeAsync(
-                            context,
-                            packet.Sequence,
-                            state,
-                            token,
-                            finishedAllFloors ? Client110ElvenmerePackets.ChallengeEndFloor : cleared);
-                        string clearDetail = $"floor={cleared}; finished={finishedAllFloors}";
-                        await context.RecordResultAsync("Client110ElvenmereFloorCleared", clearDetail);
-                        return new("Client110ElvenmereFloorCleared", clearDetail);
-                    }
+                        if (finalClearDummyExecuted)
+                        {
+                            // 玩家已在等候室关闭 0x214 最终结算窗口并自动处决 109014527（满足 Elvenmere.dgn [hunt boss] 109014527 1）：
+                            // 下发 N31(0B) 触发客户端 0x3fb7080 冻结副本时钟、开启右上角 0x9b EPLP「返回城镇」按钮并刷出德利拉。
+                            await context.SendAsync(PacketCodec.EncodeGame(
+                                PacketDirection.ServerToClient, 0, 31, packet.Sequence,
+                                Client110DungeonPackets.DungeonClearedNoticeN31()), token);
+                            await context.RecordResultAsync("Client110ElvenmereDungeonCleared", $"actor={killedActor}");
+                            return new("Client110ElvenmereDungeonCleared", $"actor={killedActor}");
+                        }
 
-                    if (finalClearDummyExecuted)
-                    {
-                        // 玩家已在等候室关闭 0x214 最终结算窗口并自动处决 109014527（满足 Elvenmere.dgn [hunt boss] 109014527 1）：
-                        // 下发 N31(0B) 触发客户端 0x3fb7080 冻结副本时钟、开启右上角 0x9b EPLP「返回城镇」按钮并刷出德利拉。
-                        await context.SendAsync(PacketCodec.EncodeGame(
-                            PacketDirection.ServerToClient, 0, 31, packet.Sequence,
-                            Client110DungeonPackets.DungeonClearedNoticeN31()), token);
-                        await context.RecordResultAsync("Client110ElvenmereDungeonCleared", $"actor={killedActor}");
-                        return new("Client110ElvenmereDungeonCleared", $"actor={killedActor}");
-                    }
-
-                    return new("Client110ElvenmereDynamicKillAccepted");
+                        return new("Client110ElvenmereDynamicKillAccepted");
+                    });
                 }
             }
 
@@ -710,11 +713,14 @@ public static class Client110ElvenmereModule
                 var run = context.Session.Snapshot.Get<LocalDungeonState>();
                 if (run is { Phase: LocalDungeonPhase.Ready, Definition.Id: DungeonId })
                 {
-                    ushort actor = LocalDungeonSettlementPackets.ReadBossConfirmation(packet.Body).Actor;
-                    await context.SendAsync(PacketCodec.EncodeGame(
-                        PacketDirection.ServerToClient, 0, 115, packet.Sequence,
-                        LocalDungeonSettlementPackets.ObjectConfirmed(actor)), token);
-                    return new("Client110ElvenmereObjectConfirmed", $"actor={actor}");
+                    return await LocalSessionProjectionGate.RunAsync(context, token, async () =>
+                    {
+                        ushort actor = LocalDungeonSettlementPackets.ReadBossConfirmation(packet.Body).Actor;
+                        await context.SendAsync(PacketCodec.EncodeGame(
+                            PacketDirection.ServerToClient, 0, 115, packet.Sequence,
+                            LocalDungeonSettlementPackets.ObjectConfirmed(actor)), token);
+                        return new("Client110ElvenmereObjectConfirmed", $"actor={actor}");
+                    });
                 }
             }
 
@@ -724,16 +730,19 @@ public static class Client110ElvenmereModule
                 var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
                 if (run is { Phase: LocalDungeonPhase.Ready, Definition.Id: DungeonId } && account?.Selected is { } character)
                 {
-                    var nowUtc = runtime.Clock();
-                    var state = await runtime.GetOrLoadAsync(account.Account, nowUtc, token);
-                    await context.SendAsync(PacketCodec.EncodeGame(
-                        PacketDirection.ServerToClient, 0, 37, packet.Sequence,
-                        LocalEntryModule.CharacterState(character)), token);
-                    await context.SendAsync(PacketCodec.EncodeGame(
-                        PacketDirection.ServerToClient, 0, 36, packet.Sequence,
-                        Client110EntryPackets.Fatigue(LocalEntryModule.View(character))), token);
-                    await SendInfoNoticeAsync(context, packet.Sequence, state, token, Client110ElvenmerePackets.WaitingRoomFloor);
-                    return new("Client110ElvenmereClearObserved");
+                    return await LocalSessionProjectionGate.RunAsync(context, token, async () =>
+                    {
+                        var nowUtc = runtime.Clock();
+                        var state = await runtime.GetOrLoadAsync(account.Account, nowUtc, token);
+                        await context.SendAsync(PacketCodec.EncodeGame(
+                            PacketDirection.ServerToClient, 0, 37, packet.Sequence,
+                            LocalEntryModule.CharacterState(character)), token);
+                        await context.SendAsync(PacketCodec.EncodeGame(
+                            PacketDirection.ServerToClient, 0, 36, packet.Sequence,
+                            Client110EntryPackets.Fatigue(LocalEntryModule.View(character))), token);
+                        await SendInfoNoticeAsync(context, packet.Sequence, state, token, Client110ElvenmerePackets.WaitingRoomFloor);
+                        return new("Client110ElvenmereClearObserved");
+                    });
                 }
             }
 
@@ -745,22 +754,26 @@ public static class Client110ElvenmereModule
                 var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
                 if (run is { Phase: LocalDungeonPhase.Ready, Definition.Id: DungeonId } && account?.Selected is not null)
                 {
-                    var state = await runtime.GetOrLoadAsync(account.Account, runtime.Clock(), token);
-                    bool inBattleFloor;
-                    lock (state.SyncRoot)
+                    await LocalSessionProjectionGate.RunAsync(context, token, async () =>
                     {
-                        inBattleFloor = state.CurrentFloor is >= 1 and <= 100;
-                        if (inBattleFloor)
+                        var state = await runtime.GetOrLoadAsync(account.Account, runtime.Clock(), token);
+                        bool inBattleFloor;
+                        lock (state.SyncRoot)
                         {
-                            state.CurrentFloor = Client110ElvenmerePackets.ChallengeEndFloor;
-                            state.PendingFloorDummyActorKey = 0;
+                            inBattleFloor = state.CurrentFloor is >= 1 and <= 100;
+                            if (inBattleFloor)
+                            {
+                                state.CurrentFloor = Client110ElvenmerePackets.ChallengeEndFloor;
+                                state.PendingFloorDummyActorKey = 0;
+                            }
                         }
-                    }
 
-                    // Elvenmere.dgn 声明 [die countdown] 0（不可用复活币）：
-                    // 战斗层阵亡时推送 N2201(0xFF)，驱动客户端切 state=2 发 C2014(mode=1) 回等候室原地复活(0xebc8fe)并弹出 0x214 结算窗。
-                    if (inBattleFloor)
-                        await SendInfoNoticeAsync(context, packet.Sequence, state, token, Client110ElvenmerePackets.ChallengeEndFloor);
+                        // Elvenmere.dgn 声明 [die countdown] 0（不可用复活币）：
+                        // 战斗层阵亡时推送 N2201(0xFF)，驱动客户端切 state=2 发 C2014(mode=1) 回等候室原地复活(0xebc8fe)并弹出 0x214 结算窗。
+                        if (inBattleFloor)
+                            await SendInfoNoticeAsync(context, packet.Sequence, state, token, Client110ElvenmerePackets.ChallengeEndFloor);
+                        return result;
+                    });
                 }
             }
             else if (packet.Opcode == 37)
@@ -769,21 +782,25 @@ public static class Client110ElvenmereModule
                 var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
                 if (run is { Phase: LocalDungeonPhase.Ready, Definition.Id: DungeonId } && account?.Selected is not null)
                 {
-                    var state = await runtime.GetOrLoadAsync(account.Account, runtime.Clock(), token);
-                    lock (state.SyncRoot)
+                    await LocalSessionProjectionGate.RunAsync(context, token, async () =>
                     {
-                        if (state.WeeklyClearFloor == 0 && run.Definition.ChallengeStage is >= 1 and <= 100)
-                            state.PendingStartFloor = (byte)run.Definition.ChallengeStage;
-                        else if (state.WeeklyClearFloor > 0 && state.StartFloor == 0)
-                            state.PendingStartFloor = 1;
-                        else
-                            state.PendingStartFloor = state.StartFloor;
-                        state.CurrentFloor = Client110ElvenmerePackets.WaitingRoomFloor;
-                        state.PendingFloorDummyActorKey = 0;
-                        state.PendingClearDummyActorKey = 0;
-                    }
-                    // 严禁发 0xFF！等候室初始态必须发 currentFloor=0，等待玩家走近传送门发 C2014(mode=0)。
-                    await SendInfoNoticeAsync(context, packet.Sequence, state, token, Client110ElvenmerePackets.WaitingRoomFloor);
+                        var state = await runtime.GetOrLoadAsync(account.Account, runtime.Clock(), token);
+                        lock (state.SyncRoot)
+                        {
+                            if (state.WeeklyClearFloor == 0 && run.Definition.ChallengeStage is >= 1 and <= 100)
+                                state.PendingStartFloor = (byte)run.Definition.ChallengeStage;
+                            else if (state.WeeklyClearFloor > 0 && state.StartFloor == 0)
+                                state.PendingStartFloor = 1;
+                            else
+                                state.PendingStartFloor = state.StartFloor;
+                            state.CurrentFloor = Client110ElvenmerePackets.WaitingRoomFloor;
+                            state.PendingFloorDummyActorKey = 0;
+                            state.PendingClearDummyActorKey = 0;
+                        }
+                        // 严禁发 0xFF！等候室初始态必须发 currentFloor=0，等待玩家走近传送门发 C2014(mode=0)。
+                        await SendInfoNoticeAsync(context, packet.Sequence, state, token, Client110ElvenmerePackets.WaitingRoomFloor);
+                        return result;
+                    });
                 }
             }
             else if (packet.Opcode is 15 or 34 or 36)
@@ -794,8 +811,12 @@ public static class Client110ElvenmereModule
                     || (packet.Opcode == 15 && run is { Phase: LocalDungeonPhase.Selecting, Gate: GateId });
                 if (atElvenmere && account is not null)
                 {
-                    var state = await runtime.GetOrLoadAsync(account.Account, runtime.Clock(), token);
-                    await SendInfoNoticeAsync(context, packet.Sequence, state, token, Client110ElvenmerePackets.WaitingRoomFloor);
+                    await LocalSessionProjectionGate.RunAsync(context, token, async () =>
+                    {
+                        var state = await runtime.GetOrLoadAsync(account.Account, runtime.Clock(), token);
+                        await SendInfoNoticeAsync(context, packet.Sequence, state, token, Client110ElvenmerePackets.WaitingRoomFloor);
+                        return result;
+                    });
                 }
             }
 
