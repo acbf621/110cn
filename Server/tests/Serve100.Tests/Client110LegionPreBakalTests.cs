@@ -24,6 +24,10 @@ public static partial class Client110LegionPreBakalTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN Pre-Bakal named board cells select their native maps and dynamic actors keep later room identities stable",
+            PreBakalNamedMapsAndDynamicActorRanges);
+        yield return ("110CN Pre-Bakal two sessions countdown entry first combat room leader and follower kills open the next door",
+            PreBakalTwoPlayerFirstCombatRoom);
         yield return ("110CN PacketCodec trims Legion/PreBakal C2S zero padding and skips 13B stack header",
             CodecTrimsLegionAndPreBakalC2SPadding);
         yield return ("110CN Legion/PreBakal S2C notice and ACK wire layouts match exact byte specifications",
@@ -1821,6 +1825,18 @@ public static partial class Client110LegionPreBakalTests
             AssertSafeN2290CellsAndNativeIds(mv2290.Body);
             AssertN2291Bounds(mv.Single(f => f.Class == 0 && f.Opcode == 2291).Body);
             await SendAsync(37, new byte[8], seq++);
+            var arrived = session.Snapshot.Get<LocalDungeonState>()!;
+            ushort arrivedBase = LocalDungeonNavigation.SceneActorBase(arrived);
+            if (arrived.Room!.Monsters.Select((m, i) => (Monster: m, Actor: checked((ushort)(arrivedBase + i))))
+                .Any(m => m.Monster.NativeSpawnIndex == 10000u && !arrived.DeadActors.Contains(m.Actor)))
+            {
+                Check.True(mv2290.Body[0x10 + (y * 7 + x) * 4 + 2] != 0,
+                    "A spawned brute must stay at the encountered board cell");
+                Check.True(!arrived.ClearedRooms.Contains((x, y)), "An encountered brute blocks the room until death");
+                var (_, bruteKill) = await KillCurrentRoomFirstMonsterAsync();
+                var killed2290 = bruteKill.Single(f => f.Class == 0 && f.Opcode == 2290).Body;
+                Check.Equal((byte)0, killed2290[0x10 + (y * 7 + x) * 4 + 2]);
+            }
             return mv;
         }
 
@@ -2433,6 +2449,20 @@ public static partial class Client110LegionPreBakalTests
                 Check.True(f.Sent[1].Any(p => p.Class == 0 && p.Opcode == 2290), "Leader C45 must broadcast N2290 to teammate");
             }
             await f.SendAsync(0, 37, new byte[8], seq++);
+            var leaderRun = f.Sessions[0].Snapshot.Get<LocalDungeonState>()!;
+            ushort actorBase = LocalDungeonNavigation.SceneActorBase(leaderRun);
+            var brute = leaderRun.Room!.Monsters.Select((m, i) => (Monster: m, Actor: checked((ushort)(actorBase + i))))
+                .FirstOrDefault(m => m.Monster.NativeSpawnIndex == 10000u && !leaderRun.DeadActors.Contains(m.Actor));
+            if (brute.Monster is not null)
+            {
+                var peerRun = f.Sessions[1].Snapshot.Get<LocalDungeonState>()!;
+                Check.Equal(brute.Monster.Code, peerRun.Room!.Monsters.Single(m => m.NativeSpawnIndex == 10000u).Code);
+                Check.Equal(actorBase, LocalDungeonNavigation.SceneActorBase(peerRun));
+                Check.True(f.Sent[1].Any(p => p.Class == 0 && p.Opcode == 29), "The follower receives the generated brute room");
+                await KillLeaderRoomBossAsync();
+                Check.True(f.Sessions[0].Snapshot.Get<LocalDungeonState>()!.DeadActors.Contains(brute.Actor));
+                Check.True(f.Sessions[1].Snapshot.Get<LocalDungeonState>()!.DeadActors.Contains(brute.Actor));
+            }
         }
 
         async Task KillLeaderRoomBossAsync()
@@ -2445,6 +2475,12 @@ public static partial class Client110LegionPreBakalTests
             await f.SendAsync(0, 39, kill, seq++);
         }
 
+        // 游荡6步，使冰龙域兵团在后续(4,3)与队伍相遇，验证双端实体及死亡同步。
+        for (int i = 0; i < 3; i++)
+        {
+            await MoveLeaderToAsync(1, 3);
+            await MoveLeaderToAsync(0, 3);
+        }
         // C45 移动验证广播并依次击杀三龙
         await MoveLeaderToAsync(1, 3, verifyBroadcast: true);
         await MoveLeaderToAsync(2, 3);
@@ -2598,7 +2634,8 @@ public static partial class Client110LegionPreBakalTests
             Func<int, bool>? rejectEntry = null,
             int preBakalStartCountdownMs = 0,
             Func<int, IReadOnlyList<byte[]>, bool>? permitBatch = null,
-            Action<int>? onEntryCommit = null)
+            Action<int>? onEntryCommit = null,
+            Action<int,string>? onRouteResult = null)
         {
             var catalog = Client110LegionBakalCatalog.Default;
             var towns = new GateFreeSpecialTownRoutes();
@@ -2672,7 +2709,7 @@ public static partial class Client110LegionPreBakalTests
                             f2.Sent[idx].Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
                             return ValueTask.CompletedTask;
                         },
-                        (_, _) => ValueTask.CompletedTask)
+                        (outcome, _) => {onRouteResult?.Invoke(idx,outcome);return ValueTask.CompletedTask;})
                     {
                         ChannelId = channelId,
                         Client110Bridge = true,
@@ -4348,8 +4385,8 @@ public static partial class Client110LegionPreBakalTests
             new(0, 3, 100007870u, [], 15),
             new(1, 3, 100007871u, [], 15),
             new(2, 3, 100007872u, [], 15),
-            new(1, 2, 100007894u, [new LocalDungeonMonster(109015114u, 140, Type: 2, BlocksRoom: true)], 15), // 邪龙域 Named (1,2)
-            new(2, 2, 100007896u, [new LocalDungeonMonster(109015128u, 140, Type: 2, BlocksRoom: true)], 15), // 邪龙域 Hidden 刷新格 (2,2)
+            new(1, 2, 100007903u, [new LocalDungeonMonster(109015115u, 140, Type: 2, BlocksRoom: true)], 15), // 邪龙域 Swan (1,2)
+            new(2, 2, 100007896u, [new LocalDungeonMonster(109015120u, 140, Type: 0, BlocksRoom: true)], 15), // 普通小怪，装置须动态出生
             new(2, 1, 100007900u, [new LocalDungeonMonster(109014950u, 140, Type: 3, BlocksRoom: true)], 15), // 邪龙
             new(3, 3, 100007873u, [], 15),
             new(4, 3, 100007875u, [], 15),
@@ -4481,9 +4518,12 @@ public static partial class Client110LegionPreBakalTests
             return mv;
         }
 
-        async Task<List<WirePacket>> KillFirstAsync()
+        async Task<List<WirePacket>> KillFirstAsync(uint code = 0)
         {
-            ushort actor = LocalDungeonNavigation.SceneActorBase(session.Snapshot.Get<LocalDungeonState>()!);
+            var activeRun = session.Snapshot.Get<LocalDungeonState>()!;
+            ushort actor = LocalDungeonNavigation.SceneActorBase(activeRun);
+            if (code != 0)
+                actor = checked((ushort)(actor + activeRun.Room!.Monsters.IndexOf(activeRun.Room.Monsters.Single(m => m.Code == code))));
             byte[] kill = new PacketWriter(Client110DungeonPackets.MonsterKillBaseBytes)
                 .U32(actor).U16(character.Id)
                 .U64(0).U32(0).U64(0).U32(0).U8(0).Raw(new byte[39])
@@ -4499,8 +4539,25 @@ public static partial class Client110LegionPreBakalTests
         var n2290AfterNamed = namedKill.Single(f => f.Class == 0 && f.Opcode == 2290).Body;
         Check.Equal((byte)1, n2290AfterNamed[0x10 + (2 * 7 + 2) * 4 + 3]); // (2,2) 刷出 HiddenId=1
 
-        await MoveToAsync(2, 2);
-        var hiddenKill = await KillFirstAsync();
+        var deviceMove = await MoveToAsync(2, 2);
+        var hiddenRun = session.Snapshot.Get<LocalDungeonState>()!;
+        var device = hiddenRun.Room!.Monsters.Single(m => m.Code == 109015128u);
+        Check.Equal((uint?)10001u, device.NativeSpawnIndex);
+        Check.Equal((byte)140, device.Level);
+        Check.True(device.BlocksRoom && !device.Dummy, "Hidden device must be an actual blocking generated actor");
+        var hiddenN29 = deviceMove.Single(f => f.Class == 0 && f.Opcode == 29).Body;
+        int deviceRow = 37 + 22 * hiddenRun.Room.Monsters.IndexOf(device);
+        Check.Equal(10001u, BinaryPrimitives.ReadUInt32LittleEndian(hiddenN29.AsSpan(deviceRow + 2, 4)));
+        Check.Equal(device.Code, BinaryPrimitives.ReadUInt32LittleEndian(hiddenN29.AsSpan(deviceRow + 8, 4)));
+        Check.Equal(100u, BinaryPrimitives.ReadUInt32LittleEndian(hiddenN29.AsSpan(deviceRow + 17, 4)));
+        var trashKill = await KillFirstAsync();
+        Check.True(!session.Snapshot.Get<LocalDungeonState>()!.ClearedRooms.Contains((2, 2)), "Trash alone cannot clear the device room");
+        Check.True(!trashKill.Any(f => f.Class == 0 && f.Opcode == 2290), "Trash cannot change the hidden objective");
+        var deviceSync = await SendAsync(37, new byte[8], seq++);
+        var beforeDevice2290 = deviceSync.Single(f => f.Class == 0 && f.Opcode == 2290).Body;
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(beforeDevice2290.AsSpan(12, 4)));
+        Check.Equal((byte)1, beforeDevice2290[0xf3]);
+        var hiddenKill = await KillFirstAsync(109015128u);
         var n2290AfterHidden = hiddenKill.Single(f => f.Class == 0 && f.Opcode == 2290).Body;
         Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(n2290AfterHidden.AsSpan(12, 4))); // MoraleGauge = 1
         Check.Equal((byte)2, n2290AfterHidden[0xf3]); // maxCoins 1 -> 2!

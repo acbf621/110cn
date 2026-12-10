@@ -66,7 +66,7 @@ public static class Client110LegionPreBakalModule
 
     // MachineRevolution.cos 怪物编号（严格按 0=邪龙域z, 1=冰龙域k, 2=狂龙域h 对齐）
     private static readonly uint[] PreBakalDragonMonsterCodes = [109014950u, 109015353u, 109015103u];
-    private static readonly uint[] PreBakalNamedMonsterCodes = [109015114u, 109015115u, 109015116u];
+    private static readonly uint[] PreBakalNamedMonsterCodes = [109015115u, 109015114u, 109015116u];
     private static readonly uint[] PreBakalBruteMonsterCodes = [109015119u, 109015117u, 109015118u];
     private static readonly uint[] PreBakalHiddenMonsterCodes = [109015128u, 109015126u, 109015127u];
 
@@ -808,7 +808,7 @@ public static class Client110LegionPreBakalModule
             // 暴龙王兵团（Brute）按 PVF [brute random move time] 在本龙域未清外围格内安全游荡
             for (int z = 0; z < 3; z++)
             {
-                if (!PreBakalBruteAlive[z] || PreBakalDragonStates[z] >= 2)
+                if (!PreBakalBruteAlive[z] || PreBakalDragonStates[z] >= 2 || PreBakalBrutePos[z] == (x, y))
                     continue;
                 var outer = PreBakalZoneOuterCells[z];
                 for (int step = 1; step <= outer.Length; step++)
@@ -837,6 +837,23 @@ public static class Client110LegionPreBakalModule
             RebuildPreBakalMazeMarkers();
         }
 
+        public ImmutableArray<LocalDungeonMonster> GetPreBakalRoomMonsters(byte x, byte y)
+        {
+            var monsters = ImmutableArray.CreateBuilder<LocalDungeonMonster>(2);
+            for (int z = 0; z < 3; z++)
+            {
+                if (PreBakalDragonStates[z] >= 2)
+                    continue;
+                if (PreBakalBruteAlive[z] && PreBakalBrutePos[z] == (x, y))
+                    monsters.Add(new LocalDungeonMonster(PreBakalBruteMonsterCodes[z], 140, Type: 0)
+                    { NativeSpawnIndex = 10000u });
+                if (PreBakalHiddenAlive[z] && PreBakalHiddenPos[z] == (x, y))
+                    monsters.Add(new LocalDungeonMonster(PreBakalHiddenMonsterCodes[z], 140, Type: 0)
+                    { NativeSpawnIndex = 10001u });
+            }
+            return monsters.ToImmutable();
+        }
+
         public bool SyncPreBakalProgressFromRun(LocalDungeonState run, Client110PreBakalCatalog cfg)
             => ApplyPreBakalKillProgress(run, cfg, killedMonsterCode: null, out _, out _, out _);
 
@@ -853,15 +870,15 @@ public static class Client110LegionPreBakalModule
             triggerAutoRevive = false;
             var zoneRoomsBuilder = ImmutableArray.CreateBuilder<(byte X, byte Y)>();
 
-            // 1. 判定龙女 (Named)、暴龙王兵团 (Brute)、隐藏目标 (Hidden) 击杀（支持按怪物 ID 或对应迷宫格清房双路径触发）
+            // Only a committed death of the generated target advances its objective.
+            // Clearing ordinary trash at a marked coordinate is not a target kill.
             for (int z = 0; z < 3; z++)
             {
                 if (PreBakalDragonStates[z] >= 2)
                     continue;
 
                 if (PreBakalNamedAlive[z]
-                    && (killedMonsterCode == PreBakalNamedMonsterCodes[z]
-                        || run.ClearedRooms.Contains(PreBakalNamedPos[z])))
+                    && killedMonsterCode == PreBakalNamedMonsterCodes[z])
                 {
                     PreBakalNamedAlive[z] = false;
                     PreBakalLocalGauges[z] = 0u; // [set electric gauge monster die] 清零对应地域能量
@@ -876,7 +893,8 @@ public static class Client110LegionPreBakalModule
                         for (int k = 0; k < outer.Length; k++)
                         {
                             var cand = outer[k];
-                            if (!run.ClearedRooms.Contains(cand) && PreBakalMaze[cand.Y * 7 + cand.X].RoomState == 0)
+                            if ((run.Room is not { } activeRoom || cand != (activeRoom.X, activeRoom.Y))
+                                && !run.ClearedRooms.Contains(cand) && PreBakalMaze[cand.Y * 7 + cand.X].RoomState == 0)
                             {
                                 spawnCell = cand;
                                 break;
@@ -892,8 +910,7 @@ public static class Client110LegionPreBakalModule
                 }
 
                 if (PreBakalBruteAlive[z]
-                    && (killedMonsterCode == PreBakalBruteMonsterCodes[z]
-                        || run.ClearedRooms.Contains(PreBakalBrutePos[z])))
+                    && killedMonsterCode == PreBakalBruteMonsterCodes[z])
                 {
                     PreBakalBruteAlive[z] = false;
                     if (PreBakalLocalGauges[z] > 0u)
@@ -902,8 +919,7 @@ public static class Client110LegionPreBakalModule
                 }
 
                 if (PreBakalHiddenAlive[z]
-                    && (killedMonsterCode == PreBakalHiddenMonsterCodes[z]
-                        || run.ClearedRooms.Contains(PreBakalHiddenPos[z])))
+                    && killedMonsterCode == PreBakalHiddenMonsterCodes[z])
                 {
                     PreBakalHiddenAlive[z] = false;
                     PreBakalHiddenCompleted++;
@@ -2050,7 +2066,11 @@ public static class Client110LegionPreBakalModule
                 if (peerRun.Phase == LocalDungeonPhase.Loading)
                     await peer.Session.SubmitAsync(new LocalDungeonLoadedCommand(), token);
                 var moveEffect = await peer.Session.SubmitAsync(
-                    new LocalDungeonMoveCommand(roomX, roomY) { PartyFollower = peerRun.Death is not null },
+                    new LocalDungeonMoveCommand(roomX, roomY)
+                    {
+                        PartyFollower = peerRun.Death is not null,
+                        ExtraRoomMonsters = senderContext.Client110RoomMonsters
+                    },
                     token);
                 if (moveEffect.Outcome is LocalDungeonOutcome { Result: LocalDungeonStatus.RoomStarted } movedOutcome
                     && peer.TrySendBatch is { } enqueue)
@@ -2248,10 +2268,20 @@ public static class Client110LegionPreBakalModule
                 var effect = await peer.Session.SubmitAsync(
                     new LocalDungeonDeathCommand(actorKey, member.Character.Id, peerBody.ToImmutableArray()),
                     token);
-                if (effect.Outcome is LocalDungeonCombatOutcome { DungeonClearCommitted: true }
+                if (effect.Outcome is LocalDungeonCombatOutcome peerCombat
+                    && peerCombat.Result is LocalDungeonCombatStatus.Accepted or LocalDungeonCombatStatus.Replay
                     && peer.TrySendBatch is { } enqueue)
                 {
-                    enqueue([EncodeNoticeFrame(31, 0, Client110DungeonPackets.DungeonClearedNoticeN31())], () => peer.Session.Snapshot.Active);
+                    var notices = new List<byte[]>(2);
+                    // The peer may never send its own C39. Its committed death
+                    // still needs the native N38 confirmation to release the
+                    // local monster/room gate, just as in the Bakal mirror path.
+                    if (dungeonId == 100003219u && peerCombat.Actor != 0 && actorKey <= ushort.MaxValue)
+                        notices.Add(EncodeNoticeFrame(38, 0, Client110DungeonPackets.DropsN38((ushort)actorKey, [], member.Character.Id)));
+                    if (peerCombat.DungeonClearCommitted)
+                        notices.Add(EncodeNoticeFrame(31, 0, Client110DungeonPackets.DungeonClearedNoticeN31()));
+                    if (notices.Count > 0)
+                        enqueue(notices, () => peer.Session.Snapshot.Active);
                 }
             }
             catch
@@ -5180,6 +5210,18 @@ public static class Client110LegionPreBakalModule
                             dispatchPacket = packet with { Body = retreatBody, Raw = retreatBody };
                         }
                     }
+                }
+            }
+
+            if (packet.Opcode == 45 && dungeonBefore == runtime.Catalog.PreBakal.DungeonId
+                && TryGetCharacter(context, out var moveAccount, out var moveCharacter))
+            {
+                var move = Client110DungeonPackets.ReadMoveRoom(packet.Body);
+                if (!move.Layer)
+                {
+                    var moveState = ResolvePartyScope(runtime, context, moveAccount, moveCharacter).AuthoritativeState;
+                    lock (moveState.SyncRoot)
+                        context = context with { Client110RoomMonsters = moveState.GetPreBakalRoomMonsters(move.X, move.Y) };
                 }
             }
 

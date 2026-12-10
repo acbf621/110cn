@@ -728,6 +728,11 @@ public static class LocalDungeonNavigation
         =>definition.Id is 100003160u or 100003161u or 100003162u;
     private static int RoomMonsterSlots(LocalDungeonDefinition definition,LocalDungeonRoom item)
     {
+        if(definition.Id==100003219u)
+        {
+            int ordinary=item.Monsters.Count(m=>m.Code is not (109015119u or 109015117u or 109015118u or 109015128u or 109015126u or 109015127u));
+            return Math.Max(item.Monsters.Length,ordinary+2);
+        }
         if(!IsBakalInvaderCorridor(definition))return item.Monsters.Length;
         int baseMonsters=0;
         for(int i=0;i<item.Monsters.Length;i++)

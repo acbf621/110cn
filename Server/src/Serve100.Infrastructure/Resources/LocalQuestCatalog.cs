@@ -274,7 +274,7 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
             ||!fateIntroduction&&(Scalar("event",0)!=0||Scalar("show quest on event",0)!=0
                 ||Scalar("synchronization account quest",0)!=0&&!WeiyangCharacterIntroduction(id,text))
             ||Scalar("creature kind",-1)>=0||Scalar("expert job type",-1)>=0||Scalar("is event",0)!=0||Scalar("is account",0)!=0);
-        unsupportedEligibility|=isClient110&&id==LocalAccountStoryRules.Client110SeonHiddenQuest&&!hiddenStory;
+        unsupportedEligibility|=isClient110&&LocalAccountStoryRules.Client110HiddenQuests.ContainsKey(id)&&!hiddenStory;
         if(unsupportedEligibility&&!retainUnsupportedEligibility)
             throw new InvalidDataException(LocalQuestsRules.UnsupportedEligibilityReason);
         // Episode is a narrative grade, not the event/account ownership flag.

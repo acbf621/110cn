@@ -7,8 +7,8 @@
 | 维度 | 数量 | 说明 |
 | :--- | ---: | :--- |
 | **协议总记录 (`packets`)** | **4188** | C2S: 1321 / ACK: 1156 / NOTI: 1711 |
-| **客户端函数 (`functions`)** | **759** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
-| **关键流程/避坑 (`flows`)** | **184** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
+| **客户端函数 (`functions`)** | **767** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
+| **关键流程/避坑 (`flows`)** | **187** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
 | **DNF.exe 二进制直扫** | C2S 1297 / ACK 1147 / NOTI 1708 | 附官方枚举名表 CMD 2163 + NOTI 2475 |
 | **C2S 服务端对接状态** | implemented 429 / silent 26 / missing 866 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
 | **协议验证层级** | curated 802 / index_asset 110 / auto_binary 3271 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
@@ -105,7 +105,7 @@ python build_knowledge_db.py --no-cache
   - 关联包：`N1331, C1395, ACK1395, C1468, C1469, ACK1469, C1470, C1793, C1794, C1795, C1798, C1799, C1800, C1801, C1802, C1803, C1804, C1833, C1834, C1835, C1836, C1876, N1884, N1969, C2138, ACK2138, N2177, N2178, N2433`
 - **`adventure_level_and_account_flag_110cn`** (`entry_assets`) — **110CN 冒险团等级加成升级与新版账号勋章/守护珠全链路**
   - 流程：进城 TownReady/Entered -> N1363(冒险团名) + N1331(0x20C4 infoBlob 含+0x209C 40B勋章/4守护珠) + N1337(等级/经验 -> 0x14481b730四维加成); 刷图/交任务 -> LocalAdventureEarnings.Apply -> TcpServer 推 N1337(+升级特效/刷新四维) + N1331; 勋章/守护珠升级强化: C2101(21B: 13B+opType+slot) -> 
-  - 避坑：1) 110CN 新版勋章没有独立初始化 NOTI，而是内嵌在 N1331/ACK1395 的 infoBlob 偏移 +0x209C(40B)，infoBlob 必须发送 0x20C4(8388B) 完整覆盖勋章块但保留后续 -1 哨兵；2) 10341835/10341836 带 [stack in account inventory] 1，扣料必须依次覆盖账号通用材料栏(CommonInventoryLocation)、普通背包(0)与账号金库(12)；3) ACK21
+  - 避坑：1) 110CN 新版勋章没有独立初始化 NOTI，而是内嵌在 N1331/ACK1395 的 infoBlob 偏移 +0x209C(40B)，infoBlob 必须发送 0x20C4(8388B) 完整覆盖勋章块但保留后续 -1 哨兵；2) 10341835/10341836 带 [stack in account inventory] 1，勋章扣料依次覆盖账号材料栏(44)、账号通用材料栏(45)、普通背包(0)与账号金库(12)；3) ACK21
   - 关联包：`N1331, N1337, N1363, C1395, ACK1395, C1406, C1491, C2101, ACK2101`
 - **`avatar_disassembly_delta_n14_and_archer_gift_fixes`** (`inventory_assets`) — **110CN 装扮批量分解/徽章合成轻量 N14 增量同步、弓箭手多职业礼盒与僵尸公会排行过滤**
   - 流程：1) 达芙妮批量分解循环(0x52b948d..0x52b9557)对每件装扮连续发送 C202(6B)，服务端 Used 成功回 ACK202 + 轻量 N14(list=0) 增量（不发全量 N13 list=0/list=1，仅 Replay 兜底发 N13），同时允许镶嵌 grade=0 黯淡徽章按 0 分计入；2) C256 徽章合成 Used 成功同样发 ACK256 + 轻量 N14(list=0) 增量（同槽换模板先删后写）；3) LocalPvfItemTe
