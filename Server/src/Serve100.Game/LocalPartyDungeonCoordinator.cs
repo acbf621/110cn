@@ -812,6 +812,12 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         &&expected.Leader==actual.Leader&&expected.Members.SequenceEqual(actual.Members);
     private static LocalDungeonState Project(LocalDungeonState canonical,LocalAccountSnapshot account,LocalDungeonState? personal=null)=>canonical with
         {Owner=account.OwnerGuid,Epoch=account.Epoch,CharacterId=account.Selected!.Id,RewardLevel=account.Selected.Level,
+            // 110CN 组队共享副本的死亡位图属于整队事实上报，但每个成员的 session 里
+            // 只会累积自己亲手上报过的 actor；canonical 只取队长那份，若直接继承就会
+            // 抹掉队友已经提交过的击杀位，随后队友再报同一只怪会因为「收据在而位图
+            // 不在」被永久拒绝。这里按 RunId 相同的前提取并集，保证任何成员都不会
+            // 因为投影而丢失自己已经持有的死亡事实。
+            DeadActors=personal is {} mine&&mine.RunId==canonical.RunId?canonical.DeadActors.Union(mine.DeadActors):canonical.DeadActors,
             ReceiptOwner=personal is {ReceiptOwner:var ro}&&ro!=Guid.Empty&&personal.RunId==canonical.RunId?ro:Guid.Empty,
             ReceiptEpoch=personal is {ReceiptEpoch:var re}&&re!=0&&personal.RunId==canonical.RunId?re:0};
     private static bool SameProjection(LocalDungeonState canonical,LocalDungeonState projected,LocalAccountSnapshot account)
