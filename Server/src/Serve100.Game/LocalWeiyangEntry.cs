@@ -92,7 +92,8 @@ public static class LocalWeiyangEntryRules
         bool scene=channelEntrance is null
             ?account.Phase==LocalEntryPhase.TownReady&&character.Town==125&&character.Area<=1
             :account.Phase==LocalEntryPhase.Selected&&LocalWeiyangEntryScene.ChannelEntrance(channelEntrance);
-        bool questQualified=character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)8718)>0;
+        bool questQualified=relaxedClient110Admission
+            ||character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)8718)>0;
         if(!scene||character.Level<100||!character.Gameplay.Initialized
             ||character.Gameplay.Progression.Hp==0
             ||!questQualified||body.IsDefault||body.Length!=18)

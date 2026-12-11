@@ -1019,6 +1019,7 @@ internal static class Program
                 .Concat(Group(nameof(Client110AllQuestsAndMazesGateTests),Client110AllQuestsAndMazesGateTests.Cases()))
                 .Concat(Group(nameof(Client110SpecialChannelOperationsTests),Client110SpecialChannelOperationsTests.Cases()))
                 .Concat(Group(nameof(Client110LegacyRaidAndSpecialMapsTests),Client110LegacyRaidAndSpecialMapsTests.Cases()))
+                .Concat(Group(nameof(Client110Level100ContentRegressionTests),Client110Level100ContentRegressionTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(MySqlStorageActivationTests),MySqlStorageActivationTests.Cases()):[]).ToArray();
             var selected=TestSelection.Select(tests,options);
             if(options.List)

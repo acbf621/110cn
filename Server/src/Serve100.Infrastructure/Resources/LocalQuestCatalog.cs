@@ -18,6 +18,8 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
     public ILocalClient110GrowthCatalog? GuideGrowthCatalog {get;init;}
     int ILocalQuestCatalog.ReadEquipmentEnchantmentFame(LocalItemAsset item)
         =>(GuideFameCatalog??_standaloneFameCatalog.Value).ReadEquipmentEnchantmentFame(item);
+    int ILocalQuestCatalog.ReadEquipmentGrowthGuideCraftFame(LocalItemAsset item,LocalAssetsSnapshot assets)
+        =>(GuideFameCatalog??_standaloneFameCatalog.Value).ReadEquipmentGrowthGuideCraftFame(item,assets);
     int ILocalQuestCatalog.ReadEquipmentOptionLevel(LocalItemAsset item)
     {
         var growth=GuideGrowthCatalog??_standaloneGrowthCatalog.Value;

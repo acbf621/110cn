@@ -121,6 +121,7 @@ public static class LocalSpecialChannelRules
     public static bool Eligible(LocalSpecialChannel channel,LocalCharacter character,bool relaxedClient110=false)
     {
         if(!character.Gameplay.Initialized||LocalTutorialRules.Pending(character))return false;
+        if(IsClient110(channel.Id)||relaxedClient110)return character.Level>=1;
         return character.Level>=channel.MinimumLevel
             &&(channel.RequiredQuest==0||character.Gameplay.Quests.Cleared.GetValueOrDefault(channel.RequiredQuest)!=0);
     }

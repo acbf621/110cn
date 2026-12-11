@@ -491,7 +491,8 @@ public static partial class Program
                 dropSource:gameplay.ClientDelegatedCombatEnabled?sp.GetRequiredService<ILocalDungeonDropCatalog>():null,
                 maximumConnections:options.MaximumConnections,raids:sp.GetService<LocalBlackExileModule>(),
                 evildomWar:sp.GetRequiredService<LocalEvildomWarHost>(),evildomChallenge:sp.GetRequiredService<LocalEvildomChallengeHost>(),
-                guildDungeons:sp.GetService<LocalGuildDungeonModule>(),parties:sp.GetService<LocalPartyWorld>()));
+                guildDungeons:sp.GetService<LocalGuildDungeonModule>(),parties:sp.GetService<LocalPartyWorld>(),
+                bakalRaid:bridge110?sp.GetService<Client110BakalRaidModule.Client110BakalRaidCoordinator>():null));
             if(gameplay.RaidLobbiesEnabled)
             {
                 options.NativeP2pEnabled=true;

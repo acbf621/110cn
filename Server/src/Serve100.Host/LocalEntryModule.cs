@@ -880,22 +880,41 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
             byte[] PositionBody(LocalCharacterView v)=>context.Client110Bridge?Client110EntryPackets.Position(v):LocalEntryPackets.Position(v);
             byte[] AreaBody(LocalCharacterView v)=>context.Client110Bridge?Client110EntryPackets.Area(v):LocalEntryPackets.Area(v);
             byte[] TownBody(LocalCharacterView v)=>context.Client110Bridge?Client110EntryPackets.Town(v):LocalEntryPackets.Town(v);
-            ValueTask Roster()
+            async ValueTask Roster()
             {
                 var showcase=LocalRosterLayoutRules.ShowcasePositions(state.Characters);
                 var currentAssets=context.Client110Bridge?context.Session.Snapshot.Get<LocalAssetsSnapshot>():null;
+                IReadOnlyDictionary<ushort,uint>? rosterWeaponSkins=null;
+                if(context.Client110Bridge && state.Characters.Length>0 && LocalActorProjection.Client110RosterWeaponSkinsResolver is {} weaponSkinResolver)
+                {
+                    try
+                    {
+                        rosterWeaponSkins=await weaponSkinResolver(state.Account,state.Characters.Select(c=>c.Id).ToArray(),token);
+                    }
+                    catch(OperationCanceledException) { throw; }
+                    catch
+                    {
+                        rosterWeaponSkins=null;
+                    }
+                }
                 var views=state.Characters.Select(c=>
                 {
                     var view=View(c) with {ShowcasePosition=showcase[c.Id]};
-                    if(context.Client110Bridge && view.Fame==0)
+                    if(context.Client110Bridge)
                     {
-                        var charAssets=currentAssets is not null && currentAssets.CharacterId==c.Id ? currentAssets : null;
-                        view=view with {Fame=LocalActorProjection.ResolveClient110Fame(state,c,charAssets)};
+                        uint fame=view.Fame;
+                        if(fame==0)
+                        {
+                            var charAssets=currentAssets is not null && currentAssets.CharacterId==c.Id ? currentAssets : null;
+                            fame=LocalActorProjection.ResolveClient110Fame(state,c,charAssets);
+                        }
+                        uint weaponSkin=rosterWeaponSkins is not null && rosterWeaponSkins.TryGetValue(c.Id,out uint ws) ? ws : view.WeaponSkinId;
+                        view=view with {Fame=fame,WeaponSkinId=weaponSkin};
                     }
                     return view;
                 }).ToArray();
                 byte capacity=LocalCharacterSlots.Capacity(state.Premium);
-                return Notice(2,context.Client110Bridge
+                await Notice(2,context.Client110Bridge
                     ?Client110EntryPackets.Roster(views,capacity)
                     :LocalEntryPackets.Roster(views,capacity));
             }

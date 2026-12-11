@@ -88,6 +88,7 @@ public interface ILocalQuestCatalog
     uint ExperienceReward(LocalQuestDefinition quest,byte level);
     uint GoldReward(LocalQuestDefinition quest,byte level)=>quest.GoldAward;
     int ReadEquipmentEnchantmentFame(LocalItemAsset item)=>0;
+    int ReadEquipmentGrowthGuideCraftFame(LocalItemAsset item,LocalAssetsSnapshot assets)=>ReadEquipmentEnchantmentFame(item);
     int ReadEquipmentOptionLevel(LocalItemAsset item)=>0;
     LocalGiftSpecialProduct? FindPetReward(ushort questId,uint templateId)=>null;
     bool TolerateCrossVersionActive=>false;
@@ -1293,6 +1294,11 @@ public static partial class LocalQuestsRules
                 &&storyMoveReceipt.Revision>0&&storyMoveReceipt.Revision<=assets.Revision
                 &&storyMoveReceipt.Result=="room-cleared:client110-story-move")
                 return true;
+            // 110CN 剧情本（如均衡仲裁者 100003399 / Quest 21115）在 Boss 房过场层(CinematicLayer)
+            // 或剧情演出怪清理提交真实 RoomCleared/DungeonCleared 永久死亡收据时，基座房的普通演出怪
+            // 可能无独立死亡收据；校验本房或任一过场层确有已提交的清房永久死亡收据即可放行。
+            if(HasCommittedRelaxedStoryRoomClear(account,assets,run,room))
+                return true;
         }
         if(room.Monsters.All(monster=>!monster.BlocksRoom))
         {
@@ -1343,6 +1349,32 @@ public static partial class LocalQuestsRules
             }
         if(!clear)throw new InvalidDataException("Map objective has no committed blocking-spawn room clear");
         return true;
+    }
+    private static bool HasCommittedRelaxedStoryRoomClear(LocalAccountSnapshot account,LocalAssetsSnapshot assets,
+        LocalDungeonState run,LocalDungeonRoom room)
+    {
+        bool CheckScene(LocalDungeonRoom scene,bool inLayer,byte layerIndex)
+        {
+            var probeRun=run with {Room=room,InCinematicLayer=inLayer,CinematicLayerIndex=layerIndex};
+            ushort first=LocalDungeonNavigation.ActorBase(probeRun);
+            for(int i=0;i<scene.Monsters.Length;i++)
+            {
+                ushort actor=checked((ushort)(first+i));
+                if(!run.DeadActors.Contains(actor))continue;
+                if(!assets.Receipts.ContainsKey(LocalDungeonCombatRules.DeathKey(run,scene,actor)))continue;
+                var committed=LocalDungeonCombatRules.ReadCommittedDeath(account,assets,probeRun,scene,actor);
+                if(committed.RoomCleared||committed.DungeonCleared)return true;
+            }
+            return false;
+        }
+        if(CheckScene(room,false,0))return true;
+        if(room.CinematicLayer is {} layer&&CheckScene(layer,true,0))return true;
+        if(!room.ExtraCinematicLayers.IsDefaultOrEmpty)
+        {
+            for(int i=0;i<room.ExtraCinematicLayers.Length;i++)
+                if(CheckScene(room.ExtraCinematicLayers[i],true,checked((byte)(i+1))))return true;
+        }
+        return false;
     }
     private static bool MatchesHuntCodeAndKind(LocalQuestDefinition q,int targetCode,int targetKind,LocalQuestDungeonEvent evidence)
     {
@@ -1603,9 +1635,12 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
             &&recovery?.Current(account)!=true;
         if(inDungeon&&!raidAccept)
         {
+            bool client110LoadingAccept=command is LocalQuestAcceptCommand
+                &&quests.TolerateCrossVersionActive
+                &&run!.Phase==LocalDungeonPhase.Loading;
             if(command is not (LocalQuestAcceptCommand or LocalQuestTriggerCommand or LocalQuestCompleteCommand)
-                ||run!.Phase!=LocalDungeonPhase.Ready||run.RunId==Guid.Empty||run.Definition is null
-                ||run.Room is not {} room||!run.InitializedRooms.Contains((room.X,room.Y))||run.Death is not null
+                ||(!client110LoadingAccept&&(run!.Phase!=LocalDungeonPhase.Ready||run.Room is not {} room||!run.InitializedRooms.Contains((room.X,room.Y))))
+                ||run!.RunId==Guid.Empty||run.Definition is null||run.Death is not null
                 ||account.Selected is not {Gameplay.Initialized:true} selected||selected.Gameplay.Progression.Hp==0
                 ||recovery?.Current(account)==true)
                 return Result(LocalGameplayStatus.Rejected,"Dungeon quest completion requires a living player in a current loaded room");

@@ -274,12 +274,13 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             bool oneClick=commerce is LocalEquipmentRepairCommand {OneClick:true} && run is not null
                 && (run.SharedPartyGeneration==Guid.Empty || LocalPartyDungeonGuardExecutor.CurrentSharedScene(context.Snapshot,account,run));
             bool portable=quick||oneClick;
-            bool rescuedMerchant=oculusScene&&!portable&&discardRoom is null&&cashRoom is null;
+            bool emergencyCubeShop=catalog.AllowsAccountCargoPurchaseMaterials&&commerce is LocalNpcBuyCommand {Npc:0,Shop:280};
+            bool rescuedMerchant=oculusScene&&!portable&&!emergencyCubeShop&&discardRoom is null&&cashRoom is null;
             var loaded=commerce is LocalEquipmentRepairCommand && !town && !rescuedMerchant
                 ?LocalDungeonCommerceRules.LoadedRoom(account,run,recovery):null;
             uint placedMerchant=loaded is not null && !portable?catalog.PlacedRepairMerchant(loaded):0;
             uint repairMerchant=portable?0:placedMerchant==0?1000:placedMerchant;
-            var summonedRoom=!town&&!rescuedMerchant&&!portable&&placedMerchant==0&&discardRoom is null
+            var summonedRoom=!town&&!rescuedMerchant&&!portable&&!emergencyCubeShop&&placedMerchant==0&&discardRoom is null
                 &&(commerce is LocalEquipmentRepairCommand
                     or LocalSellCommand {Npc:LocalDungeonMerchantSummons.Npc,Shop:LocalDungeonMerchantSummons.Shop}
                     or LocalNpcBuyCommand {Npc:LocalDungeonMerchantSummons.Npc,Shop:LocalDungeonMerchantSummons.Shop})
@@ -288,7 +289,9 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             var owlCargoRoom=!town&&commerce is LocalAccountCargoGoldCommand or LocalAccountCargoUpgradeCommand
                 &&run is {Phase:not LocalDungeonPhase.Idle}
                 ?LocalDungeonOwlSummons.PreAuthorizedRoom(context.Snapshot,account,run,published,nowUnixSeconds):null;
-            var dungeonRoom=cashRoom??discardRoom??owlCargoRoom??(town||rescuedMerchant||deathCoin||challengeShop is not null?null:
+            var emergencyCubeRoom=emergencyCubeShop&&!town&&run is {Phase:not LocalDungeonPhase.Idle}
+                ?LocalDungeonCommerceRules.LoadedRoom(account,run,recovery):null;
+            var dungeonRoom=cashRoom??discardRoom??owlCargoRoom??emergencyCubeRoom??(town||rescuedMerchant||deathCoin||challengeShop is not null?null:
                 portable||placedMerchant!=0?loaded:summonedRoom??LocalDungeonCommerceRules.CurrentRoom(account,run,recovery));
             bool activeRun=run is not null && run.Current(account) && run.Phase!=LocalDungeonPhase.Idle;
             bool serverAuthoritativeCommerce=commerce is LocalEndgameAdmissionCommand or LocalGoldDebitCommand or LocalSystemMailCommand;
@@ -342,7 +345,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                 var (npc,shop)=commerce switch
                 {LocalNpcBuyCommand buy=>(buy.Npc,buy.Shop),LocalSellCommand sale=>(sale.Npc,sale.Shop),
                     LocalDisassembleCommand {Npc:1000}=>(1000U,1000U),_=>throw new InvalidDataException("Dungeon commerce command is unsupported")};
-                if(oculusScene&&npc!=oculus!.Get(context.Snapshot.Get<LocalOculusState>()!.Mode)!.Rules.ShopNpcId)
+                if(oculusScene&&!emergencyCubeShop&&npc!=oculus!.Get(context.Snapshot.Get<LocalOculusState>()!.Mode)!.Rules.ShopNpcId)
                     throw new InvalidDataException("Oculus merchant differs from this admitted mode's NPC resource");
                 if(summonedRoom is not null)catalog.RequireSummonedDelilah(run!.Definition!,dungeonRoom);
                 else catalog.RequireDungeonShop(account.Selected!,run!.Definition!,dungeonRoom,npc,shop);

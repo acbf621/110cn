@@ -1261,9 +1261,10 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     }
                     catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                 }
+                bool isClient110Rules=quests?.TolerateCrossVersionActive==true||client110Fame is not null||run.Gate==LocalStormLaneRules.Client110Gate;
                 if(LocalStormLaneRules.Supported(enter.Dungeon))
                 {
-                    if(assetsStore is null||!LocalStormLaneRules.SupportedGate(run.Gate)||!LocalStormLaneRules.Allowed(character)||enter.Difficulty!=4)
+                    if(assetsStore is null||!LocalStormLaneRules.SupportedGate(run.Gate)||!LocalStormLaneRules.Allowed(character,isClient110Rules)||enter.Difficulty!=4)
                         return Result(LocalDungeonStatus.Rejected,run,reason:"Storm Lane requires its qualified durable fixed-difficulty entrance");
                     stormAssets=await ReadAssets();
                     try
@@ -1300,7 +1301,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 if(definition.Id==LocalWisdomRules.Dungeon&&assetsStore is null)
                     return Result(LocalDungeonStatus.Rejected,run,reason:"Wisdom requires the durable ticket and fatigue transaction");
                 if(LocalAbaddonRules.Supported(enter.Dungeon)
-                    &&(assetsStore is null||!definition.Abaddon||!LocalAbaddonRules.Allowed(character,enter.Dungeon)))
+                    &&(assetsStore is null||!definition.Abaddon||!LocalAbaddonRules.Allowed(character,enter.Dungeon,isClient110Rules)))
                     return Result(LocalDungeonStatus.Rejected,run,reason:"Abaddon requires its durable qualified solo entrance");
                 if(definition.SelectEnterDifficulty(hint,enter.Difficulty) is not {} difficultyDefinition)
                     return Result(LocalDungeonStatus.Rejected,run,reason:"Requested difficulty differs from the frozen PVF dungeon");

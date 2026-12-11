@@ -1060,6 +1060,13 @@ public static class Client110HostWeiyangTests
                     new LocalAssetsOutcome(LocalAssetsStatus.Sorted, acc, assets)));
             }
 
+            if (command is LocalAutomaticAwakeningRecoverCommand)
+            {
+                var acc = context.Snapshot.Get<LocalAccountSnapshot>()!;
+                return ValueTask.FromResult(new CommandEffect("Gameplay",
+                    new LocalGameplayOutcome(LocalGameplayStatus.Unchanged, acc, null)));
+            }
+
             throw new InvalidOperationException("Unhandled synthetic command: " + command.GetType().Name);
         }
     }
@@ -1273,9 +1280,10 @@ public static class Client110HostWeiyangTests
         Check.Throws<InvalidDataException>(() => LocalWeiyangEntryRules.Plan(
             ch69Acc, enterAssets, 0, ImmutableArray.Create(enterBody), boxCatalog, boxCatalog, boxCatalog, boxCatalog,
             runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: false));
-        Check.Throws<InvalidDataException>(() => LocalWeiyangEntryRules.Plan(
+        var relaxedNo8718Plan = LocalWeiyangEntryRules.Plan(
             ch69Acc, enterAssets, 0, ImmutableArray.Create(enterBody), boxCatalog, boxCatalog, boxCatalog, boxCatalog,
-            runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: true));
+            runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: true);
+        LocalWeiyangEntryRules.Validate(ch69Acc, enterAssets, relaxedNo8718Plan, boxCatalog, boxCatalog, boxCatalog, boxCatalog);
         var entryPlan = LocalWeiyangEntryRules.Plan(
             ch69AccCleared8718, enterAssets, 0, ImmutableArray.Create(enterBody), boxCatalog, boxCatalog, boxCatalog, boxCatalog,
             runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: true);
