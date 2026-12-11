@@ -106,6 +106,8 @@ public static class Client110AssetsSkillsModule
         await NoticeAsync(context, seq, Client110EntryPackets.CargoNoticeOpcode, CargoPacket110(assets, 2), token);
         await NoticeAsync(context, seq, Client110EntryPackets.CargoNoticeOpcode, CargoPacket110(assets, 0x31), token);
         await NoticeAsync(context, seq, Client110EntryPackets.CargoNoticeOpcode, CargoPacket110(assets, 12), token);
+        if(BuildAccountMaterialInventoryChangePacket110(null,assets,context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Adventure.Arad,force:true) is {} accountMaterials)
+            await NoticeAsync(context,seq,Client110EntryPackets.CargoNoticeOpcode,accountMaterials,token);
         // Native N13 clears the selected container before iterating its rows, including count 0.
         // Emit 188B N13(list=47) (including worn slot 200 / virtual worn slots 201..208) and N13(list=48) on login.
         await NoticeAsync(context, seq, Client110EntryPackets.CargoNoticeOpcode, WeiyangOddBagPacket110(assets), token);
@@ -1874,6 +1876,15 @@ public static class Client110AssetsSkillsModule
             await NoticeAsync(context, sequence, Client110EntryPackets.CargoNoticeOpcode, OrdinaryBagPacket110(after), token);
     }
 
+    internal static byte[]? BuildAccountMaterialInventoryChangePacket110(
+        LocalAssetsSnapshot? before,LocalAssetsSnapshot after,LocalAradAccountState? arad=null,bool force=false)
+    {
+        bool hasMaterials=after.Items.Any(r=>r.Template.AccountMaterialInventory)
+            ||before?.Items.Any(r=>r.Template.AccountMaterialInventory)==true;
+        if(!hasMaterials||!force&&!LocationRowsChanged(before,after,LocalAccountMaterialInventory.Location))return null;
+        return LocalFateModule.CollectionPacket(after,arad,client110:true);
+    }
+
     internal static byte[]? BuildCommonInventoryChangePacket110(
         LocalAssetsSnapshot? before,
         LocalAssetsSnapshot after,
@@ -1926,6 +1937,8 @@ public static class Client110AssetsSkillsModule
         CancellationToken token,
         bool force = false)
     {
+        if(BuildAccountMaterialInventoryChangePacket110(before,after,context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Adventure.Arad,force) is {} accountMaterials)
+            await NoticeAsync(context,sequence,Client110EntryPackets.CargoNoticeOpcode,accountMaterials,token);
         if (BuildCommonInventoryChangePacket110(before, after, force) is { } body)
             await NoticeAsync(context, sequence, Client110EntryPackets.CargoNoticeOpcode, body, token);
     }

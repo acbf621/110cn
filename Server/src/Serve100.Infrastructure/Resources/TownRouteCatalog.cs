@@ -68,6 +68,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         public bool HasWalkGeometry { get; init; }
         public bool HasOrdinaryOutdoorDoor { get; init; }
         public bool HasMarriageRoomDoor { get; init; }
+        public bool UsesImportedRoomExit { get; init; }
     }
     private sealed record Snapshot(ImmutableDictionary<AreaKey, Area> Areas,
         ImmutableDictionary<string, Map> Maps, ImmutableDictionary<ushort, ImmutableArray<PhaseRule>> Phases,
@@ -368,7 +369,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
                 sharedRoomMap = sharedRoomMap with
                 {
                     Routes = sharedRoomMap.Routes.SetItem(Outdoor, Permission.Empty),
-                    HasOrdinaryOutdoorDoor = true
+                    HasOrdinaryOutdoorDoor = true,
+                    UsesImportedRoomExit = true
                 };
                 maps[room.Path] = sharedRoomMap;
                 gaps.Add(Home, room.Path, "110CN Seria room omits static [town movable area]; using warp/imported outdoor exit");

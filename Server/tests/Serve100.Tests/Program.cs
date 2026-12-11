@@ -431,6 +431,7 @@ internal static class Program
                 .Concat(Group(nameof(BattlePassSocialTests),BattlePassSocialTests.Cases()))
                 .Concat(suite=="full"?Group("BattlePassSocialMySql",BattlePassSocialTests.MySqlCases()):[])
                 .Concat(Group(nameof(BattlePassCombatProofTests),BattlePassCombatProofTests.Cases()))
+                .Concat(suite=="full"?Group(nameof(Client110FarmingSideQuestTests),Client110FarmingSideQuestTests.Cases()):[])
                 .Concat(suite=="full"?Group("BattlePassCombatProofMySql",BattlePassCombatProofTests.MySqlCases()):[])
                 .Concat(suite=="full"?Group("BattlePassCloudBoundaryMySql",BattlePassCloudBoundaryTests.Cases()):[])
                 .Concat(suite=="full"?Group(nameof(BattlePassTests),BattlePassTests.FullCases()):[])

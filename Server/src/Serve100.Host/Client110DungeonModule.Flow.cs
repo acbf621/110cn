@@ -97,7 +97,8 @@ public static partial class Client110DungeonModule
                     command = new LocalDungeonMoveCommand(move.X, move.Y)
                     {
                         Layer = move.Layer,
-                        Sequence = packet.Sequence
+                        Sequence = packet.Sequence,
+                        ExtraRoomMonsters = context.Client110RoomMonsters
                     };
                     break;
                 default:
